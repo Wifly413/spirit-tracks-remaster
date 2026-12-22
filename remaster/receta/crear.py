@@ -1,10 +1,12 @@
-"""crear.py --rom <juego.nds> --trabajo <carpeta> --herramientas <carpeta>: de la ROM a las texturas HD, sin nada mas.
+"""crear.py --rom <juego.nds> --trabajo <carpeta> --herramientas <carpeta> [--materiales <carpeta>]: de la ROM a las texturas HD, sin nada mas.
 
-Pasos hechos: 1 extraer la ROM, 2 sacar las texturas de la DS, 3 primera version 4x (textures/<huella>.png).
-Por hacer: las texturas de mas calidad (textures/terreno), menus e iconos (ui2d.pak, bg2d.pak), modelos y efectos (textures/fx).
+Pasos hechos: 1 extraer la ROM, 2 sacar las texturas de la DS, 3 primera version 4x (textures/<huella>.png),
+4 texturas de mas calidad (textures/terreno): mazmorras, interiores, objetos, personajes y enemigos (tandas 9, 10 y 11).
+Por hacer: el resto de textures/terreno (pueblos, campo, vias, rocas de la Torre), menus e iconos (ui2d.pak, bg2d.pak), modelos y efectos (textures/fx).
 Lo que se crea sale del juego de cada uno: no se comparte ni va al repositorio.
 
-En --herramientas: dl/dsd.exe y esrgan/x/realesrgan-ncnn-vulkan.exe con su carpeta models. Python con numpy, scipy y Pillow."""
+En --herramientas: dl/dsd.exe y esrgan/x/realesrgan-ncnn-vulkan.exe con su carpeta models; gcc/mingw64/bin/gcc.exe es opcional
+(sin el, el paso 4 tarda varias veces mas). En --materiales, prado.png: la hierba pintada que da relieve al musgo; sin ella, 20 texturas salen sin ese relieve. Python con numpy, scipy y Pillow."""
 import argparse, hashlib, json, os, shutil, subprocess, sys, time
 from pathlib import Path
 
@@ -64,9 +66,26 @@ def base(a):
     print(len(list(sal.glob('*.png'))), 'texturas en', sal)
 
 
-PASOS = (('Extraer la ROM', rom), ('Sacar las texturas de la DS', originales), ('Primera version 4x', base))
+
+def detalle(a):
+    t = a.trabajo; sal = t / 'textures/terreno'; D = AQUI / 'datos'; extra = []; gcc = a.herramientas / 'gcc/mingw64/bin/gcc.exe'; prado = t / 'prado.png'
+    if gcc.exists():
+        manda(gcc, '-O3', '-msse4.1', '-fno-math-errno', '-shared', '-static', '-o', t / 'nucleo.dll', AQUI / 'nucleo.c', env=dict(os.environ, PATH=f"{gcc.parent}{os.pathsep}{os.environ['PATH']}")); extra += ['--nucleo', t / 'nucleo.dll']
+    else: print('      sin gcc: este paso va a tardar mucho mas')
+    if a.materiales: manda(sys.executable, AQUI / 'prado.py', t / 'textures', a.materiales, prado); extra += ['--prado', prado]
+    else: print('      sin --materiales: el musgo sale sin relieve')
+    hace = lambda lista, donde: manda(sys.executable, AQUI / 'detalle.py', t / 'textures', t / 'tex', t / 'repite.json', D / lista, donde, *extra)
+    hace('detalle.json', sal); hace('calcos.json', t / 'calcos')
+    manda(sys.executable, AQUI / 'retoques.py', t / 'textures', t / 'tex', t / 'repite.json', D, sal, t / 'calcos')
+    manda(sys.executable, REMASTER / 'bordes.py', sal)
+    n, m = len(list(sal.glob('*.png'))), len(json.loads((D / 'detalle.json').read_text()))
+    if n != m: sys.exit(f'Han salido {n} texturas de {m}.')
+    print(n, 'texturas en', sal)
+
+
+PASOS = (('Extraer la ROM', rom), ('Sacar las texturas de la DS', originales), ('Primera version 4x', base), ('Texturas de mas calidad', detalle))
 if __name__ == '__main__':
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0]); p.add_argument('--rom', type=Path, required=True); p.add_argument('--trabajo', type=Path, required=True); p.add_argument('--herramientas', type=Path, required=True)
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0]); p.add_argument('--rom', type=Path, required=True); p.add_argument('--trabajo', type=Path, required=True); p.add_argument('--herramientas', type=Path, required=True); p.add_argument('--materiales', type=Path)
     a = p.parse_args(); a.trabajo = a.trabajo.resolve(); a.herramientas = a.herramientas.resolve()
     if a.trabajo.exists() and any(a.trabajo.iterdir()): sys.exit('La carpeta de trabajo tiene que estar vacia.')
     a.trabajo.mkdir(parents=True, exist_ok=True)
