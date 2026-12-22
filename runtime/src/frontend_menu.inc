@@ -91,15 +91,19 @@ static void settings_apply(void) {
     g_text_speed = clampi(setting_int("text_speed", 0), 0, 2);
     { extern int g_zelda_drawn; g_zelda_drawn = setting_int("zelda_movement", 0) ? 1 : 0; }
     g_gl3d = setting_int("renderer_gpu", 1);
-    g_hd_scale = clampi(setting_int("3d_resolution", 2), 1, hd_max());
-    { extern int g_tex_filter; g_tex_filter = clampi(setting_int("texture_filter", 0), 0, TF_COUNT - 1); }
-    { extern int g_hd2d; g_hd2d = clampi(setting_int("filter_2d", 0), 0, 2); }
+    g_hd_scale = clampi(setting_int("3d_resolution", 6), 1, hd_max());
+    { extern int g_tex_filter; g_tex_filter = clampi(setting_int("texture_filter", 8), 0, TF_COUNT - 1); }
+    { extern int g_hd2d; g_hd2d = clampi(setting_int("filter_2d", 1), 0, 2); }
     { extern int g_hd2d_style; g_hd2d_style = clampi(setting_int("filter_2d_style", 0), 0, 3); }
-    { extern int g_sun_shadows; g_sun_shadows = setting_int("sun_shadows", 0) != 0; }
-    { extern int g_glow; g_glow = clampi(setting_int("glow", 0), 0, 2); }
+    { extern int g_sun_shadows; g_sun_shadows = setting_int("sun_shadows", !g_game_ph) != 0; }
+    { extern int g_glow; g_glow = clampi(setting_int("glow", !g_game_ph), 0, 2); }
+    { extern int g_new_light, g_living; g_new_light = setting_int("new_light", 1) != 0; g_living = setting_int("living_world", 1) != 0; }
     { extern int g_item_icons; g_item_icons = setting_int("item_icons", 0) != 0; }
-    { extern int g_text_font; g_text_font = setting_int("text_font", 0) != 0; }
-    g_frame_rate = clampi(setting_int("frame_rate", 0), 0, FR_COUNT - 1);
+    { extern int g_text_font; g_text_font = setting_int("text_font", 1) != 0; }
+    g_frame_rate = clampi(setting_int("frame_rate", !g_game_ph), 0, FR_COUNT - 1);
+    /* A state load also comes through here. Keep the chosen layer and the
+     * file index in sync, even when running without an ini in the harness. */
+    if (!g_game_ph) texpack_select(setting_int("terrain_hd", g_terrain_hd) ? 2 : 1);
     g_tex_packs = setting_int("texture_pack", 1);
     g_tex_dump = setting_int("dump_textures", 0);
     single_set_minimap_hidden(setting_int("corner_map_hidden", 0));
@@ -108,7 +112,7 @@ static void settings_apply(void) {
     g_vsync = setting_int("vsync", 1); vsync_apply();
     { extern int g_one_camera; g_one_camera = setting_int(ONECAM_KEY, g_game_ph ? 1 : 2); }   /* ST: the seam camera by default (one picture; scenes staged per screen keep the halves, single.c st_halves_scene) */
     g_dev_tools = setting_int("developer_tools", 0);
-    g_auto_update = setting_int("check_for_updates", 1);
+    g_auto_update = setting_int("check_for_updates", 0);
     keybind_load();
     padbind_load();
     { int save_profile(void); g_profile_now = g_profile_pick = save_profile(); }
@@ -150,11 +154,13 @@ static void settings_store(void) {
     { extern int g_hd2d_style; setting_set_int("filter_2d_style", g_hd2d_style); }
     { extern int g_sun_shadows; setting_set_int("sun_shadows", g_sun_shadows); }
     { extern int g_glow; setting_set_int("glow", g_glow); }
+    { extern int g_new_light, g_living; setting_set_int("new_light", g_new_light); setting_set_int("living_world", g_living); }
     { extern int g_item_icons; setting_set_int("item_icons", g_item_icons); }
     { extern int g_text_font; setting_set_int("text_font", g_text_font); }
     setting_set_int("frame_rate", g_frame_rate);
     setting_set_int("renderer_gpu", g_gl3d);
     setting_set_int("texture_pack", g_tex_packs);
+    if (!g_game_ph) setting_set_int("terrain_hd", g_terrain_hd);
     setting_set_int("dump_textures", g_tex_dump);
     setting_set_int("corner_map_hidden", single_minimap_hidden());
     setting_set_int("corner_map_size", g_mini_size);
@@ -205,7 +211,7 @@ static int tab_shown(int id) { tabs_build(); for (int i = 0; i < g_ntab_ids; i++
 enum { ACT_NONE, ACT_RESUME, ACT_QUIT };
 enum {
     R_NONE,
-    R_LAYOUT, R_WIDE, R_FULL, R_HDSCALE, R_GL3D, R_TEXFILTER, R_HD2D, R_HD2DSTYLE, R_TEXTFONT, R_SUN, R_GLOW, R_ITEMICONS, R_FRAMERATE, R_SMOOTH, R_MINIMAP, R_MINISIZE, R_TEXPACK, R_TEXDUMP, R_FPS, R_ONECAM, R_VSYNC, R_PRESENT,
+    R_LAYOUT, R_WIDE, R_FULL, R_HDSCALE, R_GL3D, R_TEXFILTER, R_HD2D, R_HD2DSTYLE, R_TEXTFONT, R_SUN, R_LIGHT, R_GLOW, R_LIVING, R_ITEMICONS, R_FRAMERATE, R_SMOOTH, R_MINIMAP, R_MINISIZE, R_TEXPACK, R_TEXDUMP, R_FPS, R_ONECAM, R_VSYNC, R_PRESENT,
     R_VOLUME, R_MUSIC, R_SFX, R_MUTE, R_MUTEBG, R_MIC, R_MICDEV, R_MICGAIN,
     R_PAGE, R_BIND, R_RESETBINDS,
     R_PROMPTS, R_NSLAYOUT, R_DEADZONE, R_MOVEMENT, R_SEACAM, R_SEACAMSPD, R_KEYS, R_PADS, R_RUMBLE,
@@ -243,11 +249,17 @@ static void menu_rows(MenuView *v) {
           ROW(R_TEXTFONT, "Text font", "The game's text (talk, signs, menus) drawn in RocknRoll One, a smooth font, at the picture's full resolution instead of the DS's small pixel font. Letters stay where the DS puts them. Text already on screen changes with the next line.", 1, "%s",
               g_text_font ? "RocknRoll One" : "Game (DS)"); }
         { extern int g_sun_shadows;
-          ROW(R_SUN, "Sun shadows", "A sun above and to the left casts soft shadows from everything solid (in place of the DS's round shadows under characters). Needs the graphics card.", 1, "%s",
+          ROW(R_SUN, "Sun shadows", ph ? "A sun above and to the left casts soft shadows from everything solid (in place of the DS's round shadows under characters). Needs the graphics card." :
+              "Characters and scenery cast soft shadows that keep their direction as the camera turns. Requires a graphics card.", 1, "%s",
               g_sun_shadows ? "On" : "Off"); }
         { extern int g_glow;
           ROW(R_GLOW, "Glow", "Light glows: fairies, sparkles, flames, orbs and magic softly light up what is around them. Needs the graphics card.", 1, "%s",
               g_glow == 2 ? "Strong" : g_glow ? "Soft" : "Off"); }
+        if (!ph) {
+            extern int g_new_light, g_living, g_sun_shadows;
+            ROW(R_LIGHT, "New lighting", "Warm sunlight and cool shade, clouds whose shadows drift over the land, soft shade where things meet and a lit edge on the characters. Its sunlight needs Sun shadows.", 1, "%s", !g_new_light ? "Off" : g_sun_shadows ? "On" : "On (no sun)");
+            ROW(R_LIVING, "Living water and meadows", "The sea ripples, glitters and catches the light; the meadows get tufts, flowers and wind. Needs the graphics card.", 1, "%s", g_living ? "On" : "Off");
+        }
         if (ph) { extern int g_item_icons;
           ROW(R_ITEMICONS, "Item icons", "The items on the Items bar and the item button drawn from the game's own 3D models of them (shaded, outlined) instead of the DS's small pictures.", 1, "%s",
               g_item_icons ? "3D models" : "DS pictures"); }
@@ -256,7 +268,9 @@ static void menu_rows(MenuView *v) {
         ROW(R_SMOOTH, "Scaling", "Sharp keeps the DS pixels crisp in the two-screen layouts; smooth blends them.", 1, "%s", g_smooth ? "Smooth" : "Sharp");
         ROW(R_MINIMAP, "Corner map", "The small map in the corner while you play (M / R3 also switches).", 1, "%s", single_minimap_hidden() ? "Hidden" : "Shown");
         ROW(R_MINISIZE, "Corner map size", "How big the map in the corner is. The picture behind this menu shows each size as you choose it.", 1, "%s", single_minimap_size_name(g_mini_size));
-        ROW(R_TEXPACK, "Texture pack", "Pictures in the textures folder next to the game replace the game's textures.", 1, "%s", g_tex_packs ? "On" : "Off");
+        ROW(R_TEXPACK, "Texture pack", ph ? "Pictures in the textures folder next to the game replace the game's textures." :
+            "Base uses the textures folder. HD terrain adds the painted surfaces in textures/terreno. Off disables both.", 1, "%s",
+            !g_tex_packs ? "Off" : ph ? "On" : g_terrain_hd ? "HD terrain" : "Base");
         ROW(R_TEXDUMP, "Save textures", "Writes every texture the game draws to textures/dump, to start a texture pack from.", 1, "%s", g_tex_dump ? "On" : "Off");
         ROW(R_FPS, "Frame counter", "Frames per second at the top of the picture, and where each frame's time goes (F10 also switches). The game runs at 60.", 1, "%s", g_show_fps ? "Shown" : "Hidden");
         { extern int g_one_camera;
@@ -428,6 +442,8 @@ static int menu_change(MenuView *v, int dir) {
     case R_HD2DSTYLE: { extern int g_hd2d_style; g_hd2d_style = (g_hd2d_style + step + 4) % 4; break; }
     case R_SUN: { extern int g_sun_shadows; g_sun_shadows ^= 1; break; }
     case R_GLOW: { extern int g_glow; g_glow = (g_glow + step + 3) % 3; break; }
+    case R_LIGHT: { extern int g_new_light; g_new_light ^= 1; break; }
+    case R_LIVING: { extern int g_living; g_living ^= 1; break; }
     case R_ITEMICONS: { extern int g_item_icons; g_item_icons ^= 1; break; }
     case R_TEXTFONT: { extern int g_text_font; g_text_font ^= 1; break; }
     case R_GL3D: g_gl3d ^= 1; if (g_hd_scale > hd_max()) g_hd_scale = hd_max(); break;
@@ -438,7 +454,13 @@ static int menu_change(MenuView *v, int dir) {
         single_set_minimap_hidden(0);   /* (choosing a size: show it) */
         if (g_layout == LAYOUT_SINGLE) { single_compose(); menu_backdrop(); }   /* the paused picture, redrawn with it */
         break;
-    case R_TEXPACK: g_tex_packs ^= 1; break;
+    case R_TEXPACK:
+        if (g_game_ph) g_tex_packs ^= 1;
+        else {
+            int mode = ((!g_tex_packs ? 0 : g_terrain_hd ? 2 : 1) + step + 3) % 3;
+            texpack_select(mode);
+        }
+        break;
     case R_TEXDUMP: g_tex_dump ^= 1; break;
     case R_FPS: g_show_fps ^= 1; break;
     case R_ONECAM: { extern int g_one_camera; g_one_camera = (g_one_camera + 1) % 3; break; }   /* seam camera -> one camera -> two halves */

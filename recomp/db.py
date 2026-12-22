@@ -74,7 +74,8 @@ class Database:
         self.root = Path(decomp)
         # "usa" is the decomp's USA build (PH, and ST Rev 0); "usa1" is ST Rev 1 built by tools/rev1.
         if version is None:
-            version = "usa1" if (self.root / "config" / "usa1").is_dir() else "usa"
+            version = next((v for v in ("usa1", "eur1") if (self.root / "config" / v).is_dir()
+                            and not (self.root / "config" / "usa").is_dir()), "usa")
         self.version = version
         ext = self.root / "extract" / version
         hdr = yaml.safe_load((ext / "header.yaml").read_text()) if (ext / "header.yaml").exists() else {}

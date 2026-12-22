@@ -389,6 +389,10 @@ void pool_run_n(void (*fn)(void *, int, int), void *ctx, int bands);
  * are never filtered, and "All but HUD" keeps the field HUD as the DS's pixel art. */
 #include "texfilter.h"
 #include "textfont.h"
+#include "ui2d.h"
+#include "bg2d.h"
+#include "tr.h"
+#include "texpack.h"
 enum { R2D_NONE, R2D_UI, R2D_HUD };
 int g_hd2d;   /* 0 off, 1 all 2D, 2 all but the HUD (the setting; off by default) */
 static int g_blit_role;
@@ -397,6 +401,31 @@ typedef struct { const u32 *src; int sw, cx, cy, cw, ch, k, style; u64 used; u32
 int g_hd2d_style;   /* the 2D filter's scaler: 0 HD (texfilter_hd.c), 1 xBR 4x, 2 HQ4x (texfilter.c), 3 Crisp (texfilter_hd.c: text and line art) */
 static Hd2d g_hd2c[12];
 typedef struct { const u32 *copy; int cw, ch, k, crisp, nearest; u32 *big; int n; int r[256][4]; } Hd2dJob;
+/* The scrolling stone relief has hundreds of colours. Almost all of it comes
+ * from the HD background pack. Give the uncovered pixels (and the first frame
+ * while the pack loads) a smooth base without running the line-art filter
+ * over the entire moving relief. Each worker owns complete rows. */
+static void frieze_band(void *ctx, int b, int n) {
+    const Hd2dJob *j = ctx;
+    int k = j->k, w = j->cw, h = j->ch, W = w * k;
+    int frac[6];
+    for (int i = 0; i < k; i++) frac[i] = (2 * i + 1 - k) * 128 / k;
+    for (int y = h * b / n; y < h * (b + 1) / n; y++) {
+        const u32 *row = j->copy + y * w;
+        for (int v = 0; v < k; v++) {
+            int dy = frac[v] < 0 ? -1 : 1;
+            const u32 *other = y + dy < 0 || y + dy >= h ? row : row + dy * w;
+            u32 *dst = j->big + (y * k + v) * W;
+            u32 left = lerp_px(row[0], other[0], abs(frac[v])), mid = left;
+            for (int x = 0; x < w; x++) {
+                u32 right = x + 1 < w ? lerp_px(row[x + 1], other[x + 1], abs(frac[v])) : mid;
+                for (int u = 0; u < k; u++)
+                    *dst++ = lerp_px(mid, frac[u] < 0 ? left : right, abs(frac[u]));
+                left = mid; mid = right;
+            }
+        }
+    }
+}
 static void hd2d_band(void *ctx, int b, int n) {
     Hd2dJob *J = ctx;
     for (int i = b; i < J->n; i += n)
@@ -432,6 +461,7 @@ static int hd2d_get(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch
     /* the text font: the DS's letters painted out of the picture first, the new font's drawn after */
     const TfPlaced *tp = NULL; int tn = 0;
     const u32 *src0 = *src; int sw0 = *sw, cx0 = *cx, cy0 = *cy;
+    u32 usig = 0; int un = filt ? ui2d_prepare(*src, *sw, *cx, *cy, *cw, *ch, &usig) : 0;   /* the sprites with an HD piece */
     if (g_text_font) {
         const u32 *clean;
         tn = tf_prepare(*src, *sw, *cx, *cy, *cw, *ch, &clean, &tp);
@@ -481,24 +511,31 @@ static int hd2d_get(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch
         if (J.n) for (int y = 0; y < *ch; y++) memcpy(&e->copy[y * *cw], &(*src)[(*cy + y) * *sw + *cx], (size_t)*cw * 4);
         if (J.n > 256) { J.n = 1; J.r[0][0] = J.r[0][1] = 0; J.r[0][2] = *cw; J.r[0][3] = *ch; }
     }
+    int changed = J.n != 0;   /* (before the classic scalers, which do their own and empty the list: the copy with the letters stayed as it was) */
     if (J.n && (style == 1 || style == 2)) { g_hd2d_version++; hd2d_classic(e->copy, *cw, *ch, style, e->big); J.n = 0; }
     J.crisp = style == 3; J.nearest = style == 4;
-    int changed = J.n != 0;
     if (J.n) {
         g_hd2d_version++;
         J.copy = e->copy; J.cw = *cw; J.ch = *ch; J.k = k; J.big = e->big;
-        if (J.n > 1) pool_run_n(hd2d_band, &J, J.n < 16 ? J.n : 16);
+        if (!g_game_ph && src0 == g_job_fs_top && style == 0) pool_run_n(frieze_band, &J, 12);
+        else if (J.n > 1) pool_run_n(hd2d_band, &J, J.n < 16 ? J.n : 16);
         else hd2d_band(&J, 0, 1);
     }
     e->used = g_frames;
+    if (changed) e->tfsig = 0;   /* (also when nothing is drawn over it now: the copy is out of date) */
     const u32 *pic = e->big;
-    if (tn) {   /* the new font's letters over the enlarged picture (a copy, redone when either changed) */
-        u32 sig = 2166136261u;
+    u32 msig = 0; int mn = filt ? frame_find(e->copy, *cw, *ch, &msig) : 0;   /* the message box */
+    if (tn || un || mn) {   /* the HD sprites, and the new font's letters over the enlarged picture (a copy, redone when either changed) */
+        u32 sig = 2166136261u ^ usig ^ msig * 31;
         for (int i = 0; i < tn; i++) { const u32 *w = (const u32 *)&tp[i]; for (size_t q = 0; q < sizeof tp[i] / 4; q++) sig = (sig ^ w[q]) * 16777619u; }
-        if (!e->out) e->out = malloc((size_t)*cw * *ch * k * k * 4), changed = 1;
-        if (e->out && (changed || sig != e->tfsig)) {
+        if (!e->out) e->out = malloc((size_t)*cw * *ch * k * k * 4), e->tfsig = 0;
+        if (!sig) sig = 1;
+        if (e->out && sig != e->tfsig) {
             memcpy(e->out, e->big, (size_t)*cw * *ch * k * k * 4);
-            tf_draw(e->out, *cw * k, *ch * k, *cw * k, (float)k, tp, tn);
+            if (mn) frame_draw(e->out, k, e->copy, *cw, *ch);
+            g_ui2d_clean = tn ? e->copy : NULL;
+            if (un) ui2d_draw(e->out, k);
+            if (tn) tf_draw(e->out, *cw * k, *ch * k, *cw * k, (float)k, tp, tn);
             e->tfsig = sig; g_hd2d_version++;
         }
         if (e->out) pic = e->out;
@@ -507,12 +544,17 @@ static int hd2d_get(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch
     return k;
 }
 static int hd2d_swap(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch, float dw, int filt) {
-    return hd2d_get(src, sw, cx, cy, cw, ch, (int)floorf(dw / *cw + 0.25f), filt);
+    int k = (int)floorf(dw / *cw + 0.25f);
+    if (!g_game_ph && *src == g_job_fs_top && filt && !g_hd2d_style) {
+        k = (int)ceilf(dw / *cw);
+        if (k > 4) k = 4;   /* native resolution of bg2d.pak */
+    }
+    return hd2d_get(src, sw, cx, cy, cw, ch, k < 2 ? 2 : k, filt);
 }
 /* gpu2d.c: the main picture's 2D (w x h, see-through where the 3D shows) enlarged k times (or
  * less: *k_out), if the 2D filter covers it (hud: it holds the field HUD); NULL if not. */
 const u32 *single_hd2d(const u32 *src, int w, int h, int k, int hud, int *k_out, u32 *version) {
-    int filt = g_hd2d && !(g_hd2d == 2 && hud);
+    int filt = g_hd2d && !g_compare_ds && !(g_hd2d == 2 && hud);
     if (!filt && !tf_active()) return NULL;
     int sw = w, cx = 0, cy = 0, cw = w, ch = h;
     int kk = hd2d_get(&src, &sw, &cx, &cy, &cw, &ch, k, filt);
@@ -524,8 +566,8 @@ const u32 *single_hd2d(const u32 *src, int w, int h, int k, int hud, int *k_out,
 static void blit(const u32 *src, int sw, int sh, int cx, int cy, int cw, int ch,
                  float dx, float dy, float dw, float dh, int alpha, float radius, int circle, int srcalpha) {
     (void)sh;
-    {   int filt = g_hd2d && g_blit_role && !(g_hd2d == 2 && g_blit_role == R2D_HUD);
-        if ((filt || (g_blit_role && tf_active())) && !circle && cw >= 4 && ch >= 4 && dw >= cw * 1.75f && dh >= ch * 1.75f)
+    {   int filt = g_hd2d && !g_compare_ds && g_blit_role && !(g_hd2d == 2 && g_blit_role == R2D_HUD);
+        if ((filt || (g_blit_role && tf_active())) && !circle && cw >= 4 && ch >= 4 && dw >= cw * (filt ? 1.15f : 1.75f) && dh >= ch * (filt ? 1.15f : 1.75f))
             hd2d_swap(&src, &sw, &cx, &cy, &cw, &ch, dw, filt); }
     int x0 = (int)floorf(dx), y0 = (int)floorf(dy), x1 = (int)ceilf(dx + dw), y1 = (int)ceilf(dy + dh);
     if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > g_cw) x1 = g_cw; if (y1 > g_ch) y1 = g_ch;
@@ -554,10 +596,57 @@ static void blit(const u32 *src, int sw, int sh, int cx, int cy, int cw, int ch,
 }
 
 static void fill(float dx, float dy, float dw, float dh, u32 color, int alpha, float radius) {
-    static const u32 one = 0;
-    (void)one;
     u32 px[1] = {color};
     blit(px, 1, 1, 0, 0, 1, 1, dx, dy, dw, dh, alpha, radius, 0, 0);
+}
+
+static u32 *g_fs_board;
+static int g_fs_board_w, g_fs_board_h, g_fs_board_bw, g_fs_board_bh, g_fs_board_ds;
+static void st_file_board(int fs_bgw, float bs) {
+    /* (the whole board in the middle, its mirror image at either side: its shading goes on without a step) */
+    const u32 *bp = g_job_fs_bg; int bw = fs_bgw, bx = 0, by = 0, bcw = fs_bgw, bch = 192;
+    float side = (g_cw - fs_bgw * bs) * 0.5f;
+    if (g_hd2d && !g_compare_ds && bs >= 1.15f) hd2d_swap(&bp, &bw, &bx, &by, &bcw, &bch, fs_bgw * bs, 1);
+    /* Keep the board alone, before the moving relief, cursor and buttons.
+     * Compare the actual pixels so fades, F3 and late pack loads all work.
+     * Both the original board and hd2d_swap's result are tightly packed. */
+    size_t src_bytes = (size_t)bw * bch * sizeof(u32);
+    size_t dst_bytes = (size_t)g_cw * g_ch * sizeof(u32);
+    int same_size = g_fs_board && g_fs_board_w == g_cw && g_fs_board_h == g_ch && g_fs_board_bw == bw && g_fs_board_bh == bch;
+    if (same_size && g_fs_board_ds == fs_bgw && !memcmp(g_fs_board, bp, src_bytes)) {
+        memcpy(g_canvas, g_fs_board + bw * bch, dst_bytes);
+        touched_all();
+        return;
+    }
+    int role = g_blit_role; g_blit_role = R2D_NONE;
+    if (side > 0) {
+        static u32 *mir; static size_t mcap;
+        float ps = fs_bgw * bs / bcw; int n = (int)ceilf(side / ps) + 1; if (n > bcw) n = bcw;
+        if ((size_t)n * bch > mcap) { free(mir); mir = malloc((size_t)n * bch * 4); mcap = mir ? (size_t)n * bch : 0; }
+        fill(0, 0, (float)g_cw, (float)g_ch, 0xFF6C9048u, 256, 0);
+        for (int s = 0; s < 2 && mir; s++) {
+            for (int y = 0; y < bch; y++) { const u32 *r = &bp[(size_t)(by + y) * bw + bx + (s ? bcw - 1 : n - 1)]; u32 *d = &mir[(size_t)y * n]; for (int i = 0; i < n; i++) d[i] = r[-i]; }
+            blit(mir, n, bch, 0, 0, n, bch, s ? g_cw - side : side - n * ps, 0, n * ps, 192 * bs, 256, 0, 0, 0);
+        }
+    }
+    blit(bp, bw, bch, bx, by, bcw, bch, side, 0, fs_bgw * bs, 192 * bs, 256, 0, 0, 0);
+    g_blit_role = role;
+    int ew = (int)(g_cw * 0.10f);
+    for (int k = 0; k < ew; k++) {   /* the ends darken a little, as the DS panel's do */
+        float t = 1.0f - (float)k / ew; int a = (int)(64.0f * t * t);
+        if (a <= 0) continue;
+        fill((float)k, 0, 1, (float)g_ch, 0xFF0E2A10u, a, 0);
+        fill((float)(g_cw - 1 - k), 0, 1, (float)g_ch, 0xFF0E2A10u, a, 0);
+    }
+    if (!same_size) {
+        free(g_fs_board);
+        g_fs_board = malloc(src_bytes + dst_bytes);
+        if (!g_fs_board) return;
+        g_fs_board_w = g_cw; g_fs_board_h = g_ch; g_fs_board_bw = bw; g_fs_board_bh = bch;
+    }
+    g_fs_board_ds = fs_bgw;
+    memcpy(g_fs_board, bp, src_bytes);
+    memcpy(g_fs_board + bw * bch, g_canvas, dst_bytes);
 }
 
 /* A soft, darkened version of a picture filling the canvas (behind menus). */
@@ -918,11 +1007,13 @@ static void rr_band(float x, float y, float w, float h, float r, float d0, float
     for (int py = Y0; py < Y1; py++) {
         u32 *row = &g_canvas[py * g_cw];
         float qy = fabsf(py + 0.5f - cy) - hy;
-        /* (a row far inside the band's hole is skipped quickly) */
+        /* (the band's hole is skipped in one step) */
+        float lim = d0 - 0.5f + r; int H0 = X1, H1 = X1;
+        if (qy <= 0 && qy < lim && hx + lim > 2) { H0 = (int)ceilf(cx - hx - lim); H1 = (int)floorf(cx + hx + lim) - 1; if (H1 <= H0) H0 = H1 = X1; }
         for (int px = X0; px < X1; px++) {
+            if (px == H0 || (px > H0 && px < H1)) { px = H1 - 1; continue; }
             float qx = fabsf(px + 0.5f - cx) - hx;
-            float ox = qx > 0 ? qx : 0, oy = qy > 0 ? qy : 0;
-            float d = sqrtf(ox * ox + oy * oy) + fminf(fmaxf(qx, qy), 0.0f) - r;   /* signed distance */
+            float d = qx <= 0 && qy <= 0 ? (qx > qy ? qx : qy) - r : qx <= 0 ? qy - r : qy <= 0 ? qx - r : sqrtf(qx * qx + qy * qy) - r;   /* signed distance */
             float a;
             if (d < d0 - 0.5f) continue;
             if (d <= d1) a = fminf(1.0f, d - (d0 - 0.5f)) * fminf(1.0f, d1 + 0.5f - d);
@@ -973,7 +1064,7 @@ static float snap_px(float px) { float r = floorf(px + 0.5f); return px >= 1.5f 
 /* With the 2D filter on, the port's own text is drawn crisp too: the glyph's coverage enlarged smoothly, then its edge
  * (half coverage) made sharp, about a screen pixel wide: clean curved letters at any size, as the filter's Crisp style
  * gives the game's text (texfilter_hd.c) */
-static int font_crisp(void) { return g_hd2d != 0; }
+static int font_crisp(void) { return g_hd2d != 0 && !g_compare_ds; }
 /* a glyph's coverage at a size and a quarter-pixel position, drawn once and kept */
 typedef struct { u32 c; float px; u8 fx, fy, set, crisp; int w, h; u8 *m; } GMask;
 static GMask g_gmask[4096];
@@ -1014,6 +1105,7 @@ static const GMask *glyph_mask(u32 c, const FontGlyph *g, float px, float gx, fl
 }
 static float draw_text(float x, float y, float px, const char *s, u32 color, int alpha) {
     FontGlyph g;
+    s = tr(s);
     float want = px;
     px = snap_px(px);
     if (px != want) { x = floorf(x + 0.5f); y = floorf(y + (14 * (want - px)) * 0.5f + 0.5f); }
@@ -1024,7 +1116,7 @@ static float draw_text(float x, float y, float px, const char *s, u32 color, int
         float gx = pen + g.left * px;
         if (g_text_font && c > 0x20) {   /* the text font: the new font's letter in the game font's place */
             int X0, Y0, w, h; const u8 *cv;
-            if (tf_letter(c, g_tf_em * px, gx + g.width * px * 0.5f, y + (14 + g_tf_base) * px, &X0, &Y0, &w, &h, &cv)) {
+            if (tf_letter(c, g_tf_em * px, gx + g.width * px * 0.5f, y + (12.8f + g_tf_base) * px, &X0, &Y0, &w, &h, &cv)) {
                 if (w > 0) touched(X0, Y0, X0 + w, Y0 + h);
                 for (int j = 0; j < h; j++) {
                     int yy = Y0 + j; if (yy < 0 || yy >= g_ch) continue;
@@ -1057,7 +1149,7 @@ static float draw_text(float x, float y, float px, const char *s, u32 color, int
     }
     return pen - x;
 }
-static float text_width(const char *s, float px) { return font_text_width(s) * snap_px(px); }
+static float text_width(const char *s, float px) { return font_text_width(tr(s)) * snap_px(px); }
 
 /* a controller button as bound (padbind.c): a face button is a coloured circle, any
  * other a dark rounded cap with its name; returns the width (drawn when draw) */
@@ -1210,7 +1302,8 @@ static void pen_legend(float bx, float pw, const int *keys, const char *const *l
     for (int i = 0; i < rows; i++) {
         float ry = by + gap + i * (h + gap);
         legend_button(bx + gap, ry, h, keys[i]);
-        draw_text(bx + gap * 2 + legend_button_w(h, keys[i]), ry + (h - 14 * px) * 0.5f - px, px, lab[i], 0xFFF6F1E4u, 256);
+        float tx = gap * 2 + legend_button_w(h, keys[i]), tw = text_width(lab[i], px), lp = tx + tw + gap * 0.5f > pw ? px * (pw - tx - gap * 0.5f) / tw : px;   /* (a longer language: smaller) */
+        draw_text(bx + tx, ry + (h - 14 * lp) * 0.5f - lp, lp, lab[i], 0xFFF6F1E4u, 256);
     }
 }
 static float pen_legend_w(const int *keys, const char *const *lab, int rows) {
@@ -1255,7 +1348,8 @@ static void draw_pen(void) {
     if (colw < g_ch * 0.3f) return;
     const int keys[4] = {0, 1, 2, 3};
     const char *lab[4] = {txt[0], txt[1], line ? "Draw the line" : txt[2], line ? "Cancel line" : txt[3]};
-    float pw = colw - g_ch * 0.08f;
+    float pw = colw - g_ch * 0.08f, need = pen_legend_w(keys, lab, 4);
+    if (pw < need) pw = need < colw - g_ch * 0.02f ? need : colw - g_ch * 0.02f;
     pen_legend(colx + (colw - pw) * 0.5f, pw, keys, lab, 4, 0);
 }
 
@@ -1279,6 +1373,7 @@ static void draw_aim(void) {
     fill(X - s * 0.9f, Y - s * 0.9f, s * 1.8f, s * 1.8f, col, 255, 0);
 }
 
+static struct { float x, y, w, h; u64 at; } g_minihint;   /* the corner map's Map / Hide, as last drawn (draw_field_hud) */
 /* "[A] Speak" above the target, pointing down at it */
 static void draw_rail_marks(void);
 static void draw_prompt(void) {
@@ -1302,6 +1397,10 @@ static void draw_prompt(void) {
     if (x < g_ch * 0.02f) x = g_ch * 0.02f; if (x + w > g_cw - g_ch * 0.02f) x = g_cw - g_ch * 0.02f - w;
     if (y < g_ch * 0.11f) y = g_ch * 0.11f;   /* below the hearts row */
     if (y + h > g_ch) y = g_ch - h;
+    if (g_minihint.at + 2 > g_frames && x < g_minihint.x + g_minihint.w && x + w > g_minihint.x && y < g_minihint.y + g_minihint.h && y + h + tip > g_minihint.y) {   /* beside those, not over them */
+        float gap = g_ch * 0.014f;
+        x = g_minihint.x < g_cw * 0.5f ? g_minihint.x + g_minihint.w + gap : g_minihint.x - gap - w;
+    }
     fill(x + g_ch * 0.004f, y + g_ch * 0.006f, w, h, 0xFF000000u, alpha / 4, h * 0.5f);   /* shadow */
     fill(x, y, w, h, 0xFF1B1D24u, alpha * 238 / 256, h * 0.5f);
     for (int i = 0; i < (int)tip; i++) {   /* the pointer under the pill */
@@ -1679,6 +1778,7 @@ static void st_bar_sides(void) {
     const Placed *p = &g_touch_place;
     float s = p->s, L = p->x + g_screen_wide_ext * s, Rx = p->x + (g_screen_wide_ext + 256) * s;
     if (L <= 0.5f && Rx >= g_cw - 0.5f) return;
+    int round = g_hd2d && !g_compare_ds, in[2] = {0};   /* (the 2D filter: the bottom corners are drawn round) */
     for (int y = y0; y < 192; y++) {
         const u32 *row = a + y * 256;
         float Y = p->y + y * s, H = s + 0.5f;
@@ -1700,14 +1800,24 @@ static void st_bar_sides(void) {
             if (best < 0 && bar_wood(row[128]) != 2) wood = last_wood[side];   /* (black only where the outline runs across) */
             if (best >= 0) last_wood[side] = wood;
             /* the window's edge to the run's inner end: the corner piece at the edge, wood after */
-            float x0 = side ? Rx - n * s : 0, x1 = side ? (float)g_cw : L + n * s;
+            int m = round && y < 184 ? n > 0 : n;   /* (enlarged smooth, the picture's own wood stays: the run's end would cut what is beside it in steps) */
+            float x0 = side ? Rx - m * s : 0, x1 = side ? (float)g_cw : L + m * s;
             fill(x0, Y, x1 - x0, H, wood | 0xFF000000u, 256, 0);
             for (int k = 0; k < n && y >= 184; k++) {   /* (the rounded bottom corners: their outline) */
                 u32 v = row[side ? 255 - k : k];
                 if (v == wood || bar_wood(v) != 2) continue;
+                if (round) { in[side]++; continue; }
                 float X = side ? g_cw - (k + 1) * s : k * s;
                 fill(X, Y, s + 0.5f, H, v | 0xFF000000u, 256, 0);
             }
+        }
+    }
+    for (int side = 0; side < 2 && round; side++) {
+        if (!in[side]) continue;
+        float rad = 8 * s, y0f = p->y + 191 * s - rad;   /* (a quarter of a circle down to the lowest row, which is outline) */
+        for (int Y = 0; Y < (int)ceilf(rad); Y++) {
+            float d = Y + 0.5f < rad ? Y + 0.5f : rad, w = rad - sqrtf(rad * rad - d * d);
+            if (w > 0.25f) fill(side ? g_cw - w : 0, y0f + Y, w, 1, 0xFF000000u, 256, 0);
         }
     }
 }
@@ -1798,7 +1908,7 @@ static void minimap(const u32 *img, int big, int alpha) {
     if (keep) {
         for (int yy = cy; yy < cy + ch; yy++) { const u32 *row = &img[yy * 256 + cx]; for (int xx = 0; xx < cw; xx++) hash = (hash ^ row[xx]) * 16777619u; }
         int rw = bx1 - bx0, rh = by1 - by0;
-        if (mc.ok && mc.hash == hash && mc.x0 == bx0 && mc.y0 == by0 && mc.w == rw && mc.h == rh && mc.a == a && mc.cw == g_cw && mc.ch == g_ch && mc.fx == x && mc.fy == y && mc.hd == g_hd2d * 4 + g_hd2d_style) {
+        if (mc.ok && mc.hash == hash && mc.x0 == bx0 && mc.y0 == by0 && mc.w == rw && mc.h == rh && mc.a == a && mc.cw == g_cw && mc.ch == g_ch && mc.fx == x && mc.fy == y && mc.hd == (int)(bg2d_gen() << 8) + g_compare_ds * 64 + g_hd2d * 4 + g_hd2d_style) {
             for (int yy = 0; yy < rh; yy++) memcpy(&g_canvas[(size_t)(by0 + yy) * g_cw + bx0], &mc.px[(size_t)yy * rw], (size_t)rw * 4);
             touched(bx0, by0, bx1, by1);
             if (cp_on()) g_cp[3] += host_seconds() - t0;
@@ -1812,7 +1922,7 @@ static void minimap(const u32 *img, int big, int alpha) {
         mc.ok = 0;
         if (mc.px && need) {
             for (int yy = 0; yy < rh; yy++) memcpy(&mc.px[(size_t)yy * rw], &g_canvas[(size_t)(by0 + yy) * g_cw + bx0], (size_t)rw * 4);
-            mc.hash = hash; mc.x0 = bx0; mc.y0 = by0; mc.w = rw; mc.h = rh; mc.a = a; mc.cw = g_cw; mc.ch = g_ch; mc.fx = x; mc.fy = y; mc.hd = g_hd2d * 4 + g_hd2d_style; mc.ok = 1;
+            mc.hash = hash; mc.x0 = bx0; mc.y0 = by0; mc.w = rw; mc.h = rh; mc.a = a; mc.cw = g_cw; mc.ch = g_ch; mc.fx = x; mc.fy = y; mc.hd = (int)(bg2d_gen() << 8) + g_compare_ds * 64 + g_hd2d * 4 + g_hd2d_style; mc.ok = 1;
         }
     }
     if (cp_on()) g_cp[3] += host_seconds() - t0;
@@ -1910,6 +2020,7 @@ static float glyph(float x, float y, float h, int g, int alpha) {
  * own words on the title ("Press ... to start", the copyright line). Returns the
  * width; draw = 0 only measures. */
 static float styled_text(float x, float y, float px, const char *s, u32 top, u32 bot, u32 line, float olw, int alpha, int draw) {
+    s = tr(s);
     float w = text_width(s, px);
     if (!draw) return w + 2 * olw;
     int o = (int)ceilf(olw) + 2, W = (int)ceilf(w) + 2 * o + 2, H = (int)ceilf(16 * px) + 2 * o + 2;
@@ -2297,6 +2408,7 @@ const char *single_toast_text(int *gen) { *gen = g_toast_gen; return g_toast; }
 static float g_fps;
 void single_set_fps(float fps) { g_fps = fps; }
 static float draw_volume(float top);
+static float g_caption_bottom;
 static void draw_toast(void) {
     float top = g_ch * 0.035f;
     if (g_fps > 0) {   /* F10: the frame rate, and where a frame's time goes */
@@ -2308,6 +2420,7 @@ static void draw_toast(void) {
         draw_text(x + pad, y + (h - 14 * px) / 2 - px, px, t, g_fps > 57 ? 0xFFB8E6A8u : 0xFFF0C040u, 255);
         top = y + h + g_ch * 0.008f;
     }
+    if (g_caption_bottom > top) top = g_caption_bottom;
     top = draw_volume(top);
     double age = host_seconds() - g_toast_at;
     if (!g_toast[0] || age > g_toast_len || age < 0) return;
@@ -2428,6 +2541,11 @@ static void draw_st_counters(int a) {
             if (img[yy * w + xx] >> 24) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (yy < y0) y0 = yy; if (yy > y1) y1 = yy; }
         if (x1 < 0) continue;
         int kw = x1 - x0 + 1, kh = y1 - y0 + 1;
+        const u32 *hd = ui2d_object(g_st_cnt_e, i, (int)sc); int n = (int)sc;
+        if (hd) {   /* (its smooth edge reaches one DS pixel further) */
+            int l = x0 > 0, t = y0 > 0, r = x1 < w - 1, b = y1 < h - 1;
+            ROLE(R2D_HUD, blit(hd, w * n, h * n, (x0 - l) * n, (y0 - t) * n, (kw + l + r) * n, (kh + t + b) * n, x - l * sc, y + ((16 - kh) * 0.5f - t) * sc, (kw + l + r) * sc, (kh + t + b) * sc, a, 0, 0, 1));
+        } else
         ROLE(R2D_HUD, blit(img, w, h, x0, y0, kw, kh, x, y + (16 - kh) * 0.5f * sc, kw * sc, kh * sc, a, 0, 0, 1));
         x += (kw + 1) * sc;
     }
@@ -2497,6 +2615,7 @@ static void draw_field_hud(void) {
     float wmax = w1 > w2 ? w1 : w2, x = g_mini_hidden ? g_cw - g_ch * 0.025f - wmax : mx - gap - wmax;   /* hidden: into the corner */
     if (mx < g_cw * 0.5f) x = g_mini_hidden ? g_ch * 0.025f : mx + mw + gap;   /* map on the left (ST trains): buttons to its right */
     int fa = g_mini_hidden ? a : (int)(a * (g_mini_aside ? g_mini_fade : 0.35f + 0.65f * g_mini_fade));
+    g_minihint.x = x; g_minihint.y = my; g_minihint.w = wmax; g_minihint.h = 2 * h + gap; g_minihint.at = g_frames;
     pill(x + wmax - w1, my, h, ICON_MAP, G_MAP, "Map", fa, 1); hit(x + wmax - w1, my, w1, h, HUD_MAP);
     pill(x + wmax - w2, my + h + gap, h, -1, G_MINI, mini, fa, 1); hit(x + wmax - w2, my + h + gap, w2, h, HUD_MINI);
     {   /* Goron Temple: the key that taps the game's Link / Gongoron button, beside that button
@@ -2666,6 +2785,7 @@ static void place_blend_view(float ox, float oy, float dw, float dh) {
 static u32 g_remark[256 * 56];
 int g_remark_shown;   /* (test: the frame a remark was last drawn) */
 int g_remark_text;    /* (test: 1 when it was drawn from the game's text, 0 when cut from the picture) */
+int g_remark_sprites; /* ST: still readable from the text sprites even when hidden on the map */
 /* PH: the remark drawn again from its text, in the game's dialogue font at the port's size,
  * crisp at any window size. The line is the one the game last looked up in sea.bmg
  * (dialogue_recent; Linebeck's remarks are messages 136-164), checked against the words on
@@ -2721,11 +2841,12 @@ static int remark_pages(const char *t, RPage *pg, int max) {
  * line count, read from the sprites even while the port hides them. Phantom Hourglass's bubbles sit in
  * the screen's lower third; Spirit Tracks puts a bubble wherever its speaker is on the map (the castle's
  * guards, a call from across the village), so there it is looked for over the whole screen. */
-static int remark_box_words(int *w, int *lines) {
+static int remark_scan(int *w, int *lines, int *bounds) {
     int gpu2d_obj_image(int e, int i, u32 *out, int maxw, int maxh, int *pw, int *ph);
     static u8 rows[80]; static u32 img[64 * 64];
     int e = gpu_a_on_top() ? 0 : 1, x0 = 999, x1 = -1, ytop = 999, miny = g_game_ph ? 120 : -64;
     memset(rows, 0, sizeof rows);
+    if (bounds) memset(g_remark, 0, sizeof g_remark);
     for (int pass = 0; pass < 2; pass++)
     for (int i = 0; i < 128; i++) {
         const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
@@ -2742,6 +2863,10 @@ static int remark_box_words(int *w, int *lines) {
             if (!(img[yy * sw + xx] >> 24)) continue;
             int X = x + xx, Y = y + yy - base;
             if (X < (g_game_ph ? 14 : 0) || X > (g_game_ph ? 241 : 255) || Y < 0 || Y >= 80) continue;
+            if (bounds) {
+                if (Y >= 56) return 0;
+                g_remark[Y * 256 + X] = img[yy * sw + xx];
+            }
             rows[Y] = 1; if (X < x0) x0 = X; if (X > x1) x1 = X;
         }
     }
@@ -2753,8 +2878,15 @@ static int remark_box_words(int *w, int *lines) {
         if (y - a >= 4) n++;
     }
     *w = x1 - x0 + 1; *lines = n;
+    if (bounds) {
+        int first = 0, last = 55;
+        while (first < last && !rows[first]) first++;
+        while (last > first && !rows[last]) last--;
+        bounds[0] = x0; bounds[1] = first; bounds[2] = x1; bounds[3] = last;
+    }
     return 1;
 }
+static int remark_box_words(int *w, int *lines) { return remark_scan(w, lines, NULL); }
 /* Spirit Tracks: the bubble's box (palette 14 sprites at priority 0-1 around the words), for cutting the
  * words from the picture when no message text matches them */
 static int remark_box_rect(int *bx0, int *by0, int *bx1, int *by1) {
@@ -2839,10 +2971,22 @@ static int remark_text(int ink_w) {
         remark_seg(x + (w - lw) * 0.5f, y + pad * 0.55f + i * lh, px, ln[i], 1);
     }
     g_remark_shown = (int)g_frames; g_remark_text = 1;
+    if (!g_game_ph) g_caption_bottom = y + hh + g_ch * 0.015f;
     if (ink_w >= 0 && g_recent_force < 0) { g_remark_latch = 1; g_remark_latch_at = dialogue_recent_frame(remark_file()); }
     return 1;
 }
+static void draw_remark_ink(int tx0, int ty0, int tx1, int ty1) {
+    int st = (int)lroundf(g_ch / 320.0f); if (st < 1) st = 1;
+    float pad = 7.0f * st, w = (tx1 - tx0 + 1) * st + 2 * pad, hh = (ty1 - ty0 + 1) * st + 2 * pad * 0.8f;
+    float x = (g_cw - w) * 0.5f, y = g_game_ph ? g_ch * 0.965f - hh : g_ch * 0.035f;
+    g_remark_shown = (int)g_frames; g_remark_text = 0;
+    if (!g_game_ph) g_caption_bottom = y + hh + g_ch * 0.015f;
+    fill(x + st, y + st * 2, w, hh, 0xFF10140Cu, 90, hh * 0.3f);
+    fill(x, y, w, hh, 0xFFF3F0E2u, 240, hh * 0.3f);
+    ROLE(R2D_UI, blit(g_remark, 256, 56, tx0, ty0, tx1 - tx0 + 1, ty1 - ty0 + 1, x + pad, y + pad * 0.8f, (tx1 - tx0 + 1) * st, (ty1 - ty0 + 1) * st, 256, 0, 0, 1));
+}
 static void top_remark(const u32 *top) {
+    g_remark_sprites = 0;
     { extern int g_recent_force;   /* (test: remarkforce FILE N draws that message as the caption) */
       if (g_recent_force >= 0 && !g_game_ph && g_remark_force_file) { g_remark_fname = g_remark_force_file; remark_text(-1); return; } }
     if (g_game_ph && !course_is("sea") && !course_is("boss_last2")) {   /* PH on islands: only with the DS bubble's words up (its sprites) */
@@ -2852,9 +2996,20 @@ static void top_remark(const u32 *top) {
     if (g_remark_latch && remark_text(-1)) return;   /* (its box is hidden: drawn from the text it was matched to) */
     int y0 = -1, y1 = -1;
     if (!g_game_ph) {   /* ST: a bubble anywhere on the upper screen, measured from its sprites */
-        int bw, bl, bx0, by0, bx1, by1;
-        if (remark_box_words(&bw, &bl) && remark_text(bw)) return;
-        if (remark_box_rect(&bx0, &by0, &bx1, &by1) && (by0 < 140 || by1 > 192)) { y0 = by0 + 2; y1 = by1 - 3; }
+        int bw, bl, bx0, by0, bx1, by1, bounds[4];
+        int box = remark_box_rect(&bx0, &by0, &bx1, &by1);
+        /* Loading a state in mid-sentence loses the message lookup. Read
+         * the train's glyphs before map blending so thin strokes survive. */
+        int sprites = box && gs_is_train();
+        if (remark_scan(&bw, &bl, sprites ? bounds : NULL)) {
+            if (remark_text(bw)) return;
+            if (sprites && bl >= 1 && bl <= 3 && bw >= 5) {
+                g_remark_sprites = 1;
+                draw_remark_ink(bounds[0], bounds[1], bounds[2], bounds[3]);
+                return;
+            }
+        }
+        if (box && (by0 < 140 || by1 > 192)) { y0 = by0 + 2; y1 = by1 - 3; }
     }
     if (y0 < 0) for (int y = 140; y < 192; y++) {
         int wht = 0;
@@ -2901,13 +3056,7 @@ static void top_remark(const u32 *top) {
     }
     if (remark_text(tx1 - tx0 + 1)) return;
     if (g_game_ph && !course_is("sea") && !course_is("boss_last2")) return;   /* (PH on islands: only a line matched to its text) */
-    int st = (int)lroundf(g_ch / 320.0f); if (st < 1) st = 1;
-    float pad = 7.0f * st, w = (tx1 - tx0 + 1) * st + 2 * pad, hh = (ty1 - ty0 + 1) * st + 2 * pad * 0.8f;
-    float x = (g_cw - w) * 0.5f, y = g_game_ph ? g_ch * 0.965f - hh : g_ch * 0.035f;
-    g_remark_shown = (int)g_frames; g_remark_text = 0;
-    fill(x + st, y + st * 2, w, hh, 0xFF10140Cu, 90, hh * 0.3f);          /* (its shadow) */
-    fill(x, y, w, hh, 0xFFF3F0E2u, 240, hh * 0.3f);
-    ROLE(R2D_UI, blit(g_remark, 256, 56, tx0, ty0, tx1 - tx0 + 1, ty1 - ty0 + 1, x + pad, y + pad * 0.8f, (tx1 - tx0 + 1) * st, (ty1 - ty0 + 1) * st, 256, 0, 0, 1));
+    draw_remark_ink(tx0, ty0, tx1, ty1);
 }
 
 /* THE STORYBOOK (Spirit Tracks' stained-glass narration: the intro, ...): on the DS the
@@ -3705,6 +3854,7 @@ void single_compose(void) {
     g_touch_ok = 0; g_hud_ok = 0; g_nmoved = 0; g_hud_alpha = 0; g_nhit = 0; g_mini_drawn = 0;
     if (g_hud_press > 0) g_hud_press--;
     double cpt0 = cp_on() ? host_seconds() : 0;
+    g_caption_bottom = 0;
     g_mainl.on = 0;
     { static int env = -1; if (env < 0) { env = getenv("PH_SPLIT") != NULL; if (env) g_split_ok = 1; } }   /* (harness: test the layered path) */
     /* this frame's 2D layers belong to the screens the engines are on now */
@@ -3915,20 +4065,7 @@ void single_compose(void) {
             ROLE(R2D_UI, blit(g_job_fs_bg, fs_bgw, 192, 0, 0, fs_bgw, 192, (g_cw - fs_bgw * bs) * 0.5f, (g_ch - 192 * bs) * 0.5f, fs_bgw * bs, 192 * bs, 256, 0, 0, 0));
         } else {   /* Spirit Tracks' triangles and zigzag edges repeat within 256 px: tiled across at full height,
                     * so the zigzags stay the board's top and bottom edges */
-            /* (one 16 px period of it, from the middle: the layer is shaded toward its own left and
-             * right edges, which would band if whole screens were tiled; the board's ends get a
-             * shading of their own) */
-            const int sw = 16, sx0 = fs_bgw / 2 - sw / 2;
-            float tw = sw * bs, x = g_cw * 0.5f - tw * 0.5f;
-            while (x > 0) x -= tw;
-            for (; x < g_cw; x += tw) ROLE(R2D_UI, blit(g_job_fs_bg, fs_bgw, 192, sx0, 0, sw, 192, x, 0, tw, 192 * bs, 256, 0, 0, 0));
-            int ew = (int)(g_cw * 0.10f);
-            for (int k = 0; k < ew; k++) {   /* the ends darken a little, as the DS panel's do */
-                float t = 1.0f - (float)k / ew; int a = (int)(64.0f * t * t);
-                if (a <= 0) continue;
-                fill((float)k, 0, 1, (float)g_ch, 0xFF0E2A10u, a, 0);
-                fill((float)(g_cw - 1 - k), 0, 1, (float)g_ch, 0xFF0E2A10u, a, 0);
-            }
+            st_file_board(fs_bgw, bs);
         }
         int side = g_cw >= g_ch * 1.6f;
         float m = g_ch * 0.04f;
@@ -3950,7 +4087,10 @@ void single_compose(void) {
                 fill(lx - f + ls * 3, ly - f + ls * 4, w * ls + 2 * f, h * ls + 2 * f, 0xFF0A1A08u, 90, r);
                 fill(lx - f, ly - f, w * ls + 2 * f, h * ls + 2 * f, 0xFF4A2A12u, 256, r);
             }
-            ROLE(R2D_UI, blit(g_job_fs_top, 256, 192, x0, y0, w, h, lx, ly, w * ls, h * ls, 256, 0, 0, 1));
+            int opaque = !g_game_ph && g_hd2d && !g_compare_ds && !g_hd2d_style;
+            for (int y = y0; opaque && y < y1; y++)
+                for (int x = x0; x < x1; x++) if (g_job_fs_top[y * 256 + x] >> 24 != 255) { opaque = 0; break; }
+            ROLE(R2D_UI, blit(g_job_fs_top, 256, 192, x0, y0, w, h, lx, ly, w * ls, h * ls, 256, 0, 0, !opaque));
         }
         {   /* the port's settings, from the file screen too: a button in the corner
              * with the key / buttons that open them anywhere */
@@ -3963,7 +4103,7 @@ void single_compose(void) {
             float kx = x + h * 0.2f, ky = y + h * 0.13f, kh = h * 0.74f;
             fill(kx, ky + kh * 0.08f, kw, kh, 0xFF15130Fu, 190, kh * 0.22f);
             fill(kx, ky, kw, kh * 0.92f, 0xFFEDE6D2u, 256, kh * 0.22f);
-            draw_text(kx + (kw - text_width(k, kp)) * 0.5f, ky + (kh * 0.92f - 16 * kp) * 0.5f + kp, kp, k, 0xFF2A241Au, 256);
+            draw_text(kx + (kw - text_width(k, kp)) * 0.5f, ky + (kh * 0.92f - 16 * kp) * 0.5f - kp * 0.3f, kp, k, 0xFF2A241Au, 256);
             draw_text(kx + kw + h * 0.25f, y + (h - 14 * px) / 2 - px, px, "Settings", 0xFFF6F1E4u, 256);
             hit(x, y, w, h, HUD_SETTINGS);
         }
@@ -4269,13 +4409,22 @@ void single_compose(void) {
          * rendered wide enough that the two stacked make a 16:9 picture. */
         g_ctx_name = "stitched";
         float s = (float)g_ch / 384.0f;
-        for (int k = 0; k < 2; k++) {
+        /* at high resolution when the card has both halves (gl3d.c glshow_hd_stack): this frame's picture goes over its
+         * own half, the other keeps the one before */
+        extern u64 g_hd_used; extern int g_stack_rows, g_hd_front; int glshow_hd_stack(int half, int slot, int ds_w, int *w, int *h);
+        g_hd_used = g_frames; g_stack_rows = g_ch / 2;
+        int nk = g_s3d_frame[0] > g_s3d_frame[1] ? 0 : 1, hw, hh, hd = 0;
+        if (g_split_ok && !g_mainl.on && g_s3d_w[0] == g_s3d_w[1] && glshow_hd_stack(g_s3d_frame[nk] == g_frames ? nk : -1, g_hd_front, g_s3d_w[nk], &hw, &hh)) {
+            hd = 1; float dw = g_s3d_w[nk] * s;
+            g_mainl.px = NULL; g_mainl.w = hw; g_mainl.h = hh; g_mainl.x = (g_cw - dw) * 0.5f; g_mainl.y = 0; g_mainl.dw = dw; g_mainl.dh = (float)g_ch; g_mainl.on = 1; g_mainl.gl = 1; g_mainl.soft = 0;
+        }
+        for (int k = 0; k < 2 && !hd; k++) {
             int w = g_s3d_w[k];
             blit(g_s3d[k], w, 192, 0, 0, w, 192, (g_cw - w * s) * 0.5f, k * 192 * s, w * s, 192 * s, 256, 0, 0, 0);
         }
         /* each screen's own 2D layers (HUD, text, logos) over its half; engine B's
          * capture bitmaps are left out, they only redisplay the other 3D frame */
-        feather_seam(g_ch / 2, g_ch / 192 > 1 ? g_ch / 192 : 1);   /* one DS pixel: halves come from alternate frames, so only soften the cut */
+        if (!hd) feather_seam(g_ch / 2, g_ch / 192 > 1 ? g_ch / 192 : 1);   /* one DS pixel: halves come from alternate frames, so only soften the cut */
         int playing = game_mode() == 2;
         for (int k = 0; k < 2; k++)
             for (int eng = 1; eng >= 0; eng--) {
@@ -4334,6 +4483,7 @@ void single_compose(void) {
     draw_fold();
     draw_toast();
     g_want_fs = !capture && game_mode() == 3;
+    if (!g_want_fs && g_fs_board) { free(g_fs_board); g_fs_board = NULL; }
     g_want_menu = !capture && (touch == 1 || coll_sw) && game_mode() == 2;
     {   /* the next frame's needs, from what this one showed */
         int kind = classify_top(top, &(int){0}, &(int){0}, &(int){0}, &(int){0});
@@ -4541,15 +4691,26 @@ void single_menu_draw(u32 *buf, int w, int h_full, const u32 *backdrop, int bw, 
         float cp = h * 0.026f / 14.0f;
         draw_text(px + (pw - text_width(v->pic_caption, cp)) * 0.5f, py + ph + h * 0.018f, cp, v->pic_caption, 0xFF6E5638u, A);
     }
-    {   /* many rows: smaller, so they end above the help line */
-        float room = (Y + H - h * 0.19f) - ry;
-        if (v->nrows > 0 && v->nrows * (rh + rgap) > room) { rh = room / v->nrows - rgap; }
+    /* many rows: a little smaller, so they end above the help line; more than ten: ten at a time, the list follows the cursor */
+    enum { MENU_SHOWN = 10 };
+    static int top; int shown = v->nrows < MENU_SHOWN ? v->nrows : MENU_SHOWN;
+    float room = (Y + H - h * 0.19f) - ry;
+    if (shown > 0 && shown * (rh + rgap) > room) rh = room / shown - rgap;
+    if (v->cursor < top) top = v->cursor;
+    if (v->cursor >= top + shown) top = v->cursor - shown + 1;
+    if (top > v->nrows - shown) top = v->nrows - shown;
+    if (top < 0) top = 0;
+    if (shown < v->nrows) {   /* where in the list: a bar at the right */
+        float bx = rx + rw + W * 0.018f, bh_ = shown * (rh + rgap) - rgap, bw_ = h * 0.007f;
+        fill(bx, ry, bw_, bh_, 0xFFDCC893u, A, bw_ * 0.5f);
+        fill(bx, ry + bh_ * top / v->nrows, bw_, bh_ * shown / v->nrows, 0xFF8E5C34u, A, bw_ * 0.5f);
     }
     float rp = (rh < h * 0.068f ? h * 0.068f * 0.52f + (rh - h * 0.068f) * 0.4f : rh * 0.52f) / 14.0f;
     memset(g_menu_slider, 0, sizeof g_menu_slider);
     for (int i = 0; i < v->nrows; i++) {
         const MenuRow *row = &v->rows[i];
-        float y = ry + i * (rh + rgap);
+        if (i < top || i >= top + shown) { if (row_boxes) row_boxes[i] = (MenuBox){0}; continue; }
+        float y = ry + (i - top) * (rh + rgap);
         int sel = i == v->cursor;
         if (sel) { fill(rx, y, rw, rh, 0xFFE6CF96u, A, rh * 0.25f); focus_ring(rx, y, rw, rh, h * 0.004f); }
         else if (i & 1) fill(rx, y, rw, rh, 0xFFEADAB2u, A / 2, rh * 0.25f);
@@ -4588,7 +4749,7 @@ void single_menu_draw(u32 *buf, int w, int h_full, const u32 *backdrop, int bw, 
     /* the help line for the selected row: two lines; a longer text gets a smaller size and
      * three lines rather than running off the board (it did: "Two-screen scenes") */
     if (v->cursor >= 0 && v->cursor < v->nrows && v->rows[v->cursor].help) {
-        const char *t = v->rows[v->cursor].help;
+        const char *t = tr(v->rows[v->cursor].help);
         float maxw = W * 0.84f, hp = 0, step = 0, ly0 = 0;
         char ln[3][200]; int nl = 0;
         for (int pass = 0; pass < 3; pass++) {

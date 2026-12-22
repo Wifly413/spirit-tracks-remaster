@@ -28,6 +28,13 @@ typedef struct {
  * are replaced. 0 when nothing of it is left. */
 int gpu3d_project(Poly *p, const Vtx *in, int n);
 
+/* The game's camera and the moment, for the effects worked out in the world (gl3d.c: water, meadows, light).
+ * c: 3x4 world to view, p: its lens, as NNS_G3dGlb keeps them. */
+typedef struct { float c[12], p[16]; double t; int ok, outdoors; } SceneCam;
+int scene_cam_read(SceneCam *k);      /* assist_st.c: the camera the game is drawing with now */
+extern SceneCam g_scene_cam[3];       /* gl3d.c, per picture (GlFrame.slot; 2: in between). Not in GlFrame nor in gpu3d.c: those are part of
+                                       * what a saved state is made of, and a change there makes every earlier state useless */
+
 /* One high-resolution picture for gl3d_render: the polygons (DS-size screen
  * coordinates, in drawing order), the 3D registers, and where the picture goes. */
 typedef struct {

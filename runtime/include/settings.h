@@ -11,7 +11,7 @@ void setting_set(const char *key, const char *val);
 void setting_set_int(const char *key, int v);
 
 /* the settings menu (runtime/src/menu.c, drawn by single.c) */
-#define MENU_MAX_ITEMS 16
+#define MENU_MAX_ITEMS 32
 typedef struct {
     const char *label;
     char value[48];      /* "" for buttons */

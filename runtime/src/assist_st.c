@@ -17,6 +17,7 @@
 #include "rt.h"
 #include "assist.h"
 #include "gamestate.h"
+#include "gpu3d_poly.h"
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
@@ -37,7 +38,7 @@ static int in_ram(u32 a) { return (a >= 0x02000000u && a < 0x02400000u) || (a >=
 /* ------------------------------------------------------------- where things are */
 #define ST_G3DGLB   0x027E0208u   /* NNS_G3dGlb */
 #define ST_PLAYERS  0x027E0CE0u   /* UnkStruct_027e0ce0 * */
-#define ST_UI_MGR   0x0204A068u   /* UnkStruct_0204a088 * (touch-screen UI) */
+#define ST_UI_MGR   ST_ADDR(0x0204A068u, 0x0204A068u, 0x0204A088u)   /* UnkStruct_0204a088 * (touch-screen UI) */
 
 /* The camera: NNS_G3dGlb (027E0208: +0x08 projection 4x4, +0x4C camera 3x4). Some places leave an identity camera there
  * once the frame is drawn (the Tower of Spirits always does: read between frames it is the identity; the game's own
@@ -58,7 +59,7 @@ static void st_cam_note(void) { float c[12], p[16]; g_cam_tries++; if (st_cam_re
  * perspective (the same in every scene measured) until the real one is seen again. */
 static const s32 k_cam_proj[16] = {29381, 0, 0, 0, 0, 39172, 0, 0, 0, 0, -4099, -4096, 0, 0, -4098, 0};
 static int st_cam_chain(float *c) {
-    u32 o = rd32(0x02049990u); if (!in_ram(o)) return 0;
+    u32 o = rd32(ST_ADDR(0x02049990u, 0x02049990u, 0x020499B0u)); if (!in_ram(o)) return 0;
     u32 m = rd32(o + 0xA4); if (!in_ram(m) && !(m >= 0x027E0000u && m < 0x027E4000u)) return 0;
     for (int i = 0; i < 12; i++) c[i] = q12(rd32(m + 4 * i));
     for (int r = 0; r < 3; r++) { float n = c[r * 3] * c[r * 3] + c[r * 3 + 1] * c[r * 3 + 1] + c[r * 3 + 2] * c[r * 3 + 2]; if (n < 0.8f || n > 1.2f) return 0; }   /* (a rotation) */
@@ -123,6 +124,56 @@ static void locate_link(void) {
         float dx = fx - sx, dy = fy - sy, m = sqrtf(dx * dx + dy * dy);
         if (m > 0.5f) { g_fx = dx / m; g_fy = dy / m; }
     }
+}
+
+/* A fixed light in world space. Apply the camera rotation and the lens, but
+ * no translation: the shadow map uses the pre-divide coordinates (x,y,w).
+ * In particular, turning a corner should not turn the sun with the train. */
+static void st_sun_frame(int mode) {
+    extern int g_sun_shadows, g_sun_game;
+    extern float g_sun_clip[3], g_sun_reach;
+    g_sun_game = 0;
+    if (!g_sun_shadows || mode != GS_ADVENTURE) return;
+    float c[12], p[16];
+    if (!st_camera(c, p) || p[0] <= 0 || p[5] <= 0 || fabsf(p[11] + 1) > 0.01f) return;
+    float v[3];
+    for (int j = 0; j < 3; j++) v[j] = 0.66f * c[j] - c[3 + j] - 0.38f * c[6 + j];
+    g_sun_clip[0] = v[0] * p[0];
+    g_sun_clip[1] = v[1] * p[5];
+    g_sun_clip[2] = -v[2];
+    /* A train scene also contains the horizon and sky. Keep the shadow
+     * map local to the tracks. On foot the lens can zoom in for dialogue. */
+    g_sun_reach = 32.0f;
+    if (!gs_is_train()) {
+        float x, y, z;
+        if (link_world(&x, &y, &z, NULL)) {
+            float depth = -(x * c[2] + y * c[5] + z * c[8] + c[11]);
+            if (depth > 1 && depth < 200) g_sun_reach = fmaxf(18.0f, depth * 1.65f);
+        }
+    }
+    g_sun_game = 1;
+}
+
+/* A village's houses, shops and caves are rooms of its own course (f_): room 0 is the open air and the others have
+ * a roof, but for these. (remaster/efectos.py has the same list) */
+static int under_roof(const char *n) {
+    static const char *const roofed[] = {"f_ajito2", "f_passenger", "f_pirate", "f_kakushi4"};
+    static const struct { const char *n; int room; } open[] = {{"f_hyral", 4}, {"f_flame", 2}, {"f_flame", 3}, {"f_flame2", 3}, {"f_flame3", 1}, {"f_forest2", 1}, {"f_forest3", 2},
+        {"f_kakushi1", 10}, {"f_sand", 2}, {"f_snow2", 2}, {"f_trnnpc", 1}, {"f_trnnpc", 2}, {"f_trnnpc", 3}, {"f_water2", 2}, {"f_water2", 4}, {"f_water3", 10}};
+    for (int i = 0; i < 4; i++) if (!strcmp(n, roofed[i])) return 1;
+    u32 s = rd32(0x027E09A4u); int room = s >= 0x02000000u && s < 0x02400000u ? (int)rd8(s + 0xA) : 0;
+    for (unsigned i = 0; i < sizeof open / sizeof *open; i++) if (room == open[i].room && !strcmp(n, open[i].n)) return 0;
+    return room > 0;
+}
+
+/* The camera of the picture being drawn (gpu3d.c, when the game hands its polygons over). */
+int scene_cam_read(SceneCam *k) {
+    const char *gs_course(void);
+    k->ok = gs_mode() == GS_ADVENTURE && st_camera(k->c, k->p) && k->p[0] > 0 && k->p[5] > 0 && fabsf(k->p[11] + 1) < 0.01f;
+    k->t = (double)g_frames / 60.0;
+    const char *n = gs_course();   /* (f_: fields and villages, t_: the train's realms; the rest are rooms and dungeons) */
+    k->outdoors = n[1] != '_' ? 0 : n[0] == 'f' ? !under_roof(n) : n[0] == 't' ? 2 : 0;
+    return k->ok;
 }
 
 /* ------------------------------------------------------------- the pen */
@@ -896,7 +947,7 @@ void st_test_call(u32 fn, u32 a0, u32 a1, u32 a2) { g_tcall[0] = fn; g_tcall[1] 
 void hle_st_no_touch(Cpu *c) {
     u32 self = c->r[0], from = c->r[14];
     hle_st_no_touch_orig(c);
-    if (from != (g_gen_rom_version == 1 ? 0x020be594u : 0x020be554u)) return;
+    if (from != ST_ADDR(0x020be554u, 0x020be594u, 0x020be5b4u)) return;
     if (g_tcall_n) {
         g_tcall_n = 0;
         u32 save[16]; memcpy(save, c->r, sizeof save);
@@ -1389,7 +1440,7 @@ typedef struct { int verb; u32 ref; float x, y, z, head, tap_h; } SCand;
 static SCand g_st_tgt; static int g_st_tgt_frames;
 static float g_st_prompt_x, g_st_prompt_y; static const char *g_st_prompt_verb;
 static float sverb_reach(int v) { return v == SV_SPEAK ? 3.2f : v == SV_READ || v == SV_STAMP || v == SV_GRAB || v == SV_RING ? 2.4f : v == SV_CHECK ? 2.6f : 2.0f; }
-static u32 st_actor_char_vt(void) { return g_gen_rom_version ? 0x02113324u : 0x021131E4u; }
+static u32 st_actor_char_vt(void) { return ST_ADDR(0x021131E4u, 0x02113324u, 0x02113344u); }
 static int st_actor_verb(u32 a, float *head, float *tap_h) {
     u32 fl = rd32(a + 0x58), prof = rd32(a + 0x90);
     if ((fl & 3) != 3 || !in_ram(prof)) return SV_NONE;   /* (alive and shown) */
@@ -2258,7 +2309,7 @@ static u16 g_pkeys = 0x3FF;
  * own 192 / width and the bits are set, so the game's sums cover the whole picture; with widescreen off, the DS's
  * own 3/4. (The value and the place were first found by the phantom-tracks port; checked here against the code.) */
 static void st_camera_planes(void) {
-    u32 fn = g_gen_rom_version == 1 ? 0x020764D4u : 0x020764A0u;
+    u32 fn = ST_ADDR(0x020764A0u, 0x020764D4u, 0x020764F4u);
     if (rd32(fn) != 0xE92D4FF8u || rd32(fn + 4) != 0xE1A04000u || rd32(fn + 8) != 0xE59410ACu) return;   /* (not loaded) */
     u32 guards = rd32(fn + 0x1C8), table = rd32(fn + 0x1CC);
     if (guards - 0x02000000u >= 0x400000u || table - 0x02000000u >= 0x400000u) return;
@@ -2283,7 +2334,7 @@ static void st_train_speed(void) {
     static const s32 k_ds[10] = {-143, 50, 0, 0, 115, 50, 193, 20, 0, 12};   /* the Default preset as the game has it */
     static const u8 k_scaled[10] = {1, 1, 0, 0, 1, 1, 1, 1, 0, 1};
     static int last = 100;
-    u32 fn = g_gen_rom_version == 1 ? 0x02102A24u : 0x02102904u;
+    u32 fn = ST_ADDR(0x02102904u, 0x02102A24u, 0x02102A44u);
     if (rd32(fn) != 0xE59F1004u || rd32(fn + 4) != 0xE0810300u || rd32(fn + 8) != 0xE12FFF1Eu) return;   /* (ov026 not loaded) */
     u32 t = rd32(fn + 12);
     if (t - 0x02000000u >= 0x400000u) return;
@@ -2314,6 +2365,7 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     { extern int g_assist_mic; g_assist_mic = in.blow ? 1 : 0; }   /* Blow (L3 / B key): blowing into the microphone */
     g_prev = in;
     int mode = gs_mode(), ui = gs_ui_mode();
+    st_sun_frame(mode);
     int assist_paused(void);
     int paused = assist_paused();
     int field = mode == GS_ADVENTURE && ui == 1 && !gs_ui_changing() && !paused;   /* (the pause screen: the DS's own buttons) */

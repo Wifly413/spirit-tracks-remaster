@@ -21,9 +21,9 @@
 
 extern int g_snd_music, g_snd_sfx;   /* 0..100 (settings.c) */
 
-#define ST_DB_TABLE     0x02042BD4u   /* s16[128]: volume 0..127 -> decibels x 10 */
-#define ST_SEQ_LIST     0x020453E0u   /* NNSFndList of the active sequence players */
-#define ST_STRM_PLAYERS 0x0204658Cu   /* 4 stream players, 0x174 bytes each; +0x15C the last volume sent */
+#define ST_DB_TABLE     ST_ADDR(0x02042BD4u, 0x02042BD4u, 0x02042BFCu)   /* s16[128]: volume 0..127 -> decibels x 10 */
+#define ST_SEQ_LIST     ST_ADDR(0x020453E0u, 0x020453E0u, 0x02045400u)   /* NNSFndList of the active sequence players */
+#define ST_STRM_PLAYERS ST_ADDR(0x0204658Cu, 0x0204658Cu, 0x020465ACu)   /* 4 stream players, 0x174 bytes each; +0x15C the last volume sent */
 #define ST_FROM_SEQARC  0x02004CF8u   /* NNSi_SndPlayerStartSeq's return address in StartSeqArc */
 
 static u8 g_snd_kind[16];   /* per low-level player: 0 music, 1 sound effects */

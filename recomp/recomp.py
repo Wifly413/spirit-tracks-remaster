@@ -50,7 +50,7 @@ def emit(db: Database, out: Path, modules: list[str]):
     # one hook list per game and revision: hle.txt is Phantom Hourglass; Spirit Tracks (game code BKI*) uses
     # hle_st.txt for the decomp's "usa" (Rev 0) and hle_st_usa1.txt for the tools/rev1 config (Rev 1)
     if db.game_code.startswith("BKI"):
-        name = "hle_st_usa1.txt" if db.version == "usa1" else "hle_st.txt"
+        name = {"usa1": "hle_st_usa1.txt", "eur1": "hle_st_eur1.txt"}.get(db.version, "hle_st.txt")
     else:
         name = "hle.txt"
     hle = load_hle(Path(__file__).parent / name)

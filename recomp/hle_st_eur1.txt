@@ -1,0 +1,19 @@
+# Functions replaced or wrapped by native code in the runtime (Spirit Tracks Europe Rev 1, zeldaret/st config/eur1).
+#   module:address  replace|wrap  c_function
+# Each is the function of the same name as in hle_st.txt (see there for what each hook does).
+main:02027120  wrap     hle_os_save_context
+main:0202716c  replace  hle_os_load_context
+main:02026bcc  wrap     hle_os_create_thread
+ov001:020b6964 wrap hle_st_scene_request
+ov001:020b6798 wrap hle_st_scene_load
+ov017:020bb6a0 wrap hle_st_adv_update
+ov000:02096b48 wrap hle_st_no_touch
+main:020032c8 wrap hle_st_seq_start
+main:0202a374 wrap hle_st_player_volume
+main:020067b4 wrap hle_st_strm_volume
+ov000:02067568 wrap hle_st_bmg_entry
+ov000:020686d8 wrap hle_st_msg_char
+ov093:0216b1e0 wrap hle_st_zelda_step
+ov093:0216b78c wrap hle_st_zelda_pathdraw
+ov093:02169360 wrap hle_st_zelda_pathmark
+main:02008a0c wrap hle_canvas_draw_char

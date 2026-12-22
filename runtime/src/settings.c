@@ -106,3 +106,26 @@ void program_restart(void) {
     exit(0);
 #endif
 }
+
+/* the DS's language, as its firmware numbers them (the game picks its text by it): the "language" setting, else the
+ * system's. Test runs (--control) stay in English unless ST_LANG says otherwise, so they don't depend on the PC. */
+int settings_language(void) {
+    static const char *const k[] = {"en", "fr", "de", "it", "es"};
+    extern int g_control;
+    const char *s = getenv("ST_LANG");
+    if (!s) s = setting_get("language", "");
+    for (int i = 0; i < 5; i++) if (!strncmp(s, k[i], 2)) return i + 1;
+    if (g_control) return 1;
+#ifdef _WIN32
+    switch (GetUserDefaultUILanguage() & 0x3FF) {
+    case LANG_FRENCH: return 2;
+    case LANG_GERMAN: return 3;
+    case LANG_ITALIAN: return 4;
+    case LANG_SPANISH: return 5;
+    }
+#else
+    s = getenv("LANG");
+    if (s) for (int i = 0; i < 5; i++) if (!strncmp(s, k[i], 2)) return i + 1;
+#endif
+    return 1;
+}

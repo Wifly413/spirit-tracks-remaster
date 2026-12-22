@@ -9,6 +9,8 @@
 | xBR (Hyllian's shader, MIT) | written again in C for the xBR texture filters (`runtime/src/texfilter.c`) | MIT |
 | [stb_truetype](https://github.com/nothings/stb) (`runtime/third_party/stb_truetype.h`) | draws the Text font (Settings > Display) | public domain / MIT |
 | [RocknRoll One](https://github.com/fontworks-fonts/RocknRoll) by Fontworks (`runtime/data/fonts/RocknRollOne-Latin.ttf`, the Latin letters only; built into the program) | the Text font | SIL OFL 1.1 (`runtime/data/fonts/OFL-RocknRollOne.txt`) |
+| Custom NDS ARM7/ARM9 BIOS replacement by Gilead Kutnick (`runtime/include/freebios.h`, with its full licence) | stands in for the DS BIOS when the player has none | BSD-2-Clause |
+| [Real-ESRGAN ncnn Vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan) (not in the repository) | the first 4x version of the textures, made on the player's computer | MIT |
 | [dsd](https://github.com/AetiasHax/ds-decomp) | extracts the ROM when building from source; its `dsd init` found the Rev 1 function bounds | MIT |
 
 Since 0.9.2 the program has its own ARM interpreter (`runtime/src/armcore.c`) for the DS's second

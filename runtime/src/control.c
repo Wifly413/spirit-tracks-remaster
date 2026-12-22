@@ -35,6 +35,7 @@ char g_winshot[512];
 AssistInput g_ctl_assist;   /* what the harness holds (assist NAME VALUE) */
 #include "dialogue.h"
 #include "keybind.h"
+#include "texpack.h"
 
 int g_control;
 static u64 g_budget;
@@ -166,6 +167,13 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             extern int g_hd_scale; if (!a1[0]) reply("ok %d", g_hd_scale); else { g_hd_scale = atoi(a1); reply("ok"); }   /* (no number: the scale now, after any step-down) */
         } else if (!strcmp(cmd, "texdump")) {   /* texdump 1|0: write every texture drawn to textures/dump */
             extern int g_tex_dump; g_tex_dump = atoi(a1); reply("ok");
+        } else if (!strcmp(cmd, "texpack")) {   /* 0|1 toggles the chosen pack. base|terrain switches layers. */
+            if (!strcmp(a1, "reload")) texpack_reload();
+            else if (!strcmp(a1, "base")) texpack_select(1);
+            else if (!strcmp(a1, "terrain")) texpack_select(2);
+            else if (!strcmp(a1, "compare")) { void compare_toggle(void); compare_toggle(); }
+            else if (a1[0]) g_tex_packs = atoi(a1);
+            reply("ok %d %d", texpack_count(), texpack_waiting());
         } else if (!strcmp(cmd, "overlays")) {   /* overlays: the resident overlays, and the compositor's scene */
             int overlays_resident(char *, int); const char *single_context(void);
             static char ob[1024]; overlays_resident(ob, sizeof ob); reply("ok %s | %s", single_context(), ob);
@@ -202,6 +210,8 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             extern int g_hd2d_style; g_hd2d_style = atoi(a1); reply("ok %d", g_hd2d_style);
         } else if (!strcmp(cmd, "hd2d")) {   /* hd2d 0|1|2: Settings > Display > 2D filter (off, all, all but the HUD) */
             extern int g_hd2d; g_hd2d = atoi(a1); reply("ok %d", g_hd2d);
+        } else if (!strcmp(cmd, "textfont")) {   /* textfont 0|1: Settings > Display > Text font */
+            extern int g_text_font; g_text_font = atoi(a1); reply("ok %d", g_text_font);
         } else if (!strcmp(cmd, "tfwait")) {   /* tfwait: texture filter jobs still in the background (tests run frames until 0) */
             extern int texfilter_waiting(void); reply("ok %d", texfilter_waiting());
         } else if (!strcmp(cmd, "texfilter")) {   /* texfilter N: Settings > Display > Texture filter (texfilter.h TF_*) */
@@ -384,6 +394,9 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
 #else
             reply("err not a call-trace build");
 #endif
+        } else if (!strcmp(cmd, "ui2d")) {   /* ui2d PATH: the HD sprites drawn in the last picture */
+            void ui2d_list(FILE *o); void ui2d_dump(FILE *o); FILE *f = fopen(a1, "wb"); if (f) ui2d_list(f); char b_[600]; snprintf(b_, sizeof b_, "%s.bin", a1); if ((f = fopen(b_, "wb"))) { ui2d_dump(f); fclose(f); }
+            reply(f ? "ok" : "err cannot write");
         } else if (!strcmp(cmd, "ram")) {   /* main RAM (4 MiB) to a file */
             FILE *f = fopen(a1, "wb"); if (f) { fwrite(g_main, 1, MAIN_SIZE, f); fclose(f); }
             reply(f ? "ok" : "err cannot write");

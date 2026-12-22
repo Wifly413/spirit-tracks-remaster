@@ -835,7 +835,7 @@ static int st_msg_text(int nf, int msg, char *out, int max) {
                 int len = rd8(p + 2);
                 if (rd8(p + 3) == 0xFF && rd16(p + 4) == 0 && len >= 8) { out[o++] = 1; out[o++] = (char)('0' + rd16(p + 6) % 10); }
                 if (rd8(p + 3) == 0xFE && rd16(p + 4) == 0) {   /* the player's name: gSaveManager +0x21C +6 (Rev 0 020b6288, Rev 1 020b62d0) */
-                    u32 nm = (g_gen_rom_version ? 0x020B62D0u : 0x020B6288u) + 0x222;
+                    u32 nm = ST_ADDR(0x020B6288u, 0x020B62D0u, 0x020B62F0u) + 0x222;
                     for (int i = 0; i < 16 && o < max - 8; i++) {
                         u16 ch = (u16)rd16(nm + 2 * i);
                         if (!ch) break;

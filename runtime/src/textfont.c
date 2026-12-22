@@ -138,8 +138,8 @@ static const TtGlyph *tt_glyph(u32 code, float em, int sub) {
 }
 
 /* ---------------------------------------------------------------- finding the letters in a picture */
-typedef struct { const u32 *pic; u32 canvas; int ox, oy, found; u64 frame, retry; u32 change; } Where;
-static Where g_where[32];
+typedef struct { const u32 *pic; u32 canvas; int ox, oy, found; u64 frame, retry; u32 change; int had; } Where;   /* (had: ox, oy are where it was last, also when not found now) */
+static Where g_where[256];
 static int match_glyph(const u32 *s, int sw, int cx, int cy, int cw, int ch, const TfGlyph *t, const DsGlyph *g, int ox, int oy, u32 *col) {
     /* 1: every full pixel of the letter in one colour, unlike most clear pixels of its cell; 0 not; -1 outside */
     int x0 = ox + t->x + g->left, y0 = oy + t->y;
@@ -167,8 +167,9 @@ static int locate(const u32 *s, int sw, int cx, int cy, int cw, int ch, u32 canv
     int idx[24], n = 0;
     for (int i = g_ngl - 1; i >= 0 && n < 24; i--) if (g_gl[i].canvas == canvas) idx[n++] = i;
     if (!n) return 0;
+    u32 chg = (u32)g_gl[idx[0]].frame * 64 + (u32)n;   /* (this canvas's own letters: those of another are no reason to look again) */
     Where *w = NULL, *old = &g_where[0];
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < 256; i++) {
         if (g_where[i].pic == s && g_where[i].canvas == canvas) { w = &g_where[i]; break; }
         if (g_where[i].frame < old->frame) old = &g_where[i];
     }
@@ -177,29 +178,44 @@ static int locate(const u32 *s, int sw, int cx, int cy, int cw, int ch, u32 canv
     int ng = 0;
     for (int k = 0; k < n; k++) if (ds_glyph(g_gl[idx[k]].font, g_gl[idx[k]].ch, &g[k])) ng++; else g[k].cw = 0;
     if (!ng) return 0;
-    if (w && !w->found && g_frames < w->retry && w->change == g_tf_change) return 0;   /* (not here a moment ago, nothing new) */
-    if (w && w->found) {
+    /* (a letter just written isn't in the picture yet: that it is missing says nothing about the place. Before, a message
+     * being typed out kept losing its place and showed the DS's letters until a third of a second after its end) */
+    #define FRESH(k) (g_gl[idx[k]].frame + 5 > g_frames)
+    if (w && w->had) {
         int good = 0, bad = 0; u32 col;
         for (int k = 0; k < n && good + bad < 6; k++) {
             if (!g[k].cw) continue;
             int r = match_glyph(s, sw, cx, cy, cw, ch, &g_gl[idx[k]], &g[k], w->ox, w->oy, &col);
-            if (r > 0) good++; else if (r == 0) bad++;
+            if (r > 0) good++; else if (r == 0 && !FRESH(k)) bad++;
         }
-        if (good && good >= bad * 2) { w->frame = g_frames; *ox = w->ox; *oy = w->oy; return 1; }
+        if (good && good >= bad * 2) { w->found = 1; w->frame = g_frames; *ox = w->ox; *oy = w->oy; return 1; }
     }
-    /* searched for: the newest letter with ink, its first full pixel against every pixel of the picture */
+    if (w && !w->found && g_frames < w->retry && w->change == chg) return 0;   /* (not here a moment ago, nothing new) */
+    /* searched for: the newest letter with ink that the picture must show by now (else the newest), its first full pixel against every pixel of the picture */
     int r0 = -1, i0 = 0, j0 = 0;
-    for (int k = 0; k < n && r0 < 0; k++) {
-        if (!g[k].cw) continue;
+    for (int pass = 0; pass < 2 && r0 < 0; pass++) for (int k = 0; k < n && r0 < 0; k++) {
+        if (!g[k].cw || (!pass && FRESH(k))) continue;
         int full = (1 << g[k].bpp) - 1;
         for (int j = 0; j < g[k].chh && r0 < 0; j++)
             for (int i = 0; i < g[k].cw; i++) if (ds_px(&g[k], i, j) == full) { r0 = k; i0 = i; j0 = j; break; }
     }
     if (r0 < 0) return 0;
     const TfGlyph *t0 = &g_gl[idx[r0]];
+    /* a quick look first: some of its full pixels (all must be the first one's colour) and of its clear ones (not all of them) */
+    int fo[6], co[6], nf = 0, nc = 0, full0 = (1 << g[r0].bpp) - 1, step = 0;
+    for (int j = 0; j < g[r0].chh; j++) for (int i = 0; i < g[r0].gw && i < g[r0].cw; i++) {
+        int v = ds_px(&g[r0], i, j), o = (j - j0) * sw + i - i0;
+        if (v == full0 && o && nf < 6 && step++ % 3 == 0) fo[nf++] = o; else if (!v && nc < 6 && (i * 7 + j * 5) % 11 == 0) co[nc++] = o;
+    }
+    int bx0 = cx + i0, by0 = cy + j0, bx1 = cx + cw - (g[r0].cw - i0), by1 = cy + ch - (g[r0].chh - j0);
     for (int y = cy; y < cy + ch; y++)
         for (int x = cx; x < cx + cw; x++) {
-            if (!(s[y * sw + x] >> 24)) continue;
+            const u32 *q = &s[y * sw + x]; u32 c0 = *q;
+            if (!(c0 >> 24) || x < bx0 || x > bx1 || y < by0 || y > by1) continue;
+            int k0 = 0; while (k0 < nf && q[fo[k0]] == c0) k0++;
+            if (k0 < nf) continue;
+            for (k0 = 0; k0 < nc && q[co[k0]] == c0;) k0++;
+            if (nc && k0 == nc) continue;
             int tx = x - (t0->x + g[r0].left + i0), ty = y - (t0->y + j0);
             u32 col;
             if (match_glyph(s, sw, cx, cy, cw, ch, t0, &g[r0], tx, ty, &col) <= 0) continue;
@@ -207,21 +223,23 @@ static int locate(const u32 *s, int sw, int cx, int cy, int cw, int ch, u32 canv
             for (int k = 0; k < n && good + bad < 8; k++) {
                 if (k == r0 || !g[k].cw) continue;
                 int r = match_glyph(s, sw, cx, cy, cw, ch, &g_gl[idx[k]], &g[k], tx, ty, &col);
-                if (r > 0) good++; else if (r == 0) bad++;
+                if (r > 0) good++; else if (r == 0 && !FRESH(k)) bad++;
             }
             if (bad * 3 > good || good < (ng < 3 ? ng : 3)) continue;
             if (!w) { w = old; }
-            *w = (Where){s, canvas, tx, ty, 1, g_frames, 0, g_tf_change};
+            *w = (Where){s, canvas, tx, ty, 1, g_frames, 0, chg, 1};
             *ox = tx; *oy = ty;
             return 1;
         }
     if (!w) w = old;
-    *w = (Where){s, canvas, 0, 0, 0, g_frames, g_frames + 20, g_tf_change};   /* searched again in 20 frames, or on new letters */
+    int had = w->pic == s && w->canvas == canvas && w->had;
+    /* searched again in 20 frames (4 while the message is being written), or on new letters */
+    *w = (Where){s, canvas, had ? w->ox : 0, had ? w->oy : 0, 0, g_frames, g_frames + (g_gl[idx[0]].frame + 40 > g_frames ? 4 : 20), chg, had};
     return 0;
 }
 
 /* ---------------------------------------------------------------- for single.c */
-int tf_active(void) { return g_text_font && g_ngl > 0 && tt_init(); }
+int tf_active(void) { extern int g_compare_ds; return g_text_font && !g_compare_ds && g_ngl > 0 && tt_init(); }
 u32 tf_change(void) { return g_tf_change; }
 
 /* The letters shown in a picture's crop: a copy of the crop with the DS letters painted out (pitch cw, in
@@ -245,7 +263,7 @@ int tf_prepare(const u32 *s, int sw, int cx, int cy, int cw, int ch, const u32 *
         int lok = locate(s, sw, cx, cy, cw, ch, cvs[c], &ox, &oy);
         if (!lok) {   /* a canvas not seen anywhere for half a minute since its last letter: forgotten */
             u64 newest = 0; for (int i = 0; i < g_ngl; i++) if (g_gl[i].canvas == cvs[c] && g_gl[i].frame > newest) newest = g_gl[i].frame;
-            int seen = 0; for (int i = 0; i < 32; i++) if (g_where[i].canvas == cvs[c] && g_where[i].found && g_frames - g_where[i].frame < 1800) seen = 1;
+            int seen = 0; for (int i = 0; i < 256; i++) if (g_where[i].canvas == cvs[c] && g_where[i].found && g_frames - g_where[i].frame < 1800) seen = 1;
             if (!seen && g_frames - newest > 1800) { int n = 0; for (int i = 0; i < g_ngl; i++) if (g_gl[i].canvas != cvs[c]) g_gl[n++] = g_gl[i]; g_ngl = n; g_tf_change++; }
         }
         { static int dbg = -1; if (dbg < 0) dbg = getenv("PH_TFLOG") != NULL;

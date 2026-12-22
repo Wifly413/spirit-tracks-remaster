@@ -11,6 +11,10 @@
 extern int g_game_ph;   /* 1 Phantom Hourglass, 0 Spirit Tracks (main.c) */
 extern const char g_gen_game_code[5];   /* game code / header version of the ROM the generated code came from */
 extern const int g_gen_rom_version;     /* (gen/functable.c): ST 0 = Rev 0 (the decomp's "usa"), 1 = Rev 1 */
+/* Spirit Tracks: an address that differs per build. Europe Rev 1 (game code BKIP) is not the USA Rev 1 (both have
+ * header version 1), so the region counts too. The Europe addresses come from zeldaret/st config/eur1. */
+#define ST_EUR (g_gen_game_code[3] == 'P')
+#define ST_ADDR(usa0, usa1, eur1) (ST_EUR ? (eur1) : g_gen_rom_version == 1 ? (usa1) : (usa0))
 const char *game_title(void);
 extern int g_log;   /* verbosity: 0 errors, 1 info, 2 io, 3 trace */
 #define LOG(lvl, ...) do { if (g_log >= (lvl)) { fprintf(stderr, __VA_ARGS__); } } while (0)

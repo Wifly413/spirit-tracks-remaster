@@ -3,6 +3,7 @@
  * References: GBATEK; melonDS SPI.cpp / RTC.cpp / SPU.cpp. */
 #include <time.h>
 #include "rt.h"
+#include "freebios.h"
 #include "armcore.h"
 #include "arm7blocks.h"
 
@@ -53,6 +54,7 @@ static void put16(u8 *p, u16 v) { p[0] = v & 0xFF; p[1] = v >> 8; }
 
 /* Default user settings: nickname "Player", English, touch calibration as
  * melonDS generates it. */
+int settings_language(void);   /* settings.c */
 static void fw_generate(void) {
     memset(g_fw, 0xFF, sizeof g_fw);
     memset(g_fw, 0, 0x200);
@@ -76,7 +78,7 @@ static void fw_generate(void) {
         put16(&u[0x1A], 6);
         put16(&u[0x58], 0x02DF); put16(&u[0x5A], 0x032C); u[0x5C] = 0x20; u[0x5D] = 0x20;
         put16(&u[0x5E], 0x0D3B); put16(&u[0x60], 0x0CE7); u[0x62] = 0xE0; u[0x63] = 0xA0;
-        put16(&u[0x64], 0x0001 | (1 << 4) | (1 << 5) | (1 << 6)); /* English */
+        put16(&u[0x64], (u16)(settings_language() | (1 << 4) | (1 << 5) | (1 << 6)));
         put16(&u[0x70], copy);     /* update counter */
         put16(&u[0x72], crc16(u, 0x70, 0xFFFF));
     }
@@ -610,10 +612,14 @@ u32 arm7_rd(u32 a, int n) { return mem7_rd(a, n); }
 void arm7_wr(u32 a, u32 v, int n) { mem7_wr(a, v, n); }
 
 int arm7_init(const char *bios7_path) {
-    FILE *f = fopen(bios7_path, "rb");
-    if (!f) { LOG(0, "cannot open ARM7 BIOS %s\n", bios7_path); return -1; }
-    if (fread(g_bios7, 1, sizeof g_bios7, f) != sizeof g_bios7) { fclose(f); return -1; }
-    fclose(f);
+    if (!strcmp(bios7_path, "builtin")) {   /* (no dump of the player's own: the free one) */
+        memset(g_bios7, 0, sizeof g_bios7); memcpy(g_bios7, k_freebios7, sizeof k_freebios7);
+    } else {
+        FILE *f = fopen(bios7_path, "rb");
+        if (!f) { LOG(0, "cannot open ARM7 BIOS %s\n", bios7_path); return -1; }
+        if (fread(g_bios7, 1, sizeof g_bios7, f) != sizeof g_bios7) { fclose(f); return -1; }
+        fclose(f);
+    }
     fw_generate();
     spu_reset();
     {   /* the direct-boot register state (as the BIOS / firmware leave it) */

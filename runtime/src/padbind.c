@@ -44,7 +44,8 @@ const char *padbind_label(int a) {
 }
 
 const char *padbind_button_name(int b, int ps) {
-    static const char *xb[PS_COUNT] = {"A", "B", "X", "Y", "Back", "Guide", "Start", "L3", "R3", "LB", "RB", "Up", "Down", "Left", "Right", "LT", "RT"};
+    static const char *xb[PS_COUNT] = {"A", "B", "X", "Y", "BACK",   /* (as printed; "Back" is the port's word for going back, tr.c) */
+                                       "Guide", "Start", "L3", "R3", "LB", "RB", "Up", "Down", "Left", "Right", "LT", "RT"};
     static const char *pl[PS_COUNT] = {"\xc3\x97", "\xe2\x97\x8b", "\xe2\x96\xa1", "\xe2\x96\xb3", "Create", "PS", "Options", "L3", "R3", "L1", "R1",
                                        "Up", "Down", "Left", "Right", "L2", "R2"};
     /* Nintendo: the port reads buttons by place (SDL's positional mapping), so the bottom

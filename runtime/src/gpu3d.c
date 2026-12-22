@@ -1072,7 +1072,7 @@ static void render_poly(Band3 *B, const Poly *p, u32 disp3d) {
                 int ts = (int)((l.s + (r.s - l.s) * t) * wcorr);
                 int tt = (int)((l.t + (r.t - l.t) * t) * wcorr);
                 int ta;
-                u16 tc = p->repl ? repl_sample(p, ts, tt, &ta) : tex_sample(p, ts, tt, &ta);
+                u16 tc = p->repl && p->repl->rgba ? repl_sample(p, ts, tt, &ta) : tex_sample(p, ts, tt, &ta);
                 int tr6 = (tc & 31) * 2 + ((tc & 31) ? 1 : 0), tg6 = ((tc >> 5) & 31) * 2 + (((tc >> 5) & 31) ? 1 : 0),
                     tb6 = ((tc >> 10) & 31) * 2 + (((tc >> 10) & 31) ? 1 : 0);
                 if (mode == 1) {   /* decal */
@@ -1168,7 +1168,50 @@ static u64 hash_bytes(u64 h, u32 off, u32 len, int pal) {
     }
     return h;
 }
+/* which of the palette's colours a texture's texels use (a bit each) */
+static void used_colours(u32 off, u32 len, int fmt, u32 m[8]) {
+    memset(m, 0, 32);
+    while (len) {
+        u32 page = off & 0x7FFFF, in = 0x4000 - (page & 0x3FFF), n = len < in ? len : in;
+        const u8 *q = g_tex_pg[page >> 14] + (page & 0x3FFF);
+        if (fmt == 1) for (u32 i = 0; i < n; i++) m[0] |= 1u << (q[i] & 31);
+        else if (fmt == 6) for (u32 i = 0; i < n; i++) m[0] |= 1u << (q[i] & 7);
+        else if (fmt == 2) for (u32 i = 0; i < n; i++) m[0] |= 1u << (q[i] & 3) | 1u << ((q[i] >> 2) & 3) | 1u << ((q[i] >> 4) & 3) | 1u << (q[i] >> 6);
+        else if (fmt == 3) for (u32 i = 0; i < n; i++) m[0] |= 1u << (q[i] & 15) | 1u << (q[i] >> 4);
+        else for (u32 i = 0; i < n; i++) m[q[i] >> 5] |= 1u << (q[i] & 31);
+        off += n; len -= n;
+    }
+}
+static inline u64 hash_colour(u64 h, u16 c) { h ^= c & 0x7FFF; return h * 0x100000001B3ull; }
+/* Only the colours the texture really shows count: what else lies in the palette differs from scene to scene, and gave
+ * one texture several names (so a pack's picture came and went); and a compressed texture's colours past the first 16 KiB
+ * of its palette were left out (two textures, one name). */
 static u64 tex_hash(const Poly *p) {
+    u32 tp = p->tex;
+    int fmt = (tp >> 26) & 7, w = 8 << ((tp >> 20) & 7), h = 8 << ((tp >> 23) & 7), c0t = (tp >> 29) & 1;
+    u32 base = (tp & 0xFFFF) << 3, pal = fmt == 2 ? p->pltt << 3 : p->pltt << 4;
+    static const int bits[8] = {0, 8, 2, 4, 8, 2, 8, 16};
+    if (fmt < 2 || fmt > 4) c0t = 0;   /* (the bit means something to the palette formats only) */
+    u32 len = (u32)(w * h * bits[fmt] / 8);
+    u64 hh = 0xCBF29CE484222325ull ^ ((u64)fmt << 32) ^ ((u64)w << 40) ^ ((u64)h << 48) ^ ((u64)c0t << 56);
+    hh = hash_bytes(hh, base, len, 0);
+    if (fmt == 5) {
+        u32 pi = 0x20000 + ((base & 0x1FFFF) >> 1) + ((base >= 0x40000) ? 0x10000 : 0), nb = (u32)(w / 4) * (u32)(h / 4);
+        for (u32 b = 0; b < nb; b++) {
+            u16 v; memcpy(&v, texv(pi + b * 2), 2);
+            u32 a = pal + (v & 0x3FFF) * 4; int mode = v >> 14, n = mode == 0 ? 3 : mode == 2 ? 4 : 2;
+            hh = (hh ^ (u64)mode) * 0x100000001B3ull;
+            for (int k = 0; k < n; k++) hh = hash_colour(hh, texpal16(a + (u32)k * 2));
+        }
+    } else if (fmt && fmt != 7) {
+        u32 m[8]; used_colours(base, len, fmt, m);
+        if (c0t) m[0] &= ~1u;
+        for (int i = 0; i < 256; i++) if (m[i >> 5] >> (i & 31) & 1) hh = hash_colour(hh, texpal16(pal + (u32)i * 2));
+    }
+    return hh;
+}
+/* (the way it was worked out before: the port's two built-in pictures are named by it) */
+static u64 tex_hash_old(const Poly *p) {
     u32 tp = p->tex;
     int fmt = (tp >> 26) & 7, w = 8 << ((tp >> 20) & 7), h = 8 << ((tp >> 23) & 7);
     u32 base = (tp & 0xFFFF) << 3, pal = p->pltt << 4;
@@ -1189,7 +1232,8 @@ static u64 tex_hash(const Poly *p) {
 /* this frame's textures: hash, replacement, and (dump mode) the picture written once.
  * The memo holds this run's replacement pointers: the save states leave it alone. */
 static void attach_replacements(const Poly *const *order, int nt, u32 disp3d) {
-    if ((!g_tex_packs && !g_tex_dump) || !(disp3d & 1)) { for (int i = 0; i < nt; i++) ((Poly *)order[i])->repl = NULL; return; }
+    texpack_frame();
+    if (((!g_tex_packs || g_compare_ds) && !g_tex_dump) || !(disp3d & 1)) { for (int i = 0; i < nt; i++) ((Poly *)order[i])->repl = NULL; return; }
     enum { N = N_MEMO };
 #define memo g_tex_memo
     for (int i = 0; i < nt; i++) {
@@ -1198,10 +1242,12 @@ static void attach_replacements(const Poly *const *order, int nt, u32 disp3d) {
         int fmt = (p->tex >> 26) & 7;
         if (!fmt) continue;
         u32 key = (p->tex & 0x3FFFFFFFu) ^ (p->tex >> 30), k = ((key * 2654435761u) ^ (p->pltt * 40503u)) & (N - 1);
-        if (memo[k].frame != g_frames + 1 || memo[k].tex != (p->tex & 0x3FF0FFFFu) || memo[k].pltt != p->pltt) {
+        if (memo[k].frame != g_frames + 1 || memo[k].tex != (p->tex & 0x3FF0FFFFu) || memo[k].pltt != p->pltt || (memo[k].r && !memo[k].r->rgba)) {
             memo[k].tex = p->tex & 0x3FF0FFFFu; memo[k].pltt = p->pltt; memo[k].frame = g_frames + 1;
             memo[k].hash = tex_hash(p);
-            memo[k].r = texpack_find(memo[k].hash);
+            {   int tw = 8 << ((p->tex >> 20) & 7), th = 8 << ((p->tex >> 23) & 7);
+                memo[k].r = th == 64 && (tw == 64 || tw == 32) ? texpack_builtin(tex_hash_old(p)) : NULL;
+                if (!memo[k].r) memo[k].r = texpack_find(memo[k].hash); }
             if (g_tex_dump && !texpack_dumped(memo[k].hash)) {   /* the texture as the DS decodes it */
                 int w = 8 << ((p->tex >> 20) & 7), h = 8 << ((p->tex >> 23) & 7);
                 u32 *img = g_dump_img;
@@ -1227,9 +1273,9 @@ static u16 repl_sample(const Poly *p, s32 s, s32 t, int *alpha) {
     if (s < 0) X = ((s64)s * r->w - 16 * w + 1) / (16 * w);
     if (t < 0) Y = ((s64)t * r->h - 16 * h + 1) / (16 * h);
     int RW = r->w, RH = r->h;
-    if (tp & (1u << 16)) { if (tp & (1u << 18)) { X &= 0x7FFFFFFF; X %= 2 * RW; if (X >= RW) X = 2 * RW - 1 - X; } else { X %= RW; if (X < 0) X += RW; } }
+    if (tp & (1u << 16)) { if (tp & (1u << 18)) { X %= 2 * RW; if (X < 0) X += 2 * RW; if (X >= RW) X = 2 * RW - 1 - X; } else { X %= RW; if (X < 0) X += RW; } }
     else X = X < 0 ? 0 : X >= RW ? RW - 1 : X;
-    if (tp & (1u << 17)) { if (tp & (1u << 19)) { Y &= 0x7FFFFFFF; Y %= 2 * RH; if (Y >= RH) Y = 2 * RH - 1 - Y; } else { Y %= RH; if (Y < 0) Y += RH; } }
+    if (tp & (1u << 17)) { if (tp & (1u << 19)) { Y %= 2 * RH; if (Y < 0) Y += 2 * RH; if (Y >= RH) Y = 2 * RH - 1 - Y; } else { Y %= RH; if (Y < 0) Y += RH; } }
     else Y = Y < 0 ? 0 : Y >= RH ? RH - 1 : Y;
     const u8 *q = (const u8 *)&r->rgba[Y * RW + X];
     *alpha = q[3] >> 3;
@@ -1586,7 +1632,7 @@ static void render_list(const Poly *const *order, int nt, u32 disp3d, int S, int
      * for speed, not asked for) the presentation must not show an old one. */
     g_3d_hd_s[g_hd_back] = 0; g_3d_hd_card[g_hd_back] = 0;
     { void interp3d_drop(int); interp3d_drop(g_hd_back); }
-    if (g_hd_scale > 1 && g_frames - g_hd_used < 20 && 256 + 2 * ext <= 448) {
+    if (g_hd_scale > 1 && g_frames - g_hd_used < 20 && ext <= 256) {
         int S = g_hd_scale > HD_SMAX ? HD_SMAX : g_hd_scale;
         double t0 = host_seconds();
         int hb = g_hd_back;

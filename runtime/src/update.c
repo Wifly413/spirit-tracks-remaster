@@ -212,6 +212,8 @@ static int update_thread(void *arg) {
     return 0;
 }
 static void start(int install) {
+    /* the remaster has no releases of its own yet, and the original project's would replace it: no looking, unless a test names a server */
+    { const char *e = getenv("PH_UPDATE_API"); if (!e || !*e) { g_ust = U_NONE; return; } }
     if (g_ust == U_CHECKING || g_ust == U_DOWNLOADING) return;
     if (g_th) { SDL_WaitThread(g_th, NULL); g_th = NULL; }
     g_ust = install ? U_DOWNLOADING : U_CHECKING; g_err[0] = 0;
@@ -232,7 +234,7 @@ const char *update_status(void) {
     case U_AVAILABLE: snprintf(b, sizeof b, "Install %s", g_tag); return b;
     case U_DOWNLOADING: snprintf(b, sizeof b, "Downloading %s... %d%%", g_tag, g_pct); return b;
     case U_INSTALLED: snprintf(b, sizeof b, "%s installed: Enter restarts", g_tag); return b;
-    case U_NONE: return "Download new versions from GitHub";
+    case U_NONE: return "Not in this version";
     default: snprintf(b, sizeof b, "Couldn't: %s", g_err); return b;
     }
 }

@@ -13,48 +13,167 @@
 #include "rt.h"
 #include "settings.h"
 #include "texpack.h"
+#include "perf.h"
 #include <math.h>
+#include <pthread.h>
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #define STBI_NO_THREAD_LOCALS   /* (MinGW emulates them: slow, and nothing here needs them) */
 #define STBI_NO_HDR
 #define STBI_NO_LINEAR
+#define STBI_NO_FAILURE_STRINGS   /* (a shared variable, and two threads read here) */
 #include "../third_party/stb_image.h"
 
-int g_tex_packs = 1, g_tex_dump;
+int g_tex_packs = 1, g_tex_dump, g_compare_ds;
+int g_terrain_hd = 1;
 
-#define NSLOT 8192   /* open addressing on the hash */
-typedef struct { u64 hash; int state; TexRepl r; } Slot;   /* state: 0 empty, 1 file exists (not loaded), 2 loaded, 3 failed */
+#define NSLOT 32768   /* open addressing on the hash */
+enum { S_EMPTY, S_FILE, S_READY, S_BAD, S_QUEUED };   /* S_FILE: there, not read; S_QUEUED: a worker's to read */
+enum { PACK_BASE = 1, PACK_TERRAIN = 2 };
+typedef struct { u64 hash; double used; int state, early; TexRepl *r; int layers, mat; } Slot;   /* early: read ahead, not asked for yet */
 static Slot g_slot[NSLOT];
 static int g_scanned, g_count;
-static u64 g_dumped[NSLOT]; static int g_ndumped;
+static u64 g_dumped[NSLOT]; static int g_ndumped;   /* (a table like g_slot's: 0 empty) */
 
 static Slot *slot(u64 h, int make) {
-    for (u32 i = (u32)(h * 0x9E3779B97F4A7C15ull >> 51) & (NSLOT - 1), n = 0; n < NSLOT; i = (i + 1) & (NSLOT - 1), n++) {
-        if (g_slot[i].state && g_slot[i].hash == h) return &g_slot[i];
-        if (!g_slot[i].state) { if (!make) return NULL; g_slot[i].hash = h; return &g_slot[i]; }
+    for (u32 i = (u32)(h * 0x9E3779B97F4A7C15ull >> 49) & (NSLOT - 1), n = 0; n < NSLOT; i = (i + 1) & (NSLOT - 1), n++) {
+        int st = __atomic_load_n(&g_slot[i].state, __ATOMIC_RELAXED);
+        if (st && g_slot[i].hash == h) return &g_slot[i];
+        if (!st) { if (!make || g_count >= NSLOT * 3 / 4) return NULL; g_slot[i].hash = h; return &g_slot[i]; }
     }
     return NULL;
+}
+static const char *pack_dir(void) {
+    static char dir[1200]; const char *e = getenv("PH_TEXTURES");
+    if (!dir[0]) { if (e) snprintf(dir, sizeof dir, "%s/", e); else snprintf(dir, sizeof dir, "%stextures/", exe_dir()); }
+    return dir;
+}
+
+const char *texpack_dir(void) { return pack_dir(); }
+/* The pictures are read by two threads of their own, so entering a place doesn't stop the game while dozens of PNGs
+ * are unpacked: until a picture is there the DS's own shows. Tests (--control) and PH_TFSYNC=1 read at once. */
+#define PACK_BUDGET ((size_t)1 << 30)    /* pictures kept in memory; over it, the ones unused for ten seconds go */
+static size_t g_bytes;                   /* (guarded by g_mx) */
+static pthread_mutex_t g_mx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_go = PTHREAD_COND_INITIALIZER, g_idle = PTHREAD_COND_INITIALIZER;
+static int g_q[NSLOT], g_qh, g_qn, g_busy;
+static void read_one(Slot *s) {
+    if (s->early && __atomic_load_n(&g_bytes, __ATOMIC_RELAXED) > PACK_BUDGET / 2) { __atomic_store_n(&s->state, S_FILE, __ATOMIC_RELEASE); return; }   /* (enough read ahead) */
+    char p[1300]; int w = 0, h = 0, n;
+    u8 *px = NULL;
+    int terrain = 0;
+    for (int layer = PACK_TERRAIN; layer && !px; layer >>= 1) {
+        if (!(s->layers & layer)) continue;
+        terrain = layer == PACK_TERRAIN;
+        snprintf(p, sizeof p, "%s%s%016llx.png", pack_dir(), layer == PACK_TERRAIN ? "terreno/" : "", (unsigned long long)s->hash);
+        px = stbi_load(p, &w, &h, &n, 4);
+        if (px && (w > 4096 || h > 4096)) { stbi_image_free(px); px = NULL; }
+        if (!px) LOG(0, "texture pack: cannot read %s (a PNG of at most 4096 x 4096)\n", p);
+    }
+    TexRepl *r = px ? calloc(1, sizeof *r) : NULL;
+    if (px && !r) { stbi_image_free(px); px = NULL; }
+    if (px) {
+        static u32 serial;
+        r->terrain = terrain; r->mat = s->mat;
+        tex_bleed(px, w, h);
+        r->w = w; r->h = h; r->rgba = (u32 *)px; r->serial = __atomic_add_fetch(&serial, 1, __ATOMIC_RELAXED);
+        s->used = host_seconds(); s->r = r;
+    }
+    if (px) __atomic_add_fetch(&g_bytes, (size_t)w * h * 4, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->state, px ? S_READY : S_BAD, __ATOMIC_RELEASE);
+}
+static void *reader(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&g_mx);
+    for (;;) {
+        while (!g_qn) { if (!g_busy) pthread_cond_broadcast(&g_idle); pthread_cond_wait(&g_go, &g_mx); }
+        Slot *s = &g_slot[g_q[g_qh]]; g_qh = (g_qh + 1) % NSLOT; g_qn--; g_busy++;
+        pthread_mutex_unlock(&g_mx);
+        read_one(s);
+        pthread_mutex_lock(&g_mx); g_busy--;
+    }
+    return NULL;
+}
+static int at_once(void) { extern int g_control; static int e = -1; if (e < 0) { const char *v = getenv("PH_TFSYNC"); e = v ? atoi(v) : g_control; } return e; }
+static void want(Slot *s, int early) {   /* early: after all the others */
+    s->early = early;
+    if (at_once()) { read_one(s); return; }
+    static int started, ok;
+    if (!started) { started = 1; pthread_t t; for (int i = 0; i < 2; i++) if (!pthread_create(&t, NULL, reader, NULL)) { pthread_detach(t); ok = 1; } }
+    if (!ok) { read_one(s); return; }
+    pthread_mutex_lock(&g_mx);
+    __atomic_store_n(&s->state, S_QUEUED, __ATOMIC_RELAXED);
+    if (early) g_q[(g_qh + g_qn++) % NSLOT] = (int)(s - g_slot);
+    else { g_qh = (g_qh + NSLOT - 1) % NSLOT; g_qn++; g_q[g_qh] = (int)(s - g_slot); }
+    pthread_cond_signal(&g_go);
+    pthread_mutex_unlock(&g_mx);
+}
+int texpack_waiting(void) { pthread_mutex_lock(&g_mx); int n = g_qn + g_busy; pthread_mutex_unlock(&g_mx); return n; }
+int texpack_count(void) { return g_count; }
+int texpack_has(u64 h) { Slot *s = slot(h, 0); return s && __atomic_load_n(&s->state, __ATOMIC_RELAXED) && s->state != S_BAD; }
+static u64 g_tints[16]; static int g_ntints;
+int texpack_tints(const u64 **h) { *h = g_tints; return g_ntints; }
+static void drop(TexRepl *r) { if (!r || !r->rgba) return; stbi_image_free(r->rgba); r->rgba = NULL; }
+static void trim(double idle) {   /* the pictures not used for `idle` seconds (time, not frames: a loaded state takes those back) */
+    double now = host_seconds();
+    for (int i = 0; i < NSLOT; i++) {
+        Slot *s = &g_slot[i];
+        if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) != S_READY || now - s->used <= idle) continue;
+        __atomic_sub_fetch(&g_bytes, (size_t)s->r->w * s->r->h * 4, __ATOMIC_RELAXED);
+        drop(s->r); s->r = NULL; __atomic_store_n(&s->state, S_FILE, __ATOMIC_RELEASE);
+    }
+}
+void texpack_frame(void) {
+    static double next; double now = host_seconds();
+    if (now < next || __atomic_load_n(&g_bytes, __ATOMIC_RELAXED) <= PACK_BUDGET) return;
+    next = now + 1; trim(10);
+    if (__atomic_load_n(&g_bytes, __ATOMIC_RELAXED) > PACK_BUDGET) trim(2);
+}
+static int scan_layer(const char *dir, int layer) {
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    int count = 0;
+    struct dirent *de;
+    while ((de = readdir(d))) {
+        const char *n = de->d_name;
+        if (strlen(n) != 20 || strcasecmp(n + 16, ".png")) continue;
+        char *end;
+        u64 h = strtoull(n, &end, 16);
+        if (end != n + 16) continue;
+        Slot *s = slot(h, 1);
+        if (!s || (s->layers & layer)) continue;
+        s->layers |= layer;
+        count++;
+        if (!s->state) { s->state = S_FILE; g_count++; }
+    }
+    closedir(d);
+    return count;
 }
 static void scan(void) {
     g_scanned = 1;
     extern int g_control;
     if (g_control && !getenv("PH_TEXTURES")) return;
-    char dir[1200];
-    const char *e = getenv("PH_TEXTURES");
-    if (e) snprintf(dir, sizeof dir, "%s", e); else snprintf(dir, sizeof dir, "%stextures", exe_dir());
-    DIR *d = opendir(dir);
-    if (!d) return;
-    struct dirent *de;
-    while ((de = readdir(d))) {
-        const char *n = de->d_name;
-        if (strlen(n) != 20 || strcasecmp(n + 16, ".png")) continue;
-        u64 h = strtoull(n, NULL, 16);
-        Slot *s = slot(h, 1);
-        if (s && !s->state) { s->state = 1; g_count++; }
+    const char *dir = pack_dir();
+    /* Finish both scans before starting readers. A bad HD file falls back
+     * to the base pack, or to the game when the base has no such texture. */
+    scan_layer(dir, PACK_BASE);
+    if (g_terrain_hd && !g_game_ph) {
+        char path[1300];
+        snprintf(path, sizeof path, "%sterreno", dir);
+        int count = scan_layer(path, PACK_TERRAIN);
+        if (count) LOG(0, "texture pack: %d HD terrain textures\n", count);
     }
-    closedir(d);
+    {   /* what the pictures are made of: lines "hash number" */
+        char path[1300]; snprintf(path, sizeof path, "%sfx/materiales.txt", dir);
+        FILE *f = fopen(path, "r"); unsigned long long h; int m;
+        if (f) { while (fscanf(f, "%llx %d", &h, &m) == 2) { Slot *s = slot(h, 0); if (s) s->mat = m; } fclose(f); }
+    }
+    {   /* the ones drawn in changing colours: one hash a line */
+        char path[1300]; snprintf(path, sizeof path, "%sfx/tintes.txt", dir);
+        FILE *f = fopen(path, "r"); unsigned long long h; g_ntints = 0;
+        if (f) { while (g_ntints < 16 && fscanf(f, "%llx", &h) == 1) g_tints[g_ntints++] = h; fclose(f); }
+    }
     if (g_count) LOG(0, "texture pack: %d replacement textures in %s\n", g_count, dir);
 }
 /* BUILT-IN REPLACEMENTS: textures the port draws itself (nothing from the game's
@@ -112,8 +231,8 @@ static void label_text(TexRepl *t, const char *s, int cx, int top, int sc, u32 f
             if (g[r] >> (4 - c) & 1) for (int yy = 0; yy < sc; yy++) for (int xx = 0; xx < sc; xx++) put(t, x + c * sc + xx, top + r * sc + yy, fg);
     }
 }
-static const TexRepl *builtin(u64 h) {
-    static TexRepl label, pen_pad, pen_key; static int made;
+const TexRepl *texpack_builtin(u64 h) {
+    static TexRepl label = {.serial = ~0u}, pen_pad = {.serial = ~1u}, pen_key = {.serial = ~2u}; static int made;
     if (!made) {
         made = 1;
         const int S = 4;
@@ -147,37 +266,47 @@ static const TexRepl *builtin(u64 h) {
     return NULL;
 }
 const TexRepl *texpack_find(u64 h) {
-    { const TexRepl *b = builtin(h); if (b) return b; }
-    if (!g_tex_packs) return NULL;
-    if (!g_scanned) scan();
+    if (!g_tex_packs || g_compare_ds) return NULL;
+    if (!g_scanned) {
+        scan();
+        if (!at_once()) for (int i = 0; i < NSLOT; i++) if (g_slot[i].state == S_FILE) want(&g_slot[i], 1);   /* (all of a small pack, from the start) */
+    }
     if (!g_count) return NULL;
     Slot *s = slot(h, 0);
-    if (!s || s->state == 3) return NULL;
-    if (s->state == 1) {
-        char p[1300];
-        const char *e = getenv("PH_TEXTURES");
-        if (e) snprintf(p, sizeof p, "%s/%016llx.png", e, (unsigned long long)h);
-        else snprintf(p, sizeof p, "%stextures/%016llx.png", exe_dir(), (unsigned long long)h);
-        int w, hh, n;
-        u8 *px = stbi_load(p, &w, &hh, &n, 4);
-        if (!px) { s->state = 3; LOG(0, "texture pack: cannot read %s\n", p); return NULL; }
-        s->r.w = w; s->r.h = hh;
-        s->r.rgba = (u32 *)px;   /* bytes R G B A */
-        s->state = 2;
+    if (!s) return NULL;
+    int st = __atomic_load_n(&s->state, __ATOMIC_ACQUIRE);
+    if (st == S_FILE) {
+        want(s, 0); st = __atomic_load_n(&s->state, __ATOMIC_ACQUIRE);
     }
-    return &s->r;
+    if (st != S_READY) return NULL;
+    s->used = host_seconds();
+    return s->r;
 }
-int texpack_dumped(u64 h) {
-    for (int i = 0; i < g_ndumped; i++) if (g_dumped[i] == h) return 1;
-    return 0;
+void texpack_reload(void) {
+    pthread_mutex_lock(&g_mx);
+    g_qn = 0;   /* (what waits is dropped; what is being read is waited for) */
+    while (g_busy) pthread_cond_wait(&g_idle, &g_mx);
+    for (int i = 0; i < NSLOT; i++) drop(g_slot[i].r);
+    memset(g_slot, 0, sizeof g_slot); g_bytes = 0; g_count = 0; g_scanned = 0;
+    pthread_mutex_unlock(&g_mx);
 }
+void texpack_select(int mode) {
+    g_tex_packs = mode != 0;
+    if (mode && !g_game_ph && g_terrain_hd != (mode == 2)) {
+        g_terrain_hd = mode == 2;
+        texpack_reload();
+    }
+}
+static u64 *dump_slot(u64 h) {
+    for (u32 i = (u32)h & (NSLOT - 1), n = 0; n < NSLOT; i = (i + 1) & (NSLOT - 1), n++) if (!g_dumped[i] || g_dumped[i] == h) return &g_dumped[i];
+    return NULL;
+}
+int texpack_dumped(u64 h) { u64 *d = dump_slot(h); return !d || *d == h || g_ndumped >= NSLOT * 3 / 4; }
 void texpack_dump(u64 h, const u32 *argb, int w, int hh) {
-    if (g_ndumped >= NSLOT || texpack_dumped(h)) return;
-    g_dumped[g_ndumped++] = h;
-    char dir[1200], p[1300];
-    const char *e = getenv("PH_TEXTURES");
-    if (e) snprintf(dir, sizeof dir, "%s/dump", e); else snprintf(dir, sizeof dir, "%stextures/dump", exe_dir());
-    char parent[1200]; snprintf(parent, sizeof parent, "%s", dir); parent[strlen(parent) - 5] = 0;
+    if (texpack_dumped(h)) return;
+    *dump_slot(h) = h; g_ndumped++;
+    char dir[1200], parent[1200], p[1300];
+    snprintf(parent, sizeof parent, "%s", pack_dir()); snprintf(dir, sizeof dir, "%sdump", pack_dir());
 #ifdef _WIN32
     _mkdir(parent); _mkdir(dir);
 #else

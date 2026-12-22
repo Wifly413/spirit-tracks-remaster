@@ -42,11 +42,12 @@ static void st_load_courses(void) {
 }
 
 static int st_mode(void) {
-    u32 m = rd32(0x02049A0Cu);
+    u32 m = rd32(ST_ADDR(0x02049A0Cu, 0x02049A0Cu, 0x02049A2Cu));
     if (!ptr_ok(m)) return GS_LOADING;
-    static const u32 vt[2][3] = { { 0x020C5A48u, 0x020D1D6Cu, 0x020D7B48u },     /* Rev 0 */
-                                  { 0x020C5A88u, 0x020D1DACu, 0x020D7C68u } };   /* Rev 1 */
-    const u32 *v = vt[g_gen_rom_version == 1];
+    static const u32 vt[3][3] = { { 0x020C5A48u, 0x020D1D6Cu, 0x020D7B48u },     /* Rev 0 */
+                                  { 0x020C5A88u, 0x020D1DACu, 0x020D7C68u },     /* Rev 1 */
+                                  { 0x020C5AA8u, 0x020D1DCCu, 0x020D7C88u } };   /* Europe Rev 1 */
+    const u32 *v = vt[ST_ADDR(0, 1, 2)];
     u32 t = rd32(m);
     if (t == v[0]) return GS_STARTUP;     /* GameModeTitleScreen (the attract scenes too) */
     if (t == v[1]) return GS_FILESELECT;  /* GameModeFileSelect */
@@ -101,13 +102,13 @@ u32 gs_title_object(void) {
  * -1 while changing. ST values seen: 1 field (ov005), 2 map view (ov006) */
 int gs_ui_mode(void) {
     if (g_game_ph) return (int)rd32(0x027E077Cu);
-    u32 ui = rd32(0x0204A068u);
+    u32 ui = rd32(ST_ADDR(0x0204A068u, 0x0204A068u, 0x0204A088u));
     if (ui < 0x02000000u || ui >= 0x02400000u) return 0;
     return (int)rd32(ui);
 }
 int gs_ui_changing(void) {
     if (g_game_ph) return 0;
-    u32 ui = rd32(0x0204A068u);
+    u32 ui = rd32(ST_ADDR(0x0204A068u, 0x0204A068u, 0x0204A088u));
     if (ui < 0x02000000u || ui >= 0x02400000u) return 0;
     return (int)rd32(ui + 4) != -1 || (int)rd32(ui + 8) != -1;
 }

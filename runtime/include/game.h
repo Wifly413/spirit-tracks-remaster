@@ -12,4 +12,4 @@ extern int g_game_ph;
 #define GAME_THREAD_INFO (g_game_ph ? 0x01ffa634u : 0x01ffbf18u)
 /* literal in OS_LoadContext holding the address of CP_RestoreContext
  * (ST: OS_LoadContext main 02027144, CP_RestoreContext 0202e548) */
-#define GAME_CP_RESTORE_LIT (g_game_ph ? 0x0200dd90u : 0x02027184u)
+#define GAME_CP_RESTORE_LIT (g_game_ph ? 0x0200dd90u : ST_ADDR(0x02027184u, 0x02027184u, 0x020271acu))

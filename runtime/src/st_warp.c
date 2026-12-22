@@ -75,7 +75,7 @@ void hle_st_scene_load(Cpu *c) {
 /* Spirit Tracks' adventure update (ov017 020bb640, UnkStruct_027e09a4::func_ov017_020bb660,
  * once per game frame while playing): the port's own work that must happen in the game's
  * context runs after it. */
-#define ST_UI_MGR 0x0204a068u   /* UnkStruct_0204a088 *: +0 current touch-screen UI, +4 / +8 a change in progress */
+#define ST_UI_MGR ST_ADDR(0x0204a068u, 0x0204a068u, 0x0204a088u)   /* UnkStruct_0204a088 *: +0 current touch-screen UI, +4 / +8 a change in progress */
 void hle_st_adv_update_orig(Cpu *c);
 int g_st_map_exit_req;   /* (single.c / assist / harness) leave the map view */
 static void st_call3(Cpu *c, u32 fn, u32 a0, u32 a1, u32 a2, u32 sp) {
@@ -104,7 +104,7 @@ void hle_st_adv_update(Cpu *c) {
             wr32(e, (u32)g_goto); wr8(e + 0xA, (u32)g_goto_room); wr8(e + 0xB, (u32)g_goto_spawn);
             wr8(e + 0xC, 0); wr8(e + 0xE, 0xFF);   /* (no cutscene) */
             fprintf(stderr, "[goto] f%llu scene %d room %d spawn %d\n", (unsigned long long)g_frames, g_goto, g_goto_room, g_goto_spawn);
-            st_call3(c, g_gen_rom_version == 1 ? 0x02071014u : 0x02070fe0u, warp, e, 7, sp);
+            st_call3(c, ST_ADDR(0x02070fe0u, 0x02071014u, 0x02071034u), warp, e, 7, sp);
         }
         g_goto = -1;
         (void)self;
@@ -117,7 +117,7 @@ void hle_st_adv_update(Cpu *c) {
      * (ov006 020b68bc: UnkStruct_0204a088::func_ov000_020611fc back to the field UI) */
     if (g_st_map_exit_req && cur == 2 && !pend) {
         g_st_map_exit_req = 0;
-        st_call(c, 0x020611dcu, ui, 1);
+        st_call(c, ST_ADDR(0x020611dcu, 0x020611dcu, 0x020611fcu), ui, 1);
         fprintf(stderr, "[map] f%llu leaving the map view\n", (unsigned long long)g_frames);
     } else if (cur != 2) g_st_map_exit_req = 0;
 }

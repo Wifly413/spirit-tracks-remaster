@@ -642,6 +642,13 @@ static void layout(int ww, int wh) {
 /* save states (state.c) */
 void state_request(int op, int k); int state_slot(void); void state_set_slot(int k); int state_info(int k, char *buf, int n);
 void single_toast(const char *msg);
+/* F3: the remaster's textures against the DS's own; coming back reads the textures folder again, so a picture
+ * changed meanwhile shows at once */
+void compare_toggle(void) {
+    extern int g_compare_ds; void texpack_reload(void);
+    if (!(g_compare_ds ^= 1)) texpack_reload();
+    single_toast(g_compare_ds ? "Original (DS)" : "Remaster");
+}
 static void state_slot_toast(void) {
     char info[48], msg[96]; int k = state_slot();
     if (state_info(k, info, sizeof info)) snprintf(msg, sizeof msg, "State slot %d: saved %s", k + 1, info);
@@ -1016,7 +1023,7 @@ void frontend_frame(void) {
         case SDLK_F1: g_layout = (g_layout + 1) % 4; g_single = g_layout == LAYOUT_SINGLE;
             { extern int g_3d_ext_override; if (!g_single) g_3d_ext_override = -1; } break;
         case SDLK_F2: g_focus ^= 1; break;
-        case SDLK_F3: g_pip_corner = (g_pip_corner + 1) % 4; break;
+        case SDLK_F3: if (g_single) compare_toggle(); else g_pip_corner = (g_pip_corner + 1) % 4; break;
         case SDLK_F4: g_smooth ^= 1; break;
         case SDLK_F10: g_show_fps ^= 1; break;
         case SDLK_F12: take_screenshot(); break;

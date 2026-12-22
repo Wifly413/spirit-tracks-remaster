@@ -14,6 +14,7 @@ void vram_extpal_build(void);
 
 typedef struct { u16 color; u8 prio; u8 layer; u8 alpha; u8 semi; u8 is3d; } Px;   /* layer: 0-3 BG, 4 OBJ, 5 backdrop */
 
+#include "bg2d.h"
 static inline u16 io16(int e, u32 o) { u16 v; memcpy(&v, &g_io9[(e ? 0x400 : 0) + o], 2); return v; }
 static inline u32 io32(int e, u32 o) { u32 v; memcpy(&v, &g_io9[(e ? 0x400 : 0) + o], 4); return v; }
 static inline u8 *bgv(int e, u32 off) { return e ? vram_bg_b(off & 0x1FFFF) : vram_bg_a(off & 0x7FFFF); }
@@ -281,6 +282,53 @@ int gpu2d_obj_image(int e, int i, u32 *out, int maxw, int maxh, int *pw, int *ph
             out[Y * w + X] = ci ? 0xFF000000u | r << 16 | g << 8 | bl : 0;
         }
     *pw = w; *ph = h;
+    return 1;
+}
+
+/* Sprite i as its tiles and palette hold it (ui2d.c): colours, 0x8000 where clear, no flips applied; its place on the
+ * screen, its flips (1 across, 2 down) and its turn (aff: the four numbers, and 0 none, 1 turned, 2 in a double box).
+ * 0 if it isn't shown or isn't a plain one. Without out: *key, a quick sum of its tiles and palette, instead. */
+int gpu2d_obj_source(int e, int i, u16 *out, int *pw, int *ph, int *px, int *py, int *flip, int *aff, u64 *key) {
+    extern u32 g_obj_hide[2][4];
+    const u8 *oam = &g_oam[e ? 0x400 : 0];
+    u32 dc = io32(e, 0);
+    if (!(dc & 0x1000) || (g_obj_hide[e][i >> 5] >> (i & 31) & 1)) return 0;
+    u16 a0 = rd16v((u8 *)&oam[i * 8]), a1 = rd16v((u8 *)&oam[i * 8 + 2]), a2 = rd16v((u8 *)&oam[i * 8 + 4]);
+    int affine = a0 & 0x100, shape = (a0 >> 14) & 3, sz = (a1 >> 14) & 3;
+    if ((!affine && (a0 & 0x200)) || ((a0 >> 10) & 3) || shape == 3) return 0;
+    int w = obj_w[shape][sz], h = obj_h[shape][sz], y = a0 & 0xFF, x = a1 & 0x1FF;
+    if (y >= 192) y -= 256; if (x >= 256) x -= 512;
+    if (y + h * 2 <= 0 || x <= -128) return 0;
+    int map1d = dc & 0x10, bound = map1d ? 32 << ((dc >> 20) & 3) : 32, c256 = a0 & 0x2000, tile = a2 & 0x3FF, palno = a2 >> 12, extpal = (dc >> 31) & 1;
+    u64 sum = 0x9E3779B97F4A7C15ull ^ (u64)(w | h << 8 | (c256 ? 1 << 16 : 0));
+    #define SUM(p, n) do { const u8 *p_ = (const u8 *)(p); for (int n_ = 0; n_ < (n); n_ += 8) { u64 v_; memcpy(&v_, p_ + n_, 8); sum = (sum ^ v_) * 0xD6E8FEB86659FD93ull; sum ^= sum >> 32; } } while (0)
+    for (int ty = 0; ty < h; ty += 8)
+        for (int tx = 0; tx < w; tx += 8) {
+            u32 tnum = c256 ? (map1d ? tile * (bound / 32) + ((ty >> 3) * (w >> 3) + (tx >> 3)) * 2 : (tile & ~1u) + (ty >> 3) * 32 + (tx >> 3) * 2)
+                            : (map1d ? tile * (bound / 32) + (ty >> 3) * (w >> 3) + (tx >> 3) : tile + (ty >> 3) * 32 + (tx >> 3));
+            if (!out) { for (int j = 0; j < (c256 ? 64 : 32); j += 8) SUM(objv(e, tnum * 32 + j), 8); continue; }   /* (eight by eight, as the drawing reads them: a page with no memory behind it is 16 bytes of zeros) */
+            for (int v = 0; v < 8; v++) {
+                const u8 *q = objv(e, tnum * 32 + v * (c256 ? 8 : 4)); u16 *o = &out[(ty + v) * w + tx];
+                for (int u = 0; u < 8; u++) {
+                    int ci = c256 ? q[u] : (u & 1) ? q[u >> 1] >> 4 : q[u >> 1] & 15;
+                    o[u] = !ci ? 0x8000 : (c256 ? (extpal ? rd16v(&g_extpal_obj[e][(palno * 256 + ci) * 2]) : objpal(e, ci)) : objpal(e, palno * 16 + ci)) & 0x7FFF;
+                }
+            }
+        }
+    if (!out) {
+        if (!c256) SUM(&g_pal[(e ? 0x600 : 0x200) + palno * 32], 32);
+        else SUM(extpal ? &g_extpal_obj[e][palno * 512] : &g_pal[e ? 0x600 : 0x200], 512);
+        *key = sum;
+    }
+    #undef SUM
+    aff[4] = 0; *flip = affine ? 0 : (a1 >> 12) & 3;
+    if (affine) {
+        int grp = (a1 >> 9) & 31;
+        for (int k = 0; k < 4; k++) aff[k] = (s16)rd16v((u8 *)&oam[grp * 32 + 6 + k * 8]);
+        aff[4] = a0 & 0x200 ? 2 : 1;
+    }
+    aff[5] = (a2 >> 10) & 3;   /* its priority */
+    *pw = w; *ph = h; *px = x; *py = y;
     return 1;
 }
 
@@ -1148,7 +1196,76 @@ void gpu2d_render_normal_now(void) {
     g_W = W; g_ext = ext; g_wide3d = w3; g_nextra = nx;
 }
 int gpu_a_on_top(void);
-void gpu2d_render_frame(void) {
+/* ---- the background layers as maps of cells, for their HD versions (bg2d.c) */
+static u64 g_palsum[2][1 + 16 + 4 * 16];   /* the palettes' sums this frame: the whole 256, each 16, each extended one */
+void gpu2d_bg_begin(void) { memset(g_palsum, 0, sizeof g_palsum); }
+static u64 sum8(u64 s, const void *p, int n) { for (int i = 0; i < n; i += 8) { u64 v; memcpy(&v, (const u8 *)p + i, 8); s = (s ^ v) * 0xD6E8FEB86659FD93ull; s ^= s >> 32; } return s; }
+int gpu2d_bg_info(int e, int bg, BgInfo *b) {
+    u32 dc = io32(e, 0); u16 cnt = io16(e, 8 + bg * 2);
+    if (((dc >> 16) & 3) != 1 || (dc & 0x80) || !(dc & (0x100u << bg)) || (bg == 0 && e == 0 && (dc & 8))) return 0;
+    int mode = dc & 7, kind = 0, size = cnt >> 14;   /* (as render_line) */
+    if (bg == 2) kind = mode == 2 || mode == 4 ? 1 : mode == 5 ? 2 : 0;
+    if (bg == 3) kind = mode == 1 || mode == 2 ? 1 : mode >= 3 && mode <= 5 ? 2 : 0;
+    if (mode >= 6 || (kind == 2 && (cnt & 0x80))) return 0;
+    memset(b, 0, sizeof *b);
+    b->kind = kind; b->prio = cnt & 3; b->ext = (dc >> 30) & 1; b->slot = bg < 2 && !kind && (cnt & 0x2000) ? bg + 2 : bg;
+    b->chr = ((cnt >> 2) & 15) * 0x4000 + (e ? 0 : ((dc >> 24) & 7) * 0x10000);
+    b->scr = ((cnt >> 8) & 31) * 0x800 + (e ? 0 : ((dc >> 27) & 7) * 0x10000);
+    if (!kind) {
+        b->w = size & 1 ? 512 : 256; b->h = size & 2 ? 512 : 256; b->c256 = (cnt & 0x80) != 0;
+        b->hofs = io16(e, 0x10 + bg * 4) & 0x1FF; b->vofs = io16(e, 0x12 + bg * 4) & 0x1FF;
+    } else {
+        int k = (bg - 2) * 16;
+        b->w = b->h = 128 << size; b->wrap = (cnt & 0x2000) != 0; b->c256 = 1; if (kind == 1) b->ext = 0;
+        b->pa = (s16)io16(e, 0x20 + k); b->pb = (s16)io16(e, 0x22 + k); b->pc = (s16)io16(e, 0x24 + k); b->pd = (s16)io16(e, 0x26 + k);
+        b->rx = (s32)(io32(e, 0x28 + k) << 4) >> 4; b->ry = (s32)(io32(e, 0x2C + k) << 4) >> 4;
+    }
+    return 1;
+}
+static inline int bg_entry(int e, const BgInfo *b, int cx, int cy) {
+    if (b->kind == 1) return *bgv(e, b->scr + cy * (b->w >> 3) + cx);
+    if (b->kind == 2) return rd16v(bgv(e, b->scr + (cy * (b->w >> 3) + cx) * 2));
+    int block = (cx >= 32) + (cy >= 32 ? (b->w == 512 ? 2 : 1) : 0);
+    return rd16v(bgv(e, b->scr + block * 0x800 + (cy & 31) * 64 + (cx & 31) * 2));
+}
+u64 gpu2d_bg_key(int e, const BgInfo *b, int cx, int cy) {
+    int ent = bg_entry(e, b, cx, cy), n = b->c256 ? 64 : 32, pn = ent >> 12; u32 at = b->chr + (b->kind == 1 ? ent : ent & 0x3FF) * n;
+    u64 *ps = &g_palsum[e][!b->c256 ? 1 + pn : b->ext ? 17 + (b->slot & 3) * 16 + pn : 0];
+    if (!*ps) *ps = (!b->c256 ? sum8(1, &g_pal[(e ? 0x400 : 0) + pn * 32], 32) : b->ext ? sum8(2, &g_extpal_bg[e][b->slot * 0x2000 + pn * 512], 512) : sum8(3, &g_pal[e ? 0x400 : 0], 512)) | 1;
+    u64 s = *ps ^ (u64)(ent & 0xC00) << 40;
+    for (int i = 0; i < n; i += 8) s = sum8(s, bgv(e, at + i), 8);
+    return s;
+}
+void gpu2d_bg_cell(int e, const BgInfo *b, int cx, int cy, u16 *out) {
+    int ent = bg_entry(e, b, cx, cy), n = b->c256 ? 8 : 4, pn = ent >> 12, hf = b->kind != 1 && ent & 0x400, vf = b->kind != 1 && ent & 0x800;
+    u32 at = b->chr + (b->kind == 1 ? ent : ent & 0x3FF) * n * 8;
+    for (int y = 0; y < 8; y++) {
+        const u8 *row = bgv(e, at + (vf ? 7 - y : y) * n);
+        for (int x = 0; x < 8; x++) {
+            int px = hf ? 7 - x : x, ci = b->c256 ? row[px] : px & 1 ? row[px >> 1] >> 4 : row[px >> 1] & 15;
+            *out++ = !ci ? 0x8000 : (!b->c256 ? pal(e, pn * 16 + ci) : b->ext ? rd16v(&g_extpal_bg[e][b->slot * 0x2000 + (pn * 256 + ci) * 2]) : pal(e, ci)) & 0x7FFF;
+        }
+    }
+}
+int gpu2d_wide_cols(int e, s16 *xs) {
+    int ext = g_screen_wide_ext, sL = g_seam_l[e], eR = g_seam_r[e], pL = g_per_l[e], pR = g_per_r[e], W = 256 + 2 * ext;
+    for (int X = 0; X < W; X++)   /* (as build_slice) */
+        xs[X] = (s16)(!ext || X < sL ? X : X < sL + ext ? (g_mirror_l[e] ? -1 : sL + (pL - 1 - (sL + ext - 1 - X) % pL)) : X < eR + ext ? X - ext :
+                      X < eR + 2 * ext ? (g_mirror_r[e] ? -1 : eR - pR + (X - eR - ext) % pR) : X - 2 * ext);
+    return W;
+}
+u16 gpu2d_backdrop(int e) { return pal(e, 0); }
+void gpu2d_fx(int e, Fx2d *f) {
+    u16 c = io16(e, 0x50), a = io16(e, 0x52), y = io16(e, 0x54), m = io16(e, 0x6C); int ea = a & 31, eb = (a >> 8) & 31, ev = y & 31, mf = m & 31, mm = (m >> 14) & 3;
+    *f = (Fx2d){(u8)(c & 63), (u8)((c >> 8) & 63), (u8)((c >> 6) & 3), (u8)(ea > 16 ? 16 : ea), (u8)(eb > 16 ? 16 : eb), (u8)(ev > 16 ? 16 : ev), (u8)(mm == 3 ? 0 : mm), (u8)(mf > 16 ? 16 : mf)};
+    if (!f->mf) f->mm = 0;
+    if (f->effect >= 2 && !f->evy) f->effect = 0;
+}
+
+static void render_frame(void);
+void ui2d_snapshot(void);
+void gpu2d_render_frame(void) { render_frame(); ui2d_snapshot(); }
+static void render_frame(void) {
     extern u64 g_last_capture_frame;
     extern int g_wide_ext;
     vram_extpal_build();

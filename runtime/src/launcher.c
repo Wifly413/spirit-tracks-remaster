@@ -32,7 +32,7 @@ static long file_size(const char *p) { struct stat st; return stat(p, &st) == 0 
 
 #ifdef GAME_ST
 static const char *game_full(void) {
-    static char b[64]; snprintf(b, sizeof b, "Spirit Tracks (USA, Rev %d)", g_gen_rom_version); return b;
+    static char b[64]; snprintf(b, sizeof b, "Spirit Tracks (%s, Rev %d)", ST_EUR ? "Europe" : "USA", g_gen_rom_version); return b;
 }
 #endif
 
@@ -48,7 +48,7 @@ static int rom_kind(const char *p) {
     fclose(f);
     if (n != sizeof h) return 0;
 #ifdef GAME_ST
-    if (memcmp(h + 0xC, "BKIE", 4)) return 0;   /* Spirit Tracks (USA) */
+    if (memcmp(h + 0xC, g_gen_game_code, 4)) return 0;   /* Spirit Tracks, this build's region */
     if (h[0x1E] == g_gen_rom_version) return 1;
     const char *b = strrchr(p, '/'), *b2 = strrchr(p, '\\'); if (b2 > b) b = b2;
     snprintf(g_other_rev, sizeof g_other_rev, "%s", b ? b + 1 : p); g_other_rev_v = h[0x1E];
@@ -69,7 +69,7 @@ int launcher_sibling(int rev, char *out, size_t n) {
              ""
 #endif
              );
-    return rev != g_gen_rom_version && (rev == 0 || rev == 1) && file_size(out) > 0;
+    return !ST_EUR && rev != g_gen_rom_version && (rev == 0 || rev == 1) && file_size(out) > 0;
 #else
     (void)rev; (void)out; (void)n; return 0;
 #endif
@@ -110,7 +110,7 @@ static const char *wrong_rom_text(const char *p) {
     static char b[900];
 #ifdef GAME_ST
     if (rom_kind(p) == 2) {
-        snprintf(b, sizeof b, "That file is Spirit Tracks (USA, Rev %d). This build was made from Rev %d, so it "
+        snprintf(b, sizeof b, "That file is Spirit Tracks, Rev %d. This build was made from Rev %d, so it "
                  "can only play a Rev %d file. Choose a Rev %d copy of the game.",
                  g_other_rev_v, g_gen_rom_version, g_gen_rom_version, g_gen_rom_version);
         return b;
@@ -216,16 +216,18 @@ int launcher_find(char *rom, char *b7, char *b9, char *save, size_t n) {
     if (ok_r) snprintf(rom, n, "%s", r); else ok_r = find_rom(rom, n);
     if (ok7) snprintf(b7, n, "%s", s7); else ok7 = find_named("bios7.bin", 16384, b7, n);
     if (ok9) snprintf(b9, n, "%s", s9); else ok9 = find_named("bios9.bin", 4096, b9, n);
+    if (!ok7) { snprintf(b7, n, "builtin"); ok7 = 1; }   /* (none of the player's own: the free BIOS, freebios.h) */
+    if (!ok9) { snprintf(b9, n, "builtin"); ok9 = 1; }
     if (!ok_r || !ok7 || !ok9) {
         char msg[1600], other[700] = "";
         if (!ok_r && g_other_rev_v >= 0)   /* the right game, but not the revision this build plays */
             snprintf(other, sizeof other, "\n(Found \"%s\", but that is Rev %d. This build was made from Rev %d "
                      "and can only play a Rev %d file.)\n", g_other_rev, g_other_rev_v, g_gen_rom_version, g_gen_rom_version);
-        snprintf(msg, sizeof msg, "The game needs three files from your own DS and game card:\n\n"
+        snprintf(msg, sizeof msg, "The game needs a file from your own game card:\n\n"
             "  - %s, a .nds file\n"
-            "  - bios7.bin (16 KB) and bios9.bin (4 KB), the DS BIOS\n%s\n"
-            "They weren't all found next to this program or in the folder above it. "
-            "Choose each missing one in the next windows (this is only asked once).", GAME_FULL, other);
+            "%s\n"
+            "It wasn't found next to this program or in the folder above it. "
+            "Choose it in the next window (this is only asked once).", GAME_FULL, other);
         say(msg);
         while (!ok_r) {
             char title[160]; snprintf(title, sizeof title, "%s - the .nds file", GAME_FULL);
@@ -244,7 +246,9 @@ int launcher_find(char *rom, char *b7, char *b9, char *save, size_t n) {
             if (!ok9) say("bios9.bin is exactly 4 KB (4096 bytes). Choose that file.");
         }
     }
-    setting_set("rom", rom); setting_set("bios7", b7); setting_set("bios9", b9);
+    setting_set("rom", rom);
+    if (strcmp(b7, "builtin")) setting_set("bios7", b7);
+    if (strcmp(b9, "builtin")) setting_set("bios9", b9);
     settings_save();
     snprintf(save, n, "%s", setting_get("save", ""));
     if (!save[0]) snprintf(save, n, "%s" GAME_SAVE, exe_dir());

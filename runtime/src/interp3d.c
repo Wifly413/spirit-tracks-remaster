@@ -135,6 +135,26 @@ static u32 g_match_for[2];   /* the two serials it was made for */
 static int g_match_good;     /* enough of the picture matched to interpolate */
 static void centre(const Poly *p, float *x, float *y) {
     float sx = 0, sy = 0;
+    /* A floor triangle clipped to the edge of the view may acquire a
+     * fourth corner in one picture. Its visible centroid then jumps much
+     * farther than the camera moved. Track the same input corners as long
+     * as the whole face is in front of the eye and reasonably close. */
+    if (p->clipped && p->nin) {
+        int i = 0;
+        for (; i < p->nin; i++) {
+            const Vtx *v = &p->in[i];
+            float w = (float)v->w;
+            if (w <= 0 || fabsf((float)v->x) > 4 * w || fabsf((float)v->y) > 4 * w) break;
+            sx += (float)v->x / w;
+            sy += (float)v->y / w;
+        }
+        if (i == p->nin) {
+            *x = p->vx0 + (1 + sx / i) * p->vw * 0.5f;
+            *y = p->vy0 + (1 - sy / i) * p->vh * 0.5f;
+            return;
+        }
+        sx = sy = 0;
+    }
     for (int v = 0; v < p->nv; v++) { sx += p->v[v].sx; sy += p->v[v].sy; }
     *x = p->nv ? sx / p->nv : 0; *y = p->nv ? sy / p->nv : 0;
 }
@@ -178,6 +198,49 @@ static int same_shape(const Poly *a, const Poly *b) {
 static int same_view(const Poly *a, const Poly *b) {
     return a->nin == b->nin && a->vw == b->vw && a->vh == b->vh && a->vx0 == b->vx0 && a->vy0 == b->vy0;
 }
+/* Models kept whole in between. Polygons of one model share corners, and where a corner was (or will be) is known from
+ * any of them. Used for two things: a polygon only one of the two pictures has (the DS leaves out the ones turned away,
+ * and an arm swinging turns some every picture) moves with its neighbours and shows while it faces the camera, instead
+ * of standing still beside the body for half the time; and a polygon matched to its twin in the other leg, which would
+ * be drawn half way between both, goes where its neighbours say. */
+typedef struct { s32 k[4], to[3][4]; u16 n[3]; u8 used; } Joint;
+static Joint *g_joint; static int g_jointcap;
+static void v4(const Vtx *v, s32 o[4]) { o[0] = v->x; o[1] = v->y; o[2] = v->z; o[3] = v->w; }
+static Joint *joint(const s32 k[4], int add) {
+    u32 h = (u32)k[0] * 73856093u ^ (u32)k[1] * 19349663u ^ (u32)k[2] * 83492791u ^ (u32)k[3] * 2654435761u; h ^= h >> 15;
+    for (;; h++) {
+        Joint *j = &g_joint[h & (u32)(g_jointcap - 1)];
+        if (!j->used) { if (!add) return NULL; memset(j, 0, sizeof *j); memcpy(j->k, k, 16); j->used = 1; return j; }
+        if (!memcmp(j->k, k, 16)) return j;
+    }
+}
+static void joint_add(const s32 k[4], const s32 to[4]) {
+    Joint *j = joint(k, 1);
+    for (int c = 0; c < 3; c++) {
+        if (j->n[c] && memcmp(j->to[c], to, 16)) continue;
+        if (!j->n[c]) memcpy(j->to[c], to, 16);
+        if (j->n[c] < 60000) j->n[c]++;
+        return;
+    }
+}
+static int joint_best(const Joint *j) { int b = 0; for (int c = 1; c < 3; c++) if (j->n[c] > j->n[b]) b = c; return b; }
+static int joints_new(int polys) {   /* empty, with room for that many polygons' corners */
+    int cap = 1024; while (cap < polys * 8) cap *= 2;
+    if (cap > g_jointcap) { free(g_joint); g_joint = malloc(sizeof(Joint) * (size_t)cap); g_jointcap = g_joint ? cap : 0; }
+    for (int i = 0; i < g_jointcap; i++) g_joint[i].used = 0;
+    return g_jointcap > 0;
+}
+/* b's corners against the ones known: -1 a would put one of them elsewhere, else how many it puts where they are */
+static int joints_agree(const Poly *a, const Poly *b, const int map[4]) {
+    int n = 0;
+    for (int v = 0; v < b->nin; v++) {
+        s32 k[4], to[4]; v4(&b->in[v], k); const Joint *t = joint(k, 0); if (!t) continue;
+        v4(&a->in[map[v]], to); if (memcmp(t->to[joint_best(t)], to, 16)) return -1;
+        n++;
+    }
+    return n;
+}
+static int g_link_off = -1;   /* PH_INTERPLINK=0 (tests): without any of it */
 static void match(const Rec *A, const Rec *B) {
     if (g_match_for[0] == A->serial && g_match_for[1] == B->serial) return;
     g_match_for[0] = A->serial; g_match_for[1] = B->serial;
@@ -203,12 +266,47 @@ static void match(const Rec *A, const Rec *B) {
     }
     int matched = 0;
     for (int i = 0; i < B->n; i++) g_match[i] = -1;
+    /* First the polygons there is only one of, and from them, through the corners they share, the ones with a twin (the
+     * two hands, the two knees): of the two, the one whose corners are where its neighbours' are. The order they were
+     * sent in, used below, loses its place whenever one of the two pictures leaves out some that the other has. */
+    if (g_link_off < 0) { const char *e = getenv("PH_INTERPLINK"); g_link_off = e && !atoi(e); }
+    if (!g_link_off && joints_new(A->n + B->n)) {
+        int more = 1;
+        for (int turn = 0; turn < 10 && more; turn++) {
+            more = 0;
+            for (int q = 0; q < B->n; q++) {
+                int i = B->sub[q]; const Poly *b = &B->p[i];
+                if (!b->nin || g_match[i] >= 0) continue;
+                u32 h = (u32)(b->key ^ (b->key >> 32)) & (u32)(H - 1);
+                int best = -1, ba = 0, tie = 0, copies = 0, bmap[4]; float bx = 0, by = 0;
+                for (int j = head[h]; j >= 0; j = next[j]) {
+                    if (ka[j] != b->key || !same_view(&A->p[j], b)) continue;
+                    if (!copies++) centre(b, &bx, &by);
+                    float dx = bx - cx[j], dy = by - cy[j], d = dx * dx + dy * dy; int map[4], a;
+                    if (taken[j] || d > (turn ? 48.0f * 48.0f : 16.0f * 16.0f)) continue;
+                    if (!turn) { if (copies > 1) break; best = j; corners(&A->p[j], b, bmap); continue; }
+                    corners(&A->p[j], b, map); a = joints_agree(&A->p[j], b, map);
+                    if (a > ba) { ba = a; best = j; tie = 0; memcpy(bmap, map, sizeof bmap); } else if (a == ba) tie = 1;
+                }
+                if (best < 0 || (!turn && copies > 1) || (turn && (ba < 1 || tie))) continue;
+                if (!turn) {   /* (only one in the newer picture too) */
+                    int twin = 0; for (int w = q + 1; w < B->n && w < q + 400 && !twin; w++) twin = B->p[B->sub[w]].key == b->key;
+                    for (int w = q - 1; w >= 0 && w > q - 400 && !twin; w--) twin = B->p[B->sub[w]].key == b->key;
+                    if (twin) continue;
+                }
+                for (int v = 0; v < b->nin; v++) { s32 k[4], to[4]; v4(&b->in[v], k); v4(&A->p[best].in[bmap[v]], to); joint_add(k, to); }
+                taken[best] = 1; g_match[i] = best; matched++; more = 1;
+            }
+        }
+    }
     /* Two passes in the order the game sent the polygons: the same polygon (same key) first, then
      * for what is left the same shape whose texture coordinates moved. Each pass first tries the
      * polygon sent after the last one matched (a model's polygons come in the same order every
      * time, so copies with one key inside one model, like the left and right legs, are told apart),
      * then the nearest free copy on screen (things move a little between two pictures, much less
      * than the distance between two copies). Farther than 48 DS pixels: a cut, not motion. */
+    #define AGREES(j) (g_link_off || (corners(&A->p[j], b, cm), joints_agree(&A->p[j], b, cm) >= 0))
+    int cm[4];
     for (int pass = 0; pass < 3; pass++)
         for (int k = 0; k < B->n; k++) {
             int i = B->sub[k];
@@ -228,7 +326,7 @@ static void match(const Rec *A, const Rec *B) {
                         int ip = B->sub[k - 1], jp = g_match[ip];
                         float px, py; centre(&B->p[ip], &px, &py);
                         float ex = (bx - cx[j]) - (px - cx[jp]), ey = (by - cy[j]) - (py - cy[jp]);
-                        if (ex * ex + ey * ey < 4.0f * 4.0f) best = j;
+                        if (ex * ex + ey * ey < 4.0f * 4.0f && AGREES(j)) best = j;
                     }
                 }
             }
@@ -247,7 +345,7 @@ static void match(const Rec *A, const Rec *B) {
                     float ddx = bx - cx[j], ddy = by - cy[j], d = ddx * ddx + ddy * ddy;
                     if (d >= bd) continue;
                     if (d > 16.0f * 16.0f && (ddx - pdx) * (ddx - pdx) + (ddy - pdy) * (ddy - pdy) > 6.0f * 6.0f) continue;
-                    if (pass < 2 || same_shape(&A->p[j], b)) { bd = d; best = j; }
+                    if ((pass < 2 || same_shape(&A->p[j], b)) && AGREES(j)) { bd = d; best = j; }
                 }
             }
             if (best < 0) {
@@ -266,6 +364,7 @@ static void match(const Rec *A, const Rec *B) {
       if (dbg) fprintf(stderr, "[match] f%llu %d of %d\n", (unsigned long long)g_frames, matched, B->n); }
     FREE_ALL();
     #undef FREE_ALL
+    #undef AGREES
     g_match_good = B->n > 0 && matched * 2 >= B->n;
 }
 
@@ -307,6 +406,89 @@ static void corners(const Poly *a, const Poly *b, int map[4]) {
         }
     for (int v = 0; v < n; v++) map[v] = ((bo + bd * v) % n + n) % n;
 }
+typedef struct { s32 at[4][4]; u8 linked; } Other;   /* its corners in the other picture; 0: not known */
+static Other *g_ob, *g_oa; static int g_obcap, g_oacap; static u32 g_link_for[2] = {~0u, ~0u}; static int g_link_ok;
+/* the corners of a polygon the other picture hasn't got: the shared ones are known, the rest move as those do */
+static int follow(const Poly *p, Other *o) {
+    int known = 0, has[4] = {0}; double mv[4] = {0};
+    if (p->nin < 3 || p->translucent || ((p->attr >> 16) & 31) != 31 || ((p->attr >> 4) & 3) == 3) return 0;
+    float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+    for (int v = 0; v < p->nin; v++) {
+        s32 k[4]; v4(&p->in[v], k);
+        const Joint *j = joint(k, 0);
+        if (!j) continue;
+        has[v] = 1; known++; memcpy(o->at[v], j->to[joint_best(j)], 16);
+        for (int c = 0; c < 4; c++) mv[c] += (double)o->at[v][c] - k[c];
+    }
+    for (int v = 0; v < p->nv; v++) { const Vtx *q = &p->v[v]; if (q->sx < x0) x0 = q->sx; if (q->sx > x1) x1 = q->sx; if (q->sy < y0) y0 = q->sy; if (q->sy > y1) y1 = q->sy; }
+    if (!known || (known < 2 && (x1 - x0 > 24 || y1 - y0 > 24))) return 0;
+    for (int v = 0; v < p->nin; v++) if (!has[v]) { s32 k[4]; v4(&p->in[v], k); for (int c = 0; c < 4; c++) o->at[v][c] = k[c] + (s32)llround(mv[c] / known); }
+    return 1;
+}
+static void link_pair(const Rec *A, const Rec *B) {
+    if (g_link_for[0] == A->serial && g_link_for[1] == B->serial) return;
+    g_link_for[0] = A->serial; g_link_for[1] = B->serial; g_link_ok = 0;
+    if (g_link_off) return;
+    if (B->n > g_obcap) { free(g_ob); g_ob = malloc(sizeof(Other) * (size_t)B->n); g_obcap = g_ob ? B->n : 0; }
+    if (A->n > g_oacap) { free(g_oa); g_oa = malloc(sizeof(Other) * (size_t)A->n); g_oacap = g_oa ? A->n : 0; }
+    if ((B->n && !g_obcap) || (A->n && !g_oacap) || !joints_new(A->n + B->n)) return;
+    /* from the newer picture back to the older */
+    for (int i = 0; i < B->n; i++) {
+        const Poly *b = &B->p[i]; int j = g_match[i]; g_ob[i].linked = 0;
+        if (j < 0) continue;
+        int map[4]; corners(&A->p[j], b, map);
+        for (int v = 0; v < b->nin; v++) { s32 k[4]; v4(&b->in[v], k); v4(&A->p[j].in[map[v]], g_ob[i].at[v]); joint_add(k, g_ob[i].at[v]); }
+        g_ob[i].linked = 1;
+    }
+    for (int i = 0; i < B->n; i++) {
+        const Poly *b = &B->p[i];
+        if (!g_ob[i].linked) { g_ob[i].linked = follow(b, &g_ob[i]) ? 2 : 0; continue; }
+        int wrong = 0;   /* (a corner most of its neighbours have elsewhere: it was paired with its twin; as if it had no pair) */
+        for (int v = 0; v < b->nin && !wrong; v++) {
+            s32 k[4]; v4(&b->in[v], k); const Joint *j = joint(k, 0); if (!j) continue;
+            int c = joint_best(j), own = 0; for (int q = 0; q < 3; q++) if (j->n[q] && !memcmp(j->to[q], g_ob[i].at[v], 16)) own = j->n[q];
+            wrong = j->n[c] > own;
+        }
+        if (wrong) { Other o; if (follow(b, &o)) { memcpy(g_ob[i].at, o.at, sizeof o.at); g_ob[i].linked = 3; } }
+    }
+    /* and from the older on to the newer, for what only the older one has */
+    joints_new(A->n + B->n);
+    for (int i = 0; i < B->n; i++) if (g_ob[i].linked == 1) for (int v = 0; v < B->p[i].nin; v++) { s32 to[4]; v4(&B->p[i].in[v], to); joint_add(g_ob[i].at[v], to); }
+    for (int j = 0; j < A->n; j++) g_oa[j].linked = 0;
+    for (int i = 0; i < B->n; i++) if (g_match[i] >= 0) g_oa[g_match[i]].linked = 1;
+    for (int j = 0; j < A->n; j++) g_oa[j].linked = g_oa[j].linked ? 0 : (u8)(follow(&A->p[j], &g_oa[j]) ? 2 : 0);
+    g_link_ok = 1;
+}
+/* would the DS draw it (gpu3d.c: which way round its corners go) */
+static int faces(const Vtx *in, u32 attr) {
+    double ux = (double)in[0].x - in[1].x, uy = (double)in[0].y - in[1].y, uw = (double)in[0].w - in[1].w;
+    double tx = (double)in[2].x - in[1].x, ty = (double)in[2].y - in[1].y, tw = (double)in[2].w - in[1].w;
+    double d = in[1].x * (uy * tw - uw * ty) + in[1].y * (uw * tx - ux * tw) + in[1].w * (ux * ty - uy * tx);
+    return d < 0 ? (attr & 0x80) != 0 : d > 0 ? (attr & 0x40) != 0 : 1;
+}
+/* project p with corners in, whose coordinates are k times the game's */
+static int project_k(Poly *p, const Vtx *in, int k) {
+    if (gpu3d_project(p, in, p->nin) <= 0) return 0;
+    if (k > 1)   /* (w back to the game's scale: the renderer's perspective, w-buffer depth and fog use it) */
+        for (int v = 0; v < p->nv; v++) {
+            Vtx *o = &p->v[v];
+            o->x /= k; o->y /= k; o->z /= k;
+            o->w = o->w / k > 0 ? o->w / k : 1;
+            if (p->wbuffer) o->sz /= (float)k;
+        }
+    return 1;
+}
+static s32 between(s32 a, s32 b, double t, int k) { return (s32)llround(((double)a + ((double)b - a) * t) * k); }
+/* one only one picture has, t of the way from `from` to `to` (each its own corners or where they are in the other) */
+static int put_followed(Poly *m, const s32 at[4][4], int older, double t, int k) {
+    Vtx in[4];
+    for (int v = 0; v < m->nin; v++) {
+        s32 o[4]; v4(&m->in[v], o); in[v] = m->in[v];
+        const s32 *a = older ? o : at[v], *b = older ? at[v] : o;
+        in[v].x = between(a[0], b[0], t, k); in[v].y = between(a[1], b[1], t, k); in[v].z = between(a[2], b[2], t, k); in[v].w = between(a[3], b[3], t, k);
+    }
+    return faces(in, m->attr) && project_k(m, in, k);
+}
 static int render_pair(const Rec *A, const Rec *B, double t) {
     if (A->gf.S != B->gf.S || A->gf.ext != B->gf.ext) return 0;
     { static double f = -2; if (f == -2) { const char *e = getenv("PH_INTERPFORCE"); f = e ? atof(e) : -1; } if (f >= 0) t = f; }   /* (debug: every picture in between at this t) */
@@ -322,6 +504,7 @@ static int render_pair(const Rec *A, const Rec *B, double t) {
     }
     float ft = (float)t;
     int nm = 0;
+    link_pair(A, B);
     /* What is in one picture only (something appearing, a puff of spray, a polygon whose match was
      * refused) is drawn from the older picture in the first half and from the newer in the second:
      * drawn from the newer all through, it jumped ahead and back at each picture of the game's own. */
@@ -342,7 +525,8 @@ static int render_pair(const Rec *A, const Rec *B, double t) {
         *m = B->p[i];
         int j = g_match[i];
         int keep = 1;
-        if (j < 0 && t < 0.5) keep = 0;
+        if (j < 0 && g_link_ok && g_ob[i].linked) keep = put_followed(m, g_ob[i].at, 0, t, kpic);
+        else if (j < 0 && t < 0.5) keep = 0;
         if (j >= 0) {   /* the corners before clipping, in between; then clipped and projected as the DS would */
             const Poly *a = &A->p[j];
             Vtx in[4];
@@ -363,10 +547,10 @@ static int render_pair(const Rec *A, const Rec *B, double t) {
             for (int v = 0; v < m->nin; v++) {
                 const Vtx *va = &a->in[map[v]], *vb = &m->in[v];
                 in[v] = *vb;
-                in[v].x = (s32)llround(((double)va->x + (double)(vb->x - va->x) * dt) * k);
-                in[v].y = (s32)llround(((double)va->y + (double)(vb->y - va->y) * dt) * k);
-                in[v].z = (s32)llround(((double)va->z + (double)(vb->z - va->z) * dt) * k);
-                in[v].w = (s32)llround(((double)va->w + (double)(vb->w - va->w) * dt) * k);
+                in[v].x = between(g_link_ok ? g_ob[i].at[v][0] : va->x, vb->x, dt, k);
+                in[v].y = between(g_link_ok ? g_ob[i].at[v][1] : va->y, vb->y, dt, k);
+                in[v].z = between(g_link_ok ? g_ob[i].at[v][2] : va->z, vb->z, dt, k);
+                in[v].w = between(g_link_ok ? g_ob[i].at[v][3] : va->w, vb->w, dt, k);
                 /* texture coordinates too, when they slid (scrolling water and sky) but not when they
                  * jumped to another picture in the texture (grass tufts and other animated things
                  * swap pictures in one sheet: slid across the sheet they showed other pictures in
@@ -395,14 +579,7 @@ static int render_pair(const Rec *A, const Rec *B, double t) {
                     m->translucent = (al > 0 && al < 31) || fmt == 1 || fmt == 6;
                 }
             }
-            keep = gpu3d_project(m, in, m->nin) > 0;
-            if (keep && k > 1)   /* (w back to the game's scale: the renderer's perspective, w-buffer depth and fog use it) */
-                for (int v = 0; v < m->nv; v++) {
-                    Vtx *o = &m->v[v];
-                    o->x /= k; o->y /= k; o->z /= k;
-                    o->w = o->w / k > 0 ? o->w / k : 1;
-                    if (m->wbuffer) o->sz /= (float)k;
-                }
+            keep = project_k(m, in, k);
             { static int on = -1; static float tx, ty;
               if (on < 0) { const char *e = getenv("PH_INTERPTRACE"); on = e && sscanf(e, "%f,%f", &tx, &ty) == 2; }
               if (on) { float ax, ay, bx, by, mx, my; centre(a, &ax, &ay); centre(&B->p[i], &bx, &by); centre(m, &mx, &my);
@@ -416,13 +593,16 @@ static int render_pair(const Rec *A, const Rec *B, double t) {
         }
         g_mixp[nm++] = m;
     }
-    if (t < 0.5) {   /* the older picture's own (see above): opaque ones before the newer's see-through ones */
+    {   /* the older picture's own (see above): opaque ones before the newer's see-through ones */
         int no = 0; while (no < nm && !g_mixp[no]->translucent) no++;
         for (int pass = 0; pass < 2; pass++)
             for (int j = 0; j < A->n; j++) {
                 if (g_amatched[j] || (A->p[j].translucent != 0) != pass) continue;
+                int with = g_link_ok && g_oa[j].linked;
+                if (!with && t >= 0.5) continue;
                 Poly *m = &g_mix[nb++];
                 *m = A->p[j];
+                if (with && !put_followed(m, g_oa[j].at, 1, t, kpic)) continue;
                 if (!pass) { memmove(&g_mixp[no + 1], &g_mixp[no], sizeof(Poly *) * (size_t)(nm - no)); g_mixp[no++] = m; nm++; }
                 else g_mixp[nm++] = m;
             }
@@ -430,6 +610,13 @@ static int render_pair(const Rec *A, const Rec *B, double t) {
     GlFrame gf = B->gf;
     gf.slot = 2;
     gf.readback = 0;
+    {   /* the camera between too, or what is worked out in the world would tremble */
+        const SceneCam *ca = &g_scene_cam[A->gf.slot], *cb = &g_scene_cam[B->gf.slot]; SceneCam *m = &g_scene_cam[2];
+        *m = *cb; m->ok = ca->ok && cb->ok;
+        for (int i = 0; i < 12; i++) m->c[i] = ca->c[i] + (cb->c[i] - ca->c[i]) * ft;
+        for (int i = 0; i < 16; i++) m->p[i] = ca->p[i] + (cb->p[i] - ca->p[i]) * ft;
+        m->t = ca->t + (cb->t - ca->t) * ft;
+    }
     return gl3d_render(g_mixp, nm, &gf) ? 1 : 0;
 }
 

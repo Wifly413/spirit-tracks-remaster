@@ -15,6 +15,7 @@
 #include <windows.h>   /* before rt.h: arm.h defines a macro named R */
 #endif
 #include "rt.h"
+#include "freebios.h"
 #include "functable.h"
 
 void dispatch_init(void);
@@ -367,6 +368,7 @@ int main(int argc, char **argv) {
         void selftest_setup(char *save, size_t n); selftest_setup(sv, sizeof sv);
     }
     const char *dump = NULL;
+    memcpy(g_bios9, k_freebios9, sizeof k_freebios9);   /* (a --bios9 file replaces it) */
     { void save_blank(void); save_blank(); }
     for (int i = 3; i < argc; i++) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc) g_max_frames = strtoull(argv[++i], 0, 10);

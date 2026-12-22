@@ -2973,10 +2973,12 @@ int assist_partner_icon(int *partner_now) {
  * isn't up, when the box is gone or when the game looks up another line (that frame shows the box,
  * to be matched again). */
 void assist_remark_box_hide(void) {
+    extern int g_remark_sprites;
     extern int g_remark_latch, g_remark_shown; extern u64 g_remark_latch_at; extern u32 g_obj_hide[2][4]; extern const char *g_remark_fname;
     if (g_remark_latch && (u64)g_frames - (u64)(unsigned)g_remark_shown > 2) g_remark_latch = 0;   /* (the port's caption isn't up: the
                                                                      * full map view, another layout; the DS's box stays) */
-    if (!g_remark_latch) return;
+    int from_sprites = !g_game_ph && g_remark_sprites && g_frames - (u64)(unsigned)g_remark_shown <= 1 && gs_is_train();
+    if (!g_remark_latch && !from_sprites) return;
     int e = gpu_a_on_top() ? 0 : 1, idx[128], n = 0;
     for (int i = 0; i < 128; i++) {
         const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
@@ -2986,7 +2988,7 @@ void assist_remark_box_hide(void) {
         int pal = a2 >> 12, pr = (a2 >> 10) & 3;
         if ((pal == 15 ? pr == 0 : pal == 14 && pr <= (g_game_ph ? 0 : 1)) && (y >= 120 || !g_game_ph)) idx[n++] = i;   /* (ST: anywhere, beside its speaker) */
     }
-    if (!n || dialogue_recent_frame(g_remark_fname) != g_remark_latch_at) g_remark_latch = 0;
+    if (!n || (!from_sprites && dialogue_recent_frame(g_remark_fname) != g_remark_latch_at)) g_remark_latch = 0;
     else for (int k = 0; k < n; k++) g_obj_hide[e][idx[k] >> 5] |= 1u << (idx[k] & 31);
 }
 
@@ -4099,6 +4101,8 @@ void assist_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
  * was under way here (a gesture half played, the focus) belongs to the moment before the load and goes */
 void assist_st_state_loaded(void);
 void assist_state_loaded(void) {
+    extern int g_remark_latch, g_remark_sprites;
+    g_remark_latch = g_remark_sprites = 0;
     g_nscript = 0; g_pos = 0;
     g_focus = -1;
     if (!g_game_ph) assist_st_state_loaded();
