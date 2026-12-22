@@ -3,7 +3,9 @@
  * every cell of them is (by its 64 colours). A layer's cells are looked up, and the picture most of them come from, at
  * one and the same place, is the one on show: its HD version is then drawn cell by cell, read across them, so it has no
  * seams. A cell the game changed, or any pixel that doesn't show the layer's own colour (something over it, a fade), is
- * left to the 2D filter. Pictures are read by a thread of their own; the filter's stay until one is ready. */
+ * left to the 2D filter. Pictures are read by a thread of their own; the filter's stay until one is ready.
+ * The train map's tracks are in no file: the game draws the ones the player has, in one colour, on a layer over the
+ * map. Such a layer gets a picture made here, its stepped edges turned into smooth ones (line_art). */
 #include "rt.h"
 #include "bg2d.h"
 #include "ui2d.h"
@@ -14,6 +16,7 @@ unsigned char *stbi_load_from_memory(const unsigned char *b, int len, int *x, in
 void pool_run_n(void (*fn)(void *, int, int), void *ctx, int bands);
 
 /* ---------------------------------------------------------------- the pack */
+enum { NLINE = 16 };   /* pictures made here, after the pack's: one for each table (engine, layer, 2) */
 typedef struct { int w, h; u32 off, len; u64 *cell; u32 *px; int solid; volatile int state; u64 used; } Img;   /* w, h: cells; state: 0 not read, 1 asked for, 2 ready, 3 bad */
 static Img *g_img; static int g_nimg = -1, g_nent; static u8 *g_ent;   /* g_ent: 12 bytes each, sorted: u64 colours' hash, u16 picture, u8 column, u8 row */
 static pthread_mutex_t g_mx = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
@@ -47,7 +50,7 @@ static void pack_open(void) {
     char m[4]; u32 ni = 0, ne = 0; int ok = 0;
     if (fread(m, 1, 4, f) == 4 && !memcmp(m, "BG2D", 4) && fread(&ni, 4, 1, f) == 1 && fread(&ne, 4, 1, f) == 1 && ni && ni < 4096 && ne < 4000000) {
         u8 *raw = malloc((size_t)ni * 12); size_t total = 0;
-        g_img = calloc(ni, sizeof *g_img); g_ent = malloc((size_t)ne * 12 + 1);
+        g_img = calloc(ni + NLINE, sizeof *g_img); g_ent = malloc((size_t)ne * 12 + 1);
         if (raw && g_img && g_ent && fread(raw, 12, ni, f) == ni && fread(g_ent, 12, ne, f) == ne) {
             ok = 1;
             for (u32 i = 0; i < ni; i++) {
@@ -77,7 +80,8 @@ typedef struct { Cell *c; s16 img; u8 cx, cy; } Ref;   /* img -1: not in the pac
 typedef struct { u64 sum; u32 ver; int w, h, hd; Ref r[4096]; } Table;
 static Table g_tab[2][4][2]; static u32 g_ver;
 typedef struct { BgInfo b; const Table *t; int bg; } Lay;
-typedef struct { Lay l[2][4]; int n[2]; s16 xs[2][1024]; int W; u16 back[2]; Fx2d fx[2]; } Snap;
+typedef struct { Lay l[2][4]; int n[2], pic[2];   /* pic: a layer from the pack is on show (line art counts only with one) */
+    s16 xs[2][1024]; int W; u16 back[2]; Fx2d fx[2]; } Snap;
 static Snap g_snap[2]; static int g_cur;
 extern int g_hd2d;
 static Cell *cell_of(u64 key, int e, const BgInfo *b, int cx, int cy) {
@@ -122,6 +126,51 @@ static void resolve(Table *t) {   /* which picture each cell is from: the ones m
         for (int k = 0; k < r->c->n && k < 256; k++) { int m, cx, cy; ent_at(r->c->at + k, &m, &cx, &cy); if (!g_img[m].state) continue; r->img = (s16)m; r->cx = (u8)cx; r->cy = (u8)cy; t->hd++; break; }
     }
 }
+/* A layer of thick lines in one colour: its picture at 4x, from how much of the colour is around each point (a bell curve
+ * 1.1 pixels wide), cut at a half: straight edges stay where they are, stairs and corners come out round. */
+static void line_art(Table *t, int slot) {
+    enum { MAXW = 512 };
+    int w = t->w * 8, h = t->h * 8, n = 0, thin = 0; u16 col = 0x8000;
+    static u8 on[MAXW * MAXW], fat[MAXW * MAXW]; static float row[MAXW * MAXW * 4];
+    if (w > MAXW || h > MAXW) return;
+    for (int i = 0; i < t->w * t->h; i++) {
+        const u16 *p = t->r[i].c->px; int x0 = i % t->w * 8, y0 = i / t->w * 8;
+        for (int k = 0; k < 64; k++) {
+            int v = !(p[k] & 0x8000); on[(y0 + (k >> 3)) * w + x0 + (k & 7)] = (u8)v;
+            if (!v) continue;
+            if (col & 0x8000) col = p[k]; else if (p[k] != col) return;
+            n++;
+        }
+    }
+    if (n < 64 || n > w * h * 6 / 10) return;
+    memset(fat, 0, (size_t)w * h);   /* letters and hatching are too thin for this: nearly all of it has to be in 3x3 blocks */
+    for (int y = 0; y + 2 < h; y++) for (int x = 0; x + 2 < w; x++) {
+        const u8 *a = &on[y * w + x]; if (!(a[0] & a[1] & a[2] & a[w] & a[w + 1] & a[w + 2] & a[2 * w] & a[2 * w + 1] & a[2 * w + 2])) continue;
+        for (int j = 0; j < 3; j++) memset(&fat[(y + j) * w + x], 1, 3);
+    }
+    for (int i = 0; i < w * h; i++) thin += on[i] && !fat[i];
+    if (thin * 20 > n) return;
+    Img *m = &g_img[g_nimg + slot]; int W = w * 4, H = h * 4;
+    if (m->w != t->w || m->h != t->h) { free(m->px); m->px = NULL; }
+    if (!m->px && !(m->px = malloc((size_t)W * H * 4))) return;
+    m->w = t->w; m->h = t->h; m->solid = 0; m->state = 2;
+    float f[4][7]; for (int q = 0; q < 4; q++) { float s = 0; for (int i = 0; i < 7; i++) { float d = (float)(i - 3) - ((float)q + 0.5f) / 4 + 0.5f; s += f[q][i] = expf(-d * d / (2 * 1.1f * 1.1f)); } for (int i = 0; i < 7; i++) f[q][i] /= s; }
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        int any = 0; u8 v[7]; for (int i = 0; i < 7; i++) { int X = x + i - 3; any |= v[i] = on[y * w + (X < 0 ? 0 : X >= w ? w - 1 : X)]; }
+        for (int q = 0; q < 4; q++) { float s = 0; if (any) for (int i = 0; i < 7; i++) if (v[i]) s += f[q][i]; row[(y * w + x) * 4 + q] = s; }
+    }
+    u32 rgb = (u32)((col & 31) * 255 / 31) << 16 | (u32)(((col >> 5) & 31) * 255 / 31) << 8 | (u32)(((col >> 10) & 31) * 255 / 31);
+    for (int y = 0; y < H; y++) {
+        const float *r[7]; for (int i = 0; i < 7; i++) { int Y = (y >> 2) + i - 3; r[i] = &row[(size_t)(Y < 0 ? 0 : Y >= h ? h - 1 : Y) * W]; }
+        const float *g = f[y & 3]; u32 *d = &m->px[(size_t)y * W];
+        for (int x = 0; x < W; x++) {
+            float s = r[0][x] * g[0] + r[1][x] * g[1] + r[2][x] * g[2] + r[3][x] * g[3] + r[4][x] * g[4] + r[5][x] * g[5] + r[6][x] * g[6];
+            int a = (int)((s - 0.5f) * 1900 + 128); d[x] = (u32)(a < 0 ? 0 : a > 255 ? 255 : a) << 24 | rgb;
+        }
+    }
+    for (int i = 0; i < t->w * t->h; i++) { t->r[i].img = (s16)(g_nimg + slot); t->r[i].cx = (u8)(i % t->w); t->r[i].cy = (u8)(i / t->w); }
+    t->hd = t->w * t->h;
+}
 static void forget(void) { g_snap[0].n[0] = g_snap[0].n[1] = g_snap[1].n[0] = g_snap[1].n[1] = 0; }
 void bg2d_snapshot(void) {
     if (!g_hd2d || g_compare_ds) { forget(); return; }
@@ -136,7 +185,7 @@ void bg2d_snapshot(void) {
     const Snap *P = &g_snap[g_cur]; g_cur ^= 1; Snap *S = &g_snap[g_cur];
     gpu2d_bg_begin(); int ask = 0;
     for (int e = 0; e < 2; e++) {
-        S->n[e] = 0; S->W = gpu2d_wide_cols(e, S->xs[e]); S->back[e] = gpu2d_backdrop(e); gpu2d_fx(e, &S->fx[e]);
+        S->n[e] = S->pic[e] = 0; S->W = gpu2d_wide_cols(e, S->xs[e]); S->back[e] = gpu2d_backdrop(e); gpu2d_fx(e, &S->fx[e]);
         for (int prio = 0; prio < 4; prio++) for (int bg = 0; bg < 4; bg++) {   /* front to back */
             BgInfo b;
             if (!gpu2d_bg_info(e, bg, &b) || b.prio != prio) continue;
@@ -150,9 +199,10 @@ void bg2d_snapshot(void) {
                 t->sum = sum; t->ver = ++g_ver; t->w = w; t->h = h;
                 for (int i = 0; i < w * h; i++) t->r[i] = (Ref){cell_of(key[i], e, &b, i % w, i / w), -1, 0, 0};
                 resolve(t);
+                if (!t->hd) line_art(t, e * 8 + bg * 2 + (t == &g_tab[e][bg][1]));
             }
             S->l[e][S->n[e]++] = (Lay){b, t, bg};
-            if (t->hd) for (int i = 0; i < w * h; i++) if (t->r[i].img >= 0) { Img *m = &g_img[t->r[i].img]; m->used = g_frames; if (!m->state) { m->state = 1; ask = 1; } }
+            if (t->hd && t->r[0].img < g_nimg) for (int i = 0; i < w * h; i++) if (t->r[i].img >= 0) { S->pic[e] = 1; Img *m = &g_img[t->r[i].img]; m->used = g_frames; if (!m->state) { m->state = 1; ask = 1; } }
         }
     }
     if (ask) { pthread_mutex_lock(&g_mx); pthread_cond_signal(&g_cv); pthread_mutex_unlock(&g_mx); }
@@ -161,6 +211,7 @@ void bg2d_snapshot(void) {
 /* ---------------------------------------------------------------- drawn over a picture */
 static const u32 *g_src; static int g_sw, g_cx, g_cy, g_cw, g_ch, g_clear;
 static const Snap *g_s; static int g_e, g_layers;   /* g_layers: the ones the picture holds */
+static inline int ready(const Ref *r) { return r->img >= 0 && (r->img < g_nimg ? g_img[r->img].state == 2 : g_s->pic[g_e]); }   /* its HD picture can be drawn (one not read yet: as if it had none) */
 static inline u16 to15(u32 c) { return (u16)(((c >> 19) & 31) | ((c >> 11) & 31) << 5 | ((c >> 3) & 31) << 10); }
 /* the cell a layer shows at a DS pixel, and the pixel in it; NULL outside the layer */
 static inline const Ref *ref_at(const Lay *l, int x, int y, int *px, int *py) {
@@ -184,7 +235,7 @@ static inline void look_at(At *a, int c, int y) {
         if (!(g_layers >> L[i].bg & 1)) { a->r[i] = NULL; continue; }
         const Ref *r = a->r[i] = ref_at(&L[i], c, y, &a->px[i], &a->py[i]);
         if (!r) continue;
-        int hd = r->img >= 0 && g_img[r->img].state == 2;   /* (not read yet: as if it had none) */
+        int hd = ready(r);
         if (r->c->px[a->py[i] * 8 + a->px[i]] & 0x8000) { if (hd && a->top < 0 && !g_img[r->img].solid) a->fringe |= 1 << i; continue; }
         if (a->top < 0) { a->top = i; if (f->effect != 1 && (!hd || g_img[r->img].solid)) break; } else { a->below = i; break; }
     }
@@ -202,7 +253,7 @@ static int score(int *of) {   /* a sample of the picture's pixels: how many show
         int c = ds_col(g_cx + x); if (c < 0) continue;
         u32 p = g_src[(g_cy + y) * g_sw + g_cx + x];
         At a; look_at(&a, c, g_cy + y);
-        if (a.top < 0 || a.r[a.top]->img < 0 || g_img[a.r[a.top]->img].state != 2) continue;
+        if (a.top < 0 || !ready(a.r[a.top])) continue;
         all++; u16 q = to15(p);
         if ((p >> 24) == 255 && (q == a.c || q == a.c0)) { hit++; if (c1 & 0x8000) c1 = q; other += q != c1; }
     }
@@ -223,7 +274,7 @@ int bg2d_prepare(const u32 *src, int sw, int cx, int cy, int cw, int ch, u32 *si
         if (engine >= 0 && hit > 8 && hit * 10 >= of * 8) good = 1;   /* (this frame's: no need for the one before) */
     }
     g_s = bs; g_e = be; if (!bs) return 0;
-    u32 h = 2166136261u ^ (u32)be ^ g_gen << 8;
+    u32 h = 2166136261u ^ (u32)be ^ (u32)bs->pic[be] << 1 ^ g_gen << 8;
     for (int i = 0; i < bs->n[be]; i++) {
         const BgInfo *b = &bs->l[be][i].b; const int v[8] = {(int)bs->l[be][i].t->ver, b->hofs, b->vofs, b->rx, b->ry, b->pa ^ b->pb << 16, b->pc ^ b->pd << 16, b->prio};
         for (int k = 0; k < 8; k++) h = (h ^ (u32)v[k]) * 16777619u;
@@ -265,14 +316,14 @@ static void band(void *ctx, int n, int of) {
             if (seen && q != A.c) { if (q == A.c0) fx = 0; else seen = 0; }
             if (!seen && g_ui2d_clean && g_ui2d_clean[at] != p && ui2d_near(g_ui2d_clean[at], A.c)) seen = 1;
             if (!seen && !J->own[at]) continue;
-            hd = r[top]->img >= 0 && g_img[r[top]->img].state == 2;
+            hd = ready(r[top]);
         } else if (p >> 24 && !J->own[at]) continue;   /* (none of the layers: something else is there) */
         if (!hd && !fringe) continue;
         if (hd) J->done[at] = 1;
         u32 *d0 = &J->dst[(size_t)(Y * k) * W + X * k];
         #define C8(q) ({ u16 q_ = (q); 0xFF000000u | (u32)((q_ & 31) * 255 / 31) << 16 | (u32)(((q_ >> 5) & 31) * 255 / 31) << 8 | (u32)(((q_ >> 10) & 31) * 255 / 31); })
         u32 flat = below >= 0 ? C8(at_col(&A, below)) : !g_clear || fx == 1 ? C8(g_s->back[g_e]) : 0;   /* under the first layer, where it has no picture */
-        int bhd = below >= 0 && r[below]->img >= 0 && g_img[r[below]->img].state == 2;
+        int bhd = below >= 0 && ready(r[below]);
         for (int yy = 0; yy < k; yy++) for (int xx = 0; xx < k; xx++) {
             u32 *d = &d0[yy * W + xx], o = *d;
             #define HD(i) ({ const BgInfo *b_ = &L[i].b; const Img *m_ = &g_img[r[i]->img]; int u_, v_; \
