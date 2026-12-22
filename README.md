@@ -37,13 +37,20 @@ El programa queda en `dist\remaster\`.
 
 ### Crear las texturas desde la ROM
 
-`remaster/receta/crear.py` crea con un solo comando la primera versión de las 3.022 texturas y la de más calidad de 1.617: mazmorras, interiores, objetos, personajes y enemigos. Faltan los pueblos, el campo, las vías, las rocas de la Torre, los menús, los iconos, los modelos y los efectos, que se irán añadiendo.
+`remaster/receta/crear.py` crea con un solo comando todo lo que el remaster añade al juego: las 3.022 texturas a más resolución, las 2.404 rehechas con más calidad, los modelos suavizados, el agua y la hierba, los menús, los mapas y los iconos.
 
 ```powershell
-python remaster\receta\crear.py --rom juego.nds --trabajo carpeta_vacia --herramientas D:\STBuild --materiales dist\materiales-terreno
+python remaster\receta\crear.py --rom juego.nds --trabajo carpeta_vacia --herramientas carpeta_de_programas --materiales carpeta_de_laminas
 ```
 
-`--materiales` es opcional: es la hierba pintada que da relieve al musgo de 20 texturas. No está en el repositorio.
+Hace falta:
+
+- Windows, una tarjeta gráfica con Vulkan y tu propia ROM europea (Rev 1).
+- Python con `numpy`, `scipy`, `Pillow` y `resvg_py`.
+- En `--herramientas`: `dl\dsd.exe`, `esrgan\x\realesrgan-ncnn-vulkan.exe` con su carpeta `models` y, para que tarde mucho menos, `gcc\mingw64\bin\gcc.exe`.
+- En `--materiales`: 13 láminas pintadas de hierba, piedra, madera y nieve. No salen de la ROM y todavía no están en el repositorio.
+
+El resultado queda en `carpeta_vacia\textures`. Compilar el juego sigue siendo un paso aparte.
 
 Los controles están en [docs/CONTROLS.txt](docs/CONTROLS.txt).
 

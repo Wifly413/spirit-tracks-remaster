@@ -13,6 +13,7 @@ Grupos cubiertos:
 from __future__ import annotations
 
 import math
+import os
 import sys
 from multiprocessing import Pool
 from pathlib import Path
@@ -270,7 +271,7 @@ class Canvas:
         return Image.fromarray(rgba, mode="RGBA")
 
 
-ORIG_DS_DIR = Path("D:/STBuild/tex/orig")
+ORIG_DS_DIR = Path(os.environ.get("ST_ORIGINALES", "D:/STBuild/tex/orig"))
 
 
 def _bilateral_rgb(img: np.ndarray, sigma_s: float, sigma_r: float, passes: int = 2) -> np.ndarray:
@@ -1895,12 +1896,15 @@ def main() -> None:
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     flags = {a for a in sys.argv[1:] if a.startswith("--")}
     if len(args) < 2:
-        print("Uso: personajes.py <carpeta textures> <salida> [--solo-rehacer]")
+        print("Uso: personajes.py <carpeta textures> <salida> [lista de huellas] [--solo-rehacer]")
         sys.exit(1)
     tex_dir = Path(args[0])
     out_dir = Path(args[1])
     out_dir.mkdir(parents=True, exist_ok=True)
     jobs = build_jobs(tex_dir)
+    if len(args) > 2:  # tercer argumento: archivo con las huellas que se quieren
+        quiere = set(Path(args[2]).read_text().split())
+        jobs = [(h, fn) for h, fn in jobs if h in quiere]
     if "--solo-rehacer" in flags:
         jobs = [(h, fn) for h, fn in jobs if h in REHACER_SET]
     tasks = [(str(tex_dir), str(out_dir), h) for h, _ in jobs]

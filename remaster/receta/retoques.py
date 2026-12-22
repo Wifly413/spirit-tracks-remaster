@@ -3,7 +3,8 @@
 juntas.json     parejas [pared de arriba, pared de abajo] de la Torre: las lineas siguen de una pieza a otra
 recuadros.json  {huella: [x0, y0, x1, y1, difuminado]} en puntos de la DS: ese recuadro se calca de la DS, porque la 4x borro un rasgo
 rectas.json     dibujos de lineas rectas: los puntos de la DS, sin redondear
-esferas.json    un degradado limpio en vez de los escalones que inventaba la 4x"""
+esferas.json    un degradado limpio en vez de los escalones que inventaba la 4x
+torre.json      {huella: [lados]} (0 izquierda, 1 abajo, 2 derecha, 3 arriba): la roca de la Torre llega al borde sin la raya del agrandado"""
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from pathlib import Path
@@ -53,6 +54,22 @@ def esfera(orig, sal, h):
     guarda(sal / f'{h}.png', np.dstack([sube(o[..., :3] * hay) / np.maximum(sube(hay), .05), a[..., 3]]))
 
 
+def orilla_torre(sal, h, lados):
+    a = lee(sal / f'{h}.png'); vista = lambda i: (a.transpose(1, 0, 2), a[::-1], a.transpose(1, 0, 2)[::-1], a)[i]
+    for i in lados: e = vista(i); e[:3, :, :3] = e[3:4, :, :3]
+    Image.fromarray(a.astype(np.uint8)).save(sal / f'{h}.png')
+
+
+def haz(base, sal, h):
+    """el haz de luz de las salidas: sin los escalones de la DS"""
+    a = lee(base / f'{h}.png'); al = a[..., 3] / 255; k = np.exp(-np.arange(-21, 22) ** 2 / 98); k /= k.sum()
+    def G(z):
+        z = np.pad(z, 21, mode='edge')
+        for eje in (0, 1): z = np.apply_along_axis(np.convolve, eje, z, k, 'valid')
+        return z
+    B = G(al); c = np.stack([G(a[..., i] * al) / np.maximum(B, 1e-3) for i in range(3)], -1); Image.fromarray(np.dstack([np.clip(c, 0, 255), np.clip((B - .012) / .97, 0, 1) * 255]).round().astype(np.uint8)).save(sal / f'{h}.png')
+
+
 def recuadro(orig, sal, calcos, h, x0, y0, x1, y1, b):
     a, r = lee(sal / f'{h}.png'), lee(calcos / f'{h}.png'); k = a.shape[1] / Image.open(orig / f'{h}.png').width; c = lambda n: (np.arange(n) + .5) / k
     f = lambda v, p, q: np.clip((v - p) / b + .5, 0, 1) * np.clip((q - v) / b + .5, 0, 1); m = (f(c(a.shape[0]), y0, y1)[:, None] * f(c(a.shape[1]), x0, x1)[None])[..., None]
@@ -60,9 +77,11 @@ def recuadro(orig, sal, calcos, h, x0, y0, x1, y1, b):
 
 
 if __name__ == '__main__':
-    _, tex, _, datos, sal, calcos = map(Path, sys.argv[1:7]); orig = tex / 'orig'; J = lambda n: json.loads((datos / n).read_text())
+    base, tex, _, datos, sal, calcos = map(Path, sys.argv[1:7]); orig = tex / 'orig'; J = lambda n: json.loads((datos / n).read_text())
     juntas(orig, sal, J('juntas.json'))
     for h, v in J('recuadros.json').items(): recuadro(orig, sal, calcos, h, *v)
     for h in J('rectas.json'): recta(orig, sal, h)
     for h in J('esferas.json'): esfera(orig, sal, h)
+    for h, v in J('torre.json').items(): orilla_torre(sal, h, v)
+    haz(base, sal, '603335296f19a0a1')
     print('retoques puestos')
