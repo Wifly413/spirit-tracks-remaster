@@ -33,7 +33,17 @@ Por ahora las herramientas del remaster (`remaster/`) usan carpetas fijas del PC
 pwsh remaster\compilar.ps1 -Traducir
 ```
 
-El programa queda en `dist\remaster\`. Los controles están en [docs/CONTROLS.txt](docs/CONTROLS.txt).
+El programa queda en `dist\remaster\`.
+
+### Crear las texturas desde la ROM
+
+`remaster/receta/crear.py` hace por ahora la primera versión de las 3.022 texturas con un solo comando. Faltan las de más calidad, los menús, los iconos, los modelos y los efectos, que se irán añadiendo.
+
+```powershell
+python remaster\receta\crear.py --rom juego.nds --trabajo carpeta_vacia --herramientas D:\STBuild
+```
+
+Los controles están en [docs/CONTROLS.txt](docs/CONTROLS.txt).
 
 ## Licencia
 
