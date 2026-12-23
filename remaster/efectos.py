@@ -118,7 +118,7 @@ def materiales(ix):
     for h, U in uso.items():
         T = {t for _, t in U}; A = {a for a, _ in U}
         # el cielo no recibe luz por caras (se verían cuñas oscuras). También los que comparte con una escena: sunny, cloudy36...
-        if any(a.startswith('VrBox/') for a in A) or T & {'kumo', 'kumori'} or U & {('Npc/DMFR.nsbtx', 'sky00')}: m = 6
+        if any(a.startswith('VrBox/') for a in A) or T & {'kumo', 'kumori', 'sunnyOP', 'sunny256b', 'sunny512b', 'cloudy36', 'cloudyB', 'cloudyB_top', 'pl_bg', 'docksea', 'vr_rbfr'} or U & {('Npc/DMFR.nsbtx', 'sky00')}: m = 6
         elif T & {'SeaA', 'SeaB', 'SeaGrad', 'ocean6'}: m = 2
         elif T & {'field1_f0_0', 'mt_kusa_s', 'mt_kusa', 'k_siba01'}: m = 1
         # las que llevan un borde o tierra nunca van en 1: el motor las mezcla con una copia movida y el borde saldría donde no es

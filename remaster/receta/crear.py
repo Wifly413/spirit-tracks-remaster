@@ -14,7 +14,7 @@ AQUI = Path(__file__).resolve().parent; REMASTER = AQUI.parent
 ROMS = {}   # huella SHA-1 de las ROM probadas -> nombre
 ROMS['dcb221a89acb894503a461c2c7d4cfdad9a06b68'] = 'Europa, Rev 1'
 MEZCLA = (('realesrgan-x4plus-anime', .65), ('realesr-animevideov3', .35)); SUAVE = (('realesr-animevideov3', 1),)   # suave: donde el primer modelo inventaba trazos
-PRADO = 'cde56b1bd1b0e686'; TERRENO = 2404; SUELTAS = 490; VIA = '70fd1d0a0e140df2'
+PRADO = 'cde56b1bd1b0e686'; TERRENO = 2516; SUELTAS = 490; VIA = '70fd1d0a0e140df2'
 HILOS = max(1, min(8, (os.cpu_count() or 4) - 2))
 
 
@@ -104,7 +104,7 @@ def detalle(a):
     t = a.trabajo; B = t / 'textures'; sal = B / 'terreno'; D = AQUI / 'datos'; extra = ['--prado', sal / f'{PRADO}.png']; n = nucleo(a); extra += ['--nucleo', *n] if n else []
     for lista, donde in (('detalle.json', sal), ('calcos.json', t / 'calcos')): manda(sys.executable, AQUI / 'detalle.py', B, t / 'tex', t / 'repite.json', D / lista, donde, *extra)
     manda(sys.executable, AQUI / 'retoques.py', B, t / 'tex', t / 'repite.json', D, sal, t / 'calcos')
-    manda(sys.executable, REMASTER / 'bordes.py', sal); n = len(list(sal.glob('*.png')))
+    manda(sys.executable, REMASTER / 'bordes.py', sal); manda(sys.executable, AQUI / 'halos.py', t / 'tex', t / 'repite.json', D / 'halos.json', sal); n = len(list(sal.glob('*.png')))
     if n != TERRENO: sys.exit(f'Han salido {n} texturas de {TERRENO}.')
     print(n, 'texturas en', sal)
 

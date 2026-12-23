@@ -112,7 +112,7 @@ $global:LASTEXITCODE = 0
 Paso 5 'Comprobar'
 $n = @(Get-ChildItem -LiteralPath "$Salida\textures" -Filter *.png).Count; $m = @(Get-ChildItem -LiteralPath "$Salida\textures\terreno" -Filter *.png).Count
 foreach ($f in 'st-remaster.exe', 'SDL2.dll', 'textures\ui2d.pak', 'textures\bg2d.pak', 'textures\fx\modelos.bin') { if (-not (Test-Path -LiteralPath "$Salida\$f")) { throw "Falta $f en $Salida" } }
-if ($n -lt 3511 -or $m -lt 2535) { throw "Faltan texturas: $n de 3511 y $m de 2535." }
+if ($n -lt 3511 -or $m -lt 2647) { throw "Faltan texturas: $n de 3511 y $m de 2647." }
 if (-not (Test-Path -LiteralPath "$Salida\settings.ini")) {   # la primera vez: que no vuelva a preguntar por la ROM, y en el idioma de Windows
     $ini = "rom = $Rom`n"; $l = (Get-UICulture).TwoLetterISOLanguageName; if ($l -in 'es', 'fr', 'de', 'it', 'en') { $ini += "language = $l`n" }
     [IO.File]::WriteAllText("$((Resolve-Path -LiteralPath $Salida).ProviderPath)\settings.ini", $ini, (New-Object Text.UTF8Encoding $false))
