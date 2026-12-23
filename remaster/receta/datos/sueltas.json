@@ -1,0 +1,8 @@
+{
+"formas":{"TRLY_rail":[5,64,32],"arrow":[3,32,32],"baloon":[2,32,16],"bdga_chain":[2,8,8],"bomb":[3,32,32],"boomhit":[2,32,32],"chain":[5,32,32],"deagohit":[2,32,32],"deagotarget":[2,32,32],"dot":[2,8,8],"drop0":[3,32,32],"drop1":[3,32,32],"drop2":[3,32,32],"drop3":[3,32,32],"drop4":[3,32,32],"drop5":[3,32,32],"drug":[3,32,32],"feel0":[3,32,32],"feel1":[3,32,32],"feel2":[3,32,32],"feel3":[3,32,32],"feel4":[3,32,32],"feel_e":[3,32,32],"ink":[5,64,64],"kimrat":[2,8,8],"life0":[3,32,32],"life1":[3,32,32],"light":[6,64,64],"mic_0":[5,64,64],"mic_1":[5,64,64],"mic_ng":[5,64,64],"mic_ok":[5,64,64],"mic_on":[5,64,64],"normal":[5,64,64],"old_train1":[5,256,256],"rupy0":[3,32,32],"rupy1":[3,32,32],"rupy2":[3,32,32],"rupy3":[3,32,32],"scratchArrow":[5,64,16],"scratchBalloon":[5,64,64],"scratchLink0":[3,32,32],"scratchLink1":[5,32,16],"scratchPen":[5,32,64],"scratchText":[5,64,16],"sdHasira2":[5,64,32],"sdMark":[5,128,128],"sdRenga":[5,64,64],"sdSandw":[5,32,32],"sdStage":[5,128,128],"sealed":[5,64,64],"shadow":[6,32,32],"shadow2":[6,32,32],"srod_tex":[6,16,16],"subhit":[2,32,32],"t_bunki":[6,16,64],"title":[4,256,128],"whip":[2,8,8],"wipeA":[6,64,64],"zdf_sw_trace":[6,32,32],"zdf_sword02":[6,16,32],"zeldahit":[2,32,32],"zeldatarget":[3,32,32]},
+"cola":{"OP_01":"9c2c01b7961ccdaa","OP_03":"a0f1ce90f1df6187","OP_05":"6562ccd0aa8bbc67"},
+"tal_cual":["bdga_chain","kimrat","whip","dot"],
+"modelo_v":["drop0","drop1","drop2","drug"],
+"redondas":["feel0","feel1","feel2","feel3","feel4","feel_e"],
+"detalle":{"normal":["repite",""],"sealed":["repite",""],"TRLY_rail":["repite",""],"sdRenga":["repite","repite"],"sdHasira2":["",""],"sdMark":["",""],"sdStage":["",""]}
+}

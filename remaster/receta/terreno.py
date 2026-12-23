@@ -1,4 +1,4 @@
-"""terreno.py <base 4x> <materiales> <salida>: el suelo de los pueblos y del tren, el anden y la via, como los hacia Terreno.cs.
+"""terreno.py <base 4x> <materiales> <salida> <via de la DS>: el suelo de los pueblos y del tren, el anden y la via, como los hacia Terreno.cs.
 
 Los colores, las manchas y las siluetas son de la DS (la version 4x); las pinceladas, de las laminas pintadas."""
 import os, sys
@@ -34,7 +34,7 @@ def cuatro(a, u, v, w, h): return sum(toma(a, u + i * .25 / w, v + j * .25 / h) 
 
 
 def pieza(h):
-    tipo, W, rx, ry = PIEZAS[h]; tren = tipo == 'via-tren'; o = lee(MAT / 'via-tren-ds.png' if tren else BASE / f'{h}.png', 'RGBA'); alfa = o[..., 3]; o = o[..., :3]; H = W * o.shape[0] // o.shape[1]
+    tipo, W, rx, ry = PIEZAS[h]; tren = tipo == 'via-tren'; o = lee(VIA if tren else BASE / f'{h}.png', 'RGBA'); alfa = o[..., 3]; o = o[..., :3]; H = W * o.shape[0] // o.shape[1]
     verde = tipo in ('prado', 'borde', 'campo', 'tierra', 'playa'); m = lee(MAT / ('prado.png' if verde else 'talud.png' if tipo[:5] == 'talud' else 'vias.png' if tren else f'{tipo}.png')); media = m.mean((0, 1)); om = o.mean((0, 1))
     if verde: m = cose(cose(m, 1), 0)
     u, v = np.meshgrid((np.arange(W) + .5) / W, (np.arange(H) + .5) / H); b = toma(o, u, v); s, t = u, v
@@ -66,10 +66,10 @@ def bosque(h):
 
 
 def guarda(h, a, alfa): Image.fromarray(np.dstack([a, alfa]).astype(np.uint8)).save(SAL / f'{h}.png')
-def arranca(*a): global BASE, MAT, SAL; BASE, MAT, SAL = a
+def arranca(*a): global BASE, MAT, SAL, VIA; BASE, MAT, SAL, VIA = a
 def una(h): return bosque(h) if h == BOSQUE else pieza(h)
 
 
 if __name__ == '__main__':
-    a = tuple(map(Path, sys.argv[1:4])); a[2].mkdir(parents=True, exist_ok=True)
+    a = tuple(map(Path, sys.argv[1:5])); a[2].mkdir(parents=True, exist_ok=True)
     with Pool(min(6, os.cpu_count() or 1), arranca, a) as P: print(len(P.map(una, [*PIEZAS, BOSQUE], chunksize=1)), 'texturas de terreno en', a[2])

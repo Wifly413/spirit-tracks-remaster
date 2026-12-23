@@ -23,34 +23,31 @@ Está hecho sobre [ST-PC-Recomp](https://github.com/LinkFarore/ST-PC-Recomp), de
 - Quedan rayas finas en la roca del Templo del Fuego.
 - Nadie ha jugado esta versión de principio a fin.
 - La ROM americana no se ha probado con las texturas nuevas.
-- Un lanzador que cree el remaster a partir de tu ROM.
+- Una ventana donde elegir la ROM, en vez de un comando.
 
-## Cómo compilarlo
+## Cómo crearlo en tu PC
 
-Por ahora las herramientas del remaster (`remaster/`) usan carpetas fijas del PC de desarrollo (`D:\STBuild`), así que no funcionan en otro equipo sin cambios. Con esas carpetas preparadas y la ROM en `..\rom\st-eur1.nds`:
-
-```powershell
-pwsh remaster\compilar.ps1 -Traducir
-```
-
-El programa queda en `dist\remaster\`.
-
-### Crear las texturas desde la ROM
-
-`remaster/receta/crear.py` crea con un solo comando todo lo que el remaster añade al juego: las 3.022 texturas a más resolución, las 2.404 rehechas con más calidad, los modelos suavizados, el agua y la hierba, los menús, los mapas y los iconos.
+Un solo programa descarga las herramientas, traduce y compila tu juego y hace todas las texturas:
 
 ```powershell
-python remaster\receta\crear.py --rom juego.nds --trabajo carpeta_vacia --herramientas carpeta_de_programas --materiales carpeta_de_laminas
+pwsh remaster\crear.ps1 -Rom "C:\ruta\juego.nds"
 ```
+
+El resultado queda en `dist\remaster\st-remaster.exe` (con `-Salida` eliges otra carpeta). Lleva código e imágenes de tu juego: es solo para ti, no lo compartas.
 
 Hace falta:
 
-- Windows, una tarjeta gráfica con Vulkan y tu propia ROM europea (Rev 1).
-- Python con `numpy`, `scipy`, `Pillow` y `resvg_py`.
-- En `--herramientas`: `dl\dsd.exe`, `esrgan\x\realesrgan-ncnn-vulkan.exe` con su carpeta `models` y, para que tarde mucho menos, `gcc\mingw64\bin\gcc.exe`.
-- En `--materiales`: 13 láminas pintadas de hierba, piedra, madera y nieve. No salen de la ROM y todavía no están en el repositorio.
+- Windows de 64 bits y una tarjeta gráfica con Vulkan.
+- Tu propia ROM europea (Rev 1), sin modificar.
+- 8 GB libres. Las herramientas y los archivos intermedios van a `C:\STRemaster`; con `-Work` eliges otra carpeta, sin espacios ni acentos. No se instala nada en el sistema.
+- 12 láminas pintadas de hierba, piedra, madera y nieve en `remaster\materiales` (o en la carpeta que digas con `-Materiales`). No salen de la ROM y **todavía no están en el repositorio**, así que de momento este paso no funciona fuera del PC de desarrollo.
 
-El resultado queda en `carpeta_vacia\textures`. Compilar el juego sigue siendo un paso aparte.
+Si se corta, vuelve a lanzarlo: las herramientas y lo ya compilado no se repiten.
+
+### Por partes
+
+- `remaster\compilar.ps1` solo compila; vale tras cambiar el código.
+- `remaster\receta\crear.py` solo hace las texturas, los modelos, los menús, los mapas y los iconos. Al abrirlo, sus primeras líneas explican cada paso.
 
 Los controles están en [docs/CONTROLS.txt](docs/CONTROLS.txt).
 

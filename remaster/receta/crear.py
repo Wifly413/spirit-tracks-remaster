@@ -2,7 +2,7 @@
 
 Pasos hechos: 1 extraer la ROM, 2 sacar las texturas de la DS, 3 primera version 4x (textures/<huella>.png),
 4 pueblos, campo y vias; 5 personajes y tren; 6 mazmorras, interiores, objetos y enemigos (textures/terreno/<huella>.png);
-7 modelos suavizados, agua, hierba y materiales (textures/fx); 8 menus, mapas e iconos (textures/ui2d.pak y bg2d.pak).
+7 lo que no va en modelos: rupias, corazones, avisos, logo, vias, humo, chispas y vidrieras; 8 modelos suavizados, agua, hierba y materiales (textures/fx); 9 menus, mapas e iconos (textures/ui2d.pak y bg2d.pak).
 Lo que se crea sale del juego de cada uno: no se comparte ni va al repositorio.
 
 En --herramientas: dl/dsd.exe y esrgan/x/realesrgan-ncnn-vulkan.exe con su carpeta models; gcc/mingw64/bin/gcc.exe es opcional
@@ -14,7 +14,7 @@ AQUI = Path(__file__).resolve().parent; REMASTER = AQUI.parent
 ROMS = {}   # huella SHA-1 de las ROM probadas -> nombre
 ROMS['dcb221a89acb894503a461c2c7d4cfdad9a06b68'] = 'Europa, Rev 1'
 MEZCLA = (('realesrgan-x4plus-anime', .65), ('realesr-animevideov3', .35)); SUAVE = (('realesr-animevideov3', 1),)   # suave: donde el primer modelo inventaba trazos
-PRADO = 'cde56b1bd1b0e686'; TERRENO = 2404
+PRADO = 'cde56b1bd1b0e686'; TERRENO = 2404; SUELTAS = 490; VIA = '70fd1d0a0e140df2'
 HILOS = max(1, min(8, (os.cpu_count() or 4) - 2))
 
 
@@ -42,6 +42,7 @@ def rom(a):
 
 def originales(a):
     print(manda(sys.executable, AQUI / 'extraer.py', a.trabajo / 'rom/files', a.trabajo / 'tex').strip().splitlines()[-1])
+    print(manda(sys.executable, AQUI / 'sueltas.py', 'saca', a.trabajo / 'rom/files', a.trabajo / 'sueltas').strip().splitlines()[-1])
 
 
 def agranda(a, de, a_donde):
@@ -53,13 +54,18 @@ def agranda(a, de, a_donde):
         if n != pide: sys.exit(f'El agrandado {m} ha dejado {n} de {pide} imagenes (hace falta una tarjeta grafica con Vulkan).')
 
 
-def base(a):
-    t = a.trabajo; tex = t / 'tex'; esc = t / 'esc'; sal = t / 'textures'
-    L = sorted(p.stem for p in (tex / 'orig').glob('*.png')); (t / 'todas.txt').write_text('\n'.join(L))
-    manda(sys.executable, AQUI / 'base4x.py', 'prep', tex, t / 'todas.txt', esc)
-    agranda(a, esc / 'in', esc)
-    peso = lambda M: ','.join(f'{m}:{k}' for m, k in M)
+def peso(M): return ','.join(f'{m}:{k}' for m, k in M)
+
+
+def cuatro(a, tex, esc, sal):
+    """la version 4x de todas las imagenes de <tex>/orig"""
+    lista = tex / 'todas.txt'; lista.write_text('\n'.join(sorted(p.stem for p in (tex / 'orig').glob('*.png'))))
+    manda(sys.executable, AQUI / 'base4x.py', 'prep', tex, lista, esc); agranda(a, esc / 'in', esc)
     en_partes([sys.executable, AQUI / 'base4x.py', 'post', tex, esc, peso(MEZCLA), sal])
+
+
+def base(a):
+    t = a.trabajo; tex = t / 'tex'; esc = t / 'esc'; sal = t / 'textures'; cuatro(a, tex, esc, sal)
     modos = json.loads((esc / 'modos.json').read_text()); S = (AQUI / 'suaves.txt').read_text().split()
     (esc / 'modos_todas.json').write_text(json.dumps(modos)); (esc / 'modos.json').write_text(json.dumps({h: modos[h] for h in S if h in modos}))
     manda(sys.executable, AQUI / 'base4x.py', 'post', tex, esc, peso(SUAVE), sal); shutil.copyfile(esc / 'modos_todas.json', esc / 'modos.json')
@@ -84,7 +90,7 @@ def nucleo(a):
 
 def escenario(a):
     t = a.trabajo; B = t / 'textures'; sal = B / 'terreno'; D = AQUI / 'datos'; py = lambda p, *r: manda(sys.executable, p, *r)
-    py(AQUI / 'terreno.py', B, a.materiales, sal); py(REMASTER / 'camino.py', sal); py(AQUI / 'escenario_c.py', B, sal, *nucleo(a))
+    py(AQUI / 'terreno.py', B, a.materiales, sal, t / f'sueltas/orig/{VIA}.png'); py(REMASTER / 'camino.py', sal); py(AQUI / 'escenario_c.py', B, sal, *nucleo(a))
     py(AQUI / 'laminas.py', B, t / 'repite.json', D / 'laminas.json', a.materiales, sal); py(AQUI / 'vecinas.py', B, t / 'tex', sal); print(len(list(sal.glob('*.png'))), 'texturas en', sal)
 
 
@@ -103,6 +109,18 @@ def detalle(a):
     print(n, 'texturas en', sal)
 
 
+def sueltas(a):
+    t = a.trabajo; S = t / 'sueltas'; B = t / 'textures'; T = B / 'terreno'; hd = S / 'hd'; py = lambda p, *r: manda(sys.executable, p, *r); n = nucleo(a)
+    cuatro(a, S, S / 'esc', S / 'x4'); py(AQUI / 'detalle.py', S / 'x4', S, S / 'repite.json', S / 'detalle.json', hd, *(['--nucleo', *n] if n else [])); py(REMASTER / 'bordes.py', hd)
+    py(AQUI / 'figuras.py', S, S / 'repite.json', S / 'figuras.json', a.herramientas / 'esrgan/x', S / 'figuras', hd); py(AQUI / 'sueltas.py', 'remata', S, hd, T / f'{VIA}.png', hd)
+    L = list((S / 'x4').glob('*.png')); H = list(hd.glob('*.png'))
+    if len(L) != SUELTAS: sys.exit(f'Han salido {len(L)} texturas sueltas de {SUELTAS}.')
+    for f in L:
+        if not (B / f.name).exists(): shutil.copyfile(f, B / f.name)
+    for f in H: shutil.copyfile(f, T / f.name)
+    print(len(L), 'texturas sueltas,', len(H), 'de ellas repasadas')
+
+
 def efectos(a):
     t = a.trabajo; B = t / 'textures'; manda(sys.executable, REMASTER / 'efectos.py', B, t / 'tex/indice.json'); manda(sys.executable, REMASTER / 'modelos.py', t / 'rom/files', B / 'fx'); print(', '.join(sorted(p.name for p in (B / 'fx').iterdir())))
 
@@ -115,7 +133,7 @@ def pantallas(a):
     py(AQUI / 'iconos.py', D / 'celdas.pkl', D / 'ui/ui2d.pak', t / 'textures/ui2d.pak'); shutil.copyfile(D / 'bg/bg2d.pak', t / 'textures/bg2d.pak')
 
 
-PASOS = (('Extraer la ROM', rom), ('Sacar las texturas de la DS', originales), ('Primera version 4x', base), ('Pueblos, campo y vias', escenario), ('Personajes y tren', personajes), ('Mazmorras, interiores, objetos y enemigos', detalle), ('Modelos suavizados y efectos', efectos), ('Menus, mapas e iconos', pantallas))
+PASOS = (('Extraer la ROM', rom), ('Sacar las texturas de la DS', originales), ('Primera version 4x', base), ('Pueblos, campo y vias', escenario), ('Personajes y tren', personajes), ('Mazmorras, interiores, objetos y enemigos', detalle), ('Rupias, corazones, vias, humo y vidrieras', sueltas), ('Modelos suavizados y efectos', efectos), ('Menus, mapas e iconos', pantallas))
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0]); p.add_argument('--rom', type=Path, required=True); p.add_argument('--trabajo', type=Path, required=True); p.add_argument('--herramientas', type=Path, required=True); p.add_argument('--materiales', type=Path, required=True)
     a = p.parse_args(); a.trabajo = a.trabajo.resolve(); a.herramientas = a.herramientas.resolve(); a.materiales = a.materiales.resolve()

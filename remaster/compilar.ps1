@@ -1,12 +1,13 @@
 # Compila el remaster (Spirit Tracks Europa Rev 1) con las herramientas portables de D:\STBuild.
 #   pwsh remaster\compilar.ps1            solo recompila lo que ha cambiado
 #   pwsh remaster\compilar.ps1 -Traducir  vuelve a extraer y traducir la ROM (tras cambiar recomp\)
-# La ROM se lee de ..\rom\st-eur1.nds. Nada derivado del juego se guarda dentro del repositorio
+# Para crearlo todo desde cero (herramientas, juego y texturas): remaster\crear.ps1.
+# Sin -Rom, la ROM se lee de ..\rom\st-eur1.nds. Nada derivado del juego se guarda dentro del repositorio
 # salvo en dist\, que git ignora. No compartas el programa resultante: lleva codigo del juego.
-param([string]$Work = 'D:\STBuild', [switch]$Traducir)
+param([string]$Work = 'D:\STBuild', [string]$Rom, [string]$Salida, [switch]$Traducir)
 $ErrorActionPreference = 'Stop'
 $Repo = Split-Path -Parent $PSScriptRoot
-$Rom = Join-Path (Split-Path -Parent $Repo) 'rom\st-eur1.nds'
+if (-not $Rom) { $Rom = Join-Path (Split-Path -Parent $Repo) 'rom\st-eur1.nds' }
 $Root = "$Work\eur1"; $Gen = "$Work\gen-eur1"; $B = "$Work\build-eur1"; $Src = "$Work\src"
 if ($Work -match ' ') { throw 'La carpeta de trabajo no puede llevar espacios.' }
 $Py = "$Work\python\python.exe"
@@ -24,7 +25,10 @@ if ($Traducir -or -not (Test-Path "$Gen\functable.c")) {
     New-Item -ItemType Directory -Force "$Root\config", "$Root\extract" | Out-Null
     $cfg = Get-ChildItem "$Work\decomp-src" -Directory | Select-Object -First 1
     if (-not (Test-Path "$Root\config\eur1")) { Copy-Item -Recurse "$($cfg.FullName)\config\eur1" "$Root\config\eur1" }
-    Invoke-Checked 'Extraer la ROM' { & "$Work\dl\dsd.exe" rom extract --rom $Rom --output-path "$Root\extract\eur1" | Out-Null }
+    Invoke-Checked 'Extraer la ROM' {   # va contando lo que hace por la salida de errores: solo se ensena si falla
+        $ErrorActionPreference = 'Continue'; $dice = & "$Work\dl\dsd.exe" rom extract --rom $Rom --output-path "$Root\extract\eur1" 2>&1
+        if ($LASTEXITCODE) { $dice | Select-Object -Last 15 | Out-Host }
+    }
     Invoke-Checked 'Traducir el codigo' { & $Py "$Repo\recomp\recomp.py" $Root --out $Gen }
 }
 
@@ -79,7 +83,7 @@ $t = Get-Date
 Push-Location $B
 try { Invoke-Checked 'La compilacion' { mingw32-make -s -j $jobs SHELL=cmd.exe } } finally { Pop-Location }
 
-$Out = "$Repo\dist\remaster"
+$Out = if ($Salida) { $Salida } else { "$Repo\dist\remaster" }
 New-Item -ItemType Directory -Force $Out | Out-Null
 Copy-Item "$B\st-remaster.exe", "$Sdl\bin\SDL2.dll", "$Repo\docs\CONTROLS.txt" $Out -Force
 'Listo en {0:n0} s: {1}' -f ((Get-Date) - $t).TotalSeconds, "$Out\st-remaster.exe"
