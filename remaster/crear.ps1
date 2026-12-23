@@ -1,4 +1,5 @@
 # Crea el remaster entero a partir de TU ROM: descarga las herramientas, compila el juego y hace las texturas.
+# Con ventana: CREAR-REMASTER.bat, en la carpeta de arriba. Desde la consola:
 #   crear.ps1 -Rom "juego.nds" [-Salida carpeta] [-Work carpeta] [-Materiales carpeta]
 # Todo se descarga de la pagina oficial de cada proyecto, con su huella comprobada, a la carpeta de trabajo: no
 # instala nada. Se puede volver a lanzar: lo que ya esta hecho no se repite. El resultado lleva codigo e imagenes
@@ -12,6 +13,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+trap { Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red; exit 1 }
+try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }   # las rutas con acentos, bien escritas
 $Repo = Split-Path -Parent $PSScriptRoot
 if (-not $Salida) { $Salida = "$Repo\dist\remaster" }
 if (-not $Materiales) { $Materiales = "$PSScriptRoot\materiales" }
@@ -47,6 +50,7 @@ if (-not $ROMS.ContainsKey($sha)) { throw "Esta ROM no sirve. Hace falta Spirit 
 if ($Work -match '[^\x21-\x7e]') { throw "La carpeta de trabajo no puede llevar espacios ni acentos: $Work" }
 $faltan = @($LAMINAS | Where-Object { -not (Test-Path -LiteralPath "$Materiales\$_.png") })
 if ($faltan -and -not $SoloHerramientas) { throw "Faltan laminas en ${Materiales}: $($faltan -join ', ')" }
+if (-not (Test-Path -LiteralPath "$env:SystemRoot\System32\vulkan-1.dll")) { throw 'Falta Vulkan. Actualiza el controlador de la tarjeta grafica y vuelve a intentarlo.' }
 if ((Test-Path -LiteralPath "$Salida\textures") -and -not (Test-Path -LiteralPath "$Salida\st-remaster.exe")) { throw "En $Salida ya hay una carpeta textures que no es del remaster. Elige otra carpeta." }
 New-Item -ItemType Directory -Force $Work, "$Work\dl" | Out-Null
 $libre = (Get-Item -LiteralPath $Work).PSDrive.Free
@@ -109,4 +113,8 @@ Paso 5 'Comprobar'
 $n = @(Get-ChildItem -LiteralPath "$Salida\textures" -Filter *.png).Count; $m = @(Get-ChildItem -LiteralPath "$Salida\textures\terreno" -Filter *.png).Count
 foreach ($f in 'st-remaster.exe', 'SDL2.dll', 'textures\ui2d.pak', 'textures\bg2d.pak', 'textures\fx\modelos.bin') { if (-not (Test-Path -LiteralPath "$Salida\$f")) { throw "Falta $f en $Salida" } }
 if ($n -lt 3511 -or $m -lt 2535) { throw "Faltan texturas: $n de 3511 y $m de 2535." }
+if (-not (Test-Path -LiteralPath "$Salida\settings.ini")) {   # la primera vez: que no vuelva a preguntar por la ROM, y en el idioma de Windows
+    $ini = "rom = $Rom`n"; $l = (Get-UICulture).TwoLetterISOLanguageName; if ($l -in 'es', 'fr', 'de', 'it', 'en') { $ini += "language = $l`n" }
+    [IO.File]::WriteAllText("$((Resolve-Path -LiteralPath $Salida).ProviderPath)\settings.ini", $ini, (New-Object Text.UTF8Encoding $false))
+}
 Write-Host "Listo: $Salida\st-remaster.exe" -ForegroundColor Green

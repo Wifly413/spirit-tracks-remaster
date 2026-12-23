@@ -23,26 +23,25 @@ Está hecho sobre [ST-PC-Recomp](https://github.com/LinkFarore/ST-PC-Recomp), de
 - Quedan rayas finas en la roca del Templo del Fuego.
 - Nadie ha jugado esta versión de principio a fin.
 - La ROM americana no se ha probado con las texturas nuevas.
-- Una ventana donde elegir la ROM, en vez de un comando.
+- Crearlo solo se ha probado en el PC de desarrollo.
 
 ## Cómo crearlo en tu PC
 
-Un solo programa descarga las herramientas, traduce y compila tu juego y hace todas las texturas:
+1. Descarga el proyecto (botón **Code**, **Download ZIP**) y descomprímelo entero.
+2. Haz doble clic en `CREAR-REMASTER.bat`.
+3. Elige tu juego y pulsa **Crear remaster**. Al terminar, pulsa **Jugar**.
 
-```powershell
-pwsh remaster\crear.ps1 -Rom "C:\ruta\juego.nds"
-```
-
-El resultado queda en `dist\remaster\st-remaster.exe` (con `-Salida` eliges otra carpeta). Lleva código e imágenes de tu juego: es solo para ti, no lo compartas.
+En el PC de pruebas tardó unos 25 minutos. El juego queda en `dist\remaster\st-remaster.exe`, o en la carpeta que elijas. Lleva código e imágenes de tu copia: es solo para ti, no lo compartas.
 
 Hace falta:
 
-- Windows de 64 bits y una tarjeta gráfica con Vulkan.
+- Windows 10 u 11 de 64 bits y una tarjeta gráfica con Vulkan.
 - Tu propia ROM europea (Rev 1), sin modificar.
-- 8 GB libres. Las herramientas y los archivos intermedios van a `C:\STRemaster`; con `-Work` eliges otra carpeta, sin espacios ni acentos. No se instala nada en el sistema.
-- 12 láminas pintadas de hierba, piedra, madera y nieve en `remaster\materiales` (o en la carpeta que digas con `-Materiales`). No salen de la ROM y **todavía no están en el repositorio**, así que de momento este paso no funciona fuera del PC de desarrollo.
+- Internet la primera vez y 8 GB libres en el disco de Windows. Las herramientas y los archivos intermedios van a `C:\STRemaster`; al terminar puedes borrar esa carpeta. No se instala nada.
 
-Si se corta, vuelve a lanzarlo: las herramientas y lo ya compilado no se repiten.
+Si se corta, vuelve a lanzarlo: las herramientas no se descargan otra vez. Si Windows avisa de que el archivo viene de internet, es porque no está firmado.
+
+Desde la consola, con PowerShell 7, hace lo mismo `pwsh remaster\crear.ps1 -Rom "C:\ruta\juego.nds"`; con `-Salida` y `-Work` eliges las carpetas.
 
 ### Por partes
 
