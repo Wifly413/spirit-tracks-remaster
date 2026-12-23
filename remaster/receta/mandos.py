@@ -178,7 +178,7 @@ def lever():
             z+=G(t,P(RR(20.8,-13.2,8.9,26.9,1.6),c('7b2008'))+R(23.4,-8.6,3.9,17.6,1,c('a45a10')))+G(t,P(RR(20.8,-13.2,8.9,26.9,1.6),'',ink,1))
             z+=G(t,P(RR(-3,-12.1,26,24.7,.6),c('ffc500'))+R(-3,-12,26,1.9,0,c('ffe610'))+R(21.2,-12,1.7,22,0,c('ffe610'))+R(-3,11,25.8,1.4,0,c('d58b08')))+G(t,P(RR(-3,-12.1,26,24.7,.6),'',ink,1))
             z+=G(t,P(RR(3.5,-7.6,15.8,15.6,.3),c('620800')))
-            z='<clipPath id="window"><path clip-rule="evenodd" d="M-10 -25H60V25H-10Z M5.65 -5.95H17.2V6H5.65Z"/></clipPath>'.replace('d="M',f'transform="{t}" d="M')+'<g clip-path="url(#window)">'+z+'</g>'
+            z='<clipPath id="window"><path clip-rule="evenodd" d="M-10 -25H60V25H-10Z M5.65 -5.95H17.2V6H5.65Z"/></clipPath>'.replace('-5.95','-5.5' if i==3 else '-5.95').replace('d="M',f'transform="{t}" d="M')+'<g clip-path="url(#window)">'+z+'</g>'
             cut(n,z,end=-1)
             if n<17 or J[n]['piezas'][-1]['hash']!=J[11+i]['piezas'][-1]['hash']:
                 celda(n,-1,None); s=G(t,P(RR(2,-8.5,19,17),c('620800')))+F(RR(5.9,-5.6,11.2,11.2,.2),c('733908 620800'),t,.35)+G(t+' translate(11.45 .2)',sign(i)); cut(n,s,start=-1)
@@ -236,8 +236,8 @@ def cuerdas():
                     q=crop(im,*[p[n]for n in ('x','y','w','h')]); q=q.transpose(0) if p['hf'] else q; q=q.transpose(1) if p['vf'] else q; put(f'{r[7]:016x}',q)
         else:
             p=next(p for p in J[i]['piezas'] if p['h']==32); cada(p['hash'],16,32,lambda c:mango(t+(' scale(.947 1)' if i in (26,27) else ''),c))
-    bo='M-3 1.2Q-3.8 3.6 -6.2 5.5Q-6.3 7.4 -4.5 7.5Q-3.9 9 -2 8.6Q-.9 8.2 -.5 7Q-.2 9.6 1.6 9.6Q3 9.6 3.3 8.3Q5.2 9 5.7 7.4Q6.9 6.7 5.9 5.5Q3.4 3.2 3 1.2Z'; at='M-2.4 -.84L-3.5 .32Q.6 -.55 3.5 .35L3.3 2.5Q-.2 3.2 -3.45 2.4Z'
-    for k,x,y,a in [('8569',7.23,-.01,-7),('523b',6.36,2.02,-24),('76be',8.9,1.68,21),('92e8',4.98,3.8,-43)]:
+    bo='M-3 1.2Q-3.8 3.6 -6.2 5.5Q-6.3 7.4 -4.5 7.5Q-3.9 9 -2 8.6Q-.9 8.2 -.5 7Q-.2 9.6 1.6 9.6Q3 9.6 3.3 8.3Q5.2 9 5.7 7.4Q6.9 6.7 5.9 5.5Q3.4 3.2 3 1.2Z'; at='M-3.5 .32Q0 -.6 3.5 .35L3.3 2.5Q-.2 3.2 -3.45 2.4Z'
+    for k,x,y,a in [('8569',7.23,-.01,-7),('523b',6.2,1.95,-20),('76be',9.15,1.45,18),('92e8',5.3,4.05,-41)]:
         t=f'translate({x} {y}) rotate({a})'; cada(k,16,16,lambda c:F(bo,c(SOGA),t,.3,.7)+G(t,P(bo,'',c('623120'),.8))+F(at,c('8b1800 621810'),t,.3,.4)+G(t,P(at,'',c('411008'),.65)))
 MAR='004152 004a6a 003139 005262 00415a 005a73 006283 00625a'
 def switch():
