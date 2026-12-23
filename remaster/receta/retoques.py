@@ -77,6 +77,29 @@ def velo(orig, sal, h, s=1.5, K=16):
     G[np.ix_(i, i)] = np.fft.fft2(a, axes=(0, 1)) * filtro[..., None]; guarda(sal / f'{h}.png', np.fft.ifft2(G, axes=(0, 1)).real * K * K)
 
 
+def jarron(orig, sal, h, W=512, S=3):
+    """el jarron es un dibujo plano y la 4x le invento una boca con picos: el mismo dibujo (panza, borde, boca y cenefa) con el contorno limpio; dentro de cada parte, los tonos de la DS en su sitio"""
+    N = W * S; y, x = (np.mgrid[:N, :N] + .5) * 32 / N; o = lee(orig / f'{h}.png'); hay = o[..., 3] > 127
+    oval = lambda cx, cy, rx, ry: (((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 < 1).astype(np.float32)
+    def linea(P):                                                        # una curva por esos puntos, con las esquinas apenas redondeadas
+        P = np.array(P, float); g = np.interp(np.arange(-2, 34, .05), P[:, 0], P[:, 1]); k = np.exp(-.5 * (np.arange(-40, 41) * .05 / .55) ** 2); return np.interp(x[0], np.arange(-2, 34, .05), np.convolve(np.pad(g, 40, mode='edge'), k / k.sum(), 'valid'))
+    arriba = linea([(-2, 13), (1.2, 13.8), (3.6, 20.4), (6.2, 19.6), (11, 14.9), (18.8, 21.1), (22.6, 18.8), (28.3, 13.8), (34, 14.6)])
+    abajo = linea([(-2, 21.4), (4.6, 25.6), (8, 22.7), (13.6, 22.7), (18.8, 25.8), (22.8, 25), (26, 21), (29, 20.4), (34, 23.4)])
+    panza = oval(16, 18.7, 16.2, 14.4); borde = oval(16, 5.1, 13.1, 5.3); boca = oval(16, 4.35, 7.9, 2.75); fondo = oval(16, 6.5, 6.9, 2.8); cenefa = ((y > arriba) & (y < abajo)).astype(np.float32)
+    partes = [panza * (1 - borde) * (1 - cenefa), panza * (1 - borde) * cenefa, borde * (1 - boca), boca * (1 - fondo), boca * fondo]
+    guarda(sal / f'{h}.png', pinta(o, hay, partes, np.maximum(panza, borde), W, .62))
+
+
+def pinta(o, hay, partes, forma, W, s):
+    """cada parte (mascaras de lado N, multiplo de W) con los puntos de la DS que caen dentro de ella, en manchas suaves de s puntos"""
+    N = len(forma); n = len(o); rgb = 0; suma = 0; chico = lambda m, n: m.reshape(n, N // n, n, N // n).mean((1, 3))
+    k = np.exp(-.5 * (((np.arange(W) + .5) * n / W)[:, None] - np.arange(n) - .5) ** 2 / s ** 2); sube = lambda z: np.einsum('ai,bj,ij...->ab...', k, k, z, optimize=True)
+    for m in partes:
+        p = (chico(m, n) ** 3 * hay + 1e-7 * hay)[..., None]; w = chico(m, W)[..., None]; rgb = rgb + w * sube(o[..., :3] * p) / np.maximum(sube(p), 1e-12); suma = suma + w
+    fuera = sube(o[..., :3] * hay[..., None]) / np.maximum(sube(hay[..., None].astype(float)), 1e-12)
+    return np.dstack([np.where(suma > .02, rgb / np.maximum(suma, .02), fuera), chico(forma, W) * 255])
+
+
 def recuadro(orig, sal, calcos, h, x0, y0, x1, y1, b):
     a, r = lee(sal / f'{h}.png'), lee(calcos / f'{h}.png'); k = a.shape[1] / Image.open(orig / f'{h}.png').width; c = lambda n: (np.arange(n) + .5) / k
     f = lambda v, p, q: np.clip((v - p) / b + .5, 0, 1) * np.clip((q - v) / b + .5, 0, 1); m = (f(c(a.shape[0]), y0, y1)[:, None] * f(c(a.shape[1]), x0, x1)[None])[..., None]
@@ -92,4 +115,5 @@ if __name__ == '__main__':
     for h, v in J('torre.json').items(): orilla_torre(sal, h, v)
     haz(base, sal, '603335296f19a0a1')
     velo(orig, sal, '335228448446ca90')
+    for h in ('f35e8be83883b0f6', '09417a713931bb45', '346fe65d0efb72d1'): jarron(orig, sal, h)
     print('retoques puestos')
