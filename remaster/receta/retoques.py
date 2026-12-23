@@ -70,6 +70,13 @@ def haz(base, sal, h):
     B = G(al); c = np.stack([G(a[..., i] * al) / np.maximum(B, 1e-3) for i in range(3)], -1); Image.fromarray(np.dstack([np.clip(c, 0, 255), np.clip((B - .012) / .97, 0, 1) * 255]).round().astype(np.uint8)).save(sal / f'{h}.png')
 
 
+def velo(orig, sal, h, s=1.5, K=16):
+    """el velo claro del mar de la aldea: manchas suaves con los tonos de la DS, que se repiten sin costura. Las lineas nitidas las pone la red que va encima"""
+    a = lee(orig / f'{h}.png')[..., :3]; n = len(a); k = np.fft.fftfreq(n) * n; i = np.r_[0:n // 2, -n // 2:0]; G = np.zeros((n * K, n * K, 3), complex)
+    filtro = np.exp(-2 * (np.pi * s / n) ** 2 * (k[:, None] ** 2 + k[None] ** 2) - 1j * np.pi * (K - 1) / K * (k[:, None] + k[None]) / n)   # suaviza y deja cada punto de la DS en su sitio
+    G[np.ix_(i, i)] = np.fft.fft2(a, axes=(0, 1)) * filtro[..., None]; guarda(sal / f'{h}.png', np.fft.ifft2(G, axes=(0, 1)).real * K * K)
+
+
 def recuadro(orig, sal, calcos, h, x0, y0, x1, y1, b):
     a, r = lee(sal / f'{h}.png'), lee(calcos / f'{h}.png'); k = a.shape[1] / Image.open(orig / f'{h}.png').width; c = lambda n: (np.arange(n) + .5) / k
     f = lambda v, p, q: np.clip((v - p) / b + .5, 0, 1) * np.clip((q - v) / b + .5, 0, 1); m = (f(c(a.shape[0]), y0, y1)[:, None] * f(c(a.shape[1]), x0, x1)[None])[..., None]
@@ -84,4 +91,5 @@ if __name__ == '__main__':
     for h in J('esferas.json'): esfera(orig, sal, h)
     for h, v in J('torre.json').items(): orilla_torre(sal, h, v)
     haz(base, sal, '603335296f19a0a1')
+    velo(orig, sal, '335228448446ca90')
     print('retoques puestos')
