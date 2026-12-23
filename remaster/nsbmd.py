@@ -70,6 +70,22 @@ def modelos(b):
     return sal
 
 
+def pares(b, nombre):
+    """{(textura, paleta)} de los materiales del modelo"""
+    r = set()
+    if b[:4] != b'BMD0': return r
+    for i in range(U16(b, 14)):
+        o = U32(b, 16 + 4 * i)
+        if b[o:o + 4] != b'MDL0': continue
+        for n, d in dicc(b, o + 8):
+            if n != nombre: continue
+            m = o + U32(b, d); mt = m + U32(b, m + 8); T, P = {}, {}
+            for D, k in ((T, 0), (P, 2)):
+                for t, x in dicc(b, mt + U16(b, mt + k)): D.update({b[mt + U16(b, x) + j]: t for j in range(b[x + 2])})
+            r |= {(T[j], P.get(j)) for j in T}
+    return r
+
+
 def _modelo(b, m):
     sbc, mat, shp, evp = m + U32(b, m + 4), m + U32(b, m + 8), m + U32(b, m + 12), m + U32(b, m + 16)
     esc = S32(b, m + 0x1C) / 4096
