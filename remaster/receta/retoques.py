@@ -4,6 +4,7 @@ juntas.json     parejas [pared de arriba, pared de abajo] de la Torre: las linea
 recuadros.json  {huella: [x0, y0, x1, y1, difuminado]} en puntos de la DS: ese recuadro se calca de la DS, porque la 4x borro un rasgo
 rectas.json     dibujos de lineas rectas: los puntos de la DS, sin redondear
 esferas.json    un degradado limpio en vez de los escalones que inventaba la 4x
+redondas.json   bolas: los interruptores; aros {huella: [x, y]}: el centro de lo que tiene que acabar en un circulo
 torre.json      {huella: [lados]} (0 izquierda, 1 abajo, 2 derecha, 3 arriba): la roca de la Torre llega al borde sin la raya del agrandado"""
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -100,6 +101,24 @@ def pinta(o, hay, partes, forma, W, s):
     return np.dstack([np.where(suma > .02, rgb / np.maximum(suma, .02), fuera), chico(forma, W) * 255])
 
 
+def bola(orig, sal, h, W=512, S=3):
+    """las bolas de los interruptores: un circulo, su cerco y el brillo, sin los dientes que saco la 4x de los escalones de la DS"""
+    N = W * S; y, x = (np.mgrid[:N, :N] + .5) * 32 / N; o = lee(orig / f'{h}.png'); disco = lambda cx, cy, r: (np.hypot(x - cx, y - cy) < r).astype(np.float32)
+    todo, dentro, brillo = disco(16, 16, 15.2), disco(16, 16, 13.3), disco(10.6, 9.4, 3.5)
+    guarda(sal / f'{h}.png', pinta(o, o[..., 3] > 127, [todo * (1 - dentro), dentro * (1 - brillo), brillo], todo, W, .85))
+
+
+def aro(orig, sal, h, cx, cy):
+    """ruedas y bolas: el contorno de fuera es un circulo con centro en (cx, cy), en puntos de la DS; el color del filo, el de un poco mas adentro"""
+    o = lee(orig / f'{h}.png')[..., 3] > 127; a = lee(sal / f'{h}.png'); n = o.shape[0]; W = a.shape[0]; k = W / n
+    y, x = np.mgrid[:n, :o.shape[1]] + .5; d = np.hypot(x - cx, y - cy); g = np.arctan2(y - cy, x - cx); t = np.floor(g / np.pi * 48).astype(int)
+    r = float(np.percentile([d[o & (t == i)].max() for i in np.unique(t[o & (d > .8 * d[o].max())])], 70)) + .15   # hasta donde llega, segun el angulo
+    y, x = (np.mgrid[:W, :a.shape[1]] + .5) / k; d = np.hypot(x - cx, y - cy); e = r - n / 20; f = np.where(d > e, e + (d - e) * .15, d) / np.maximum(d, 1e-6)
+    px = np.clip((cx + (x - cx) * f) * k - .5, 0, a.shape[1] - 1.001); py = np.clip((cy + (y - cy) * f) * k - .5, 0, W - 1.001); i, j = py.astype(int), px.astype(int); u, v = (py - i)[..., None], (px - j)[..., None]
+    c = (a[i, j] * (1 - v) + a[i, j + 1] * v) * (1 - u) + (a[i + 1, j] * (1 - v) + a[i + 1, j + 1] * v) * u; c[..., 3] = np.where(d > e, 255 * np.clip((r - d) * k + .5, 0, 1), a[..., 3])
+    guarda(sal / f'{h}.png', c); return r
+
+
 def recuadro(orig, sal, calcos, h, x0, y0, x1, y1, b):
     a, r = lee(sal / f'{h}.png'), lee(calcos / f'{h}.png'); k = a.shape[1] / Image.open(orig / f'{h}.png').width; c = lambda n: (np.arange(n) + .5) / k
     f = lambda v, p, q: np.clip((v - p) / b + .5, 0, 1) * np.clip((q - v) / b + .5, 0, 1); m = (f(c(a.shape[0]), y0, y1)[:, None] * f(c(a.shape[1]), x0, x1)[None])[..., None]
@@ -116,4 +135,6 @@ if __name__ == '__main__':
     haz(base, sal, '603335296f19a0a1')
     velo(orig, sal, '335228448446ca90')
     for h in ('f35e8be83883b0f6', '09417a713931bb45', '346fe65d0efb72d1'): jarron(orig, sal, h)
+    for h in J('redondas.json')['bolas']: bola(orig, sal, h)
+    for h, c in J('redondas.json')['aros'].items(): aro(orig, sal, h, *c)
     print('retoques puestos')

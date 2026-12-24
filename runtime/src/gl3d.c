@@ -1004,7 +1004,8 @@ enum { D_OPAQUE, D_BLEND, D_FILL, D_ATTR, D_STENCIL, D_REPLACE, D_MARK = 7 };
 #define RMAX 1024                        /* models in modelos.bin */
 typedef struct { s16 uv[6]; u16 v[3], model; float side[3], d[RP][3]; u16 flat, mat; float rest[3][3]; } Round;   /* v: which corners of the model; rest: where, standing still */
 typedef struct { Vtx v; u32 at; u8 bad; } Corner;    /* where each of a model's corners is in this picture */
-typedef struct { u64 tex; u32 model, zero; } RoundTex;   /* a texture a model wears, in order */
+typedef struct { u64 tex; u32 model, zero; } RoundTex;   /* a texture a model wears, in order; model + WHEEL: it is that of its wheels */
+#define WHEEL 0x10000u
 static Corner *g_corner[RMAX]; static u32 g_cornerat;
 static int g_rfirst[RMAX + 1]; static u8 g_rworn[RMAX]; static RoundTex *g_rtex; static int g_nrtex;   /* each model's triangles; whether its textures are known */
 static Round *g_round; static int g_nround; static int *g_rhash; static int g_rmask;
@@ -1096,7 +1097,7 @@ static int round_agrees(const Round *m, const Vtx *v) {   /* corners already pla
     return n;
 }
 /* the triangles of the picture that could be one of a model's */
-typedef struct { int host; Vtx v[3]; s16 uv[6]; u8 done, half; } Piece;   /* half: 1, 2 of a polygon of four corners */
+typedef struct { int host; Vtx v[3]; s16 uv[6]; u8 done, half, nfit; u16 fit[6]; } Piece;   /* half: 1, 2 of a polygon of four corners; fit: the models it could be of */
 static Piece *g_piece; static int g_npiece, g_piececap;
 static int round_known(const s16 *uv) {
     for (int r = 0; r < 3; r++) for (u32 h = round_key(uv, r); g_rhash[h & g_rmask] >= 0; h++) {
@@ -1106,7 +1107,18 @@ static int round_known(const s16 *uv) {
     }
     return 0;
 }
-static void round_pieces(const Poly *const *order, int n) {
+static u64 round_tex(const Poly *p, const GlFrame *f) {
+    static struct { u32 key, pltt; u64 h, at; } memo[64];
+    u32 key = p->tex & 0x3FF0FFFFu, k = ((key * 2654435761u) ^ (p->pltt * 40503u)) >> 26;
+    if (memo[k].at != g_pictures + 1 || memo[k].key != key || memo[k].pltt != p->pltt) { memo[k].at = g_pictures + 1; memo[k].key = key; memo[k].pltt = p->pltt; memo[k].h = f->hash(p); }
+    return memo[k].h;
+}
+static const RoundTex *round_worn(u64 h, u32 model) {   /* the first at or after (h, model) with that texture */
+    int a = 0, b = g_nrtex;
+    while (a < b) { int c = (a + b) / 2; if (g_rtex[c].tex < h || (g_rtex[c].tex == h && g_rtex[c].model < model)) a = c + 1; else b = c; }
+    return a < g_nrtex && g_rtex[a].tex == h ? &g_rtex[a] : NULL;
+}
+static void round_pieces(const Poly *const *order, int n, const GlFrame *f) {
     g_npiece = 0;
     for (int i = 0; i < n; i++) {
         const Poly *p = order[i];
@@ -1119,17 +1131,12 @@ static void round_pieces(const Poly *const *order, int n) {
             for (int k = 0; k < 3; k++) { q->uv[2 * k] = (s16)q->v[k].s; q->uv[2 * k + 1] = (s16)q->v[k].t; }
             any |= round_known(q->uv);
         }
-        if (any) g_npiece += p->nv - 2;
+        if (any || (p->nv == 4 && round_worn(round_tex(p, f), WHEEL))) g_npiece += p->nv - 2;
     }
 }
 static int round_wears(const Round *m, const Poly *p, const GlFrame *f) {   /* is this polygon's texture one of the model's? */
-    static struct { u32 key, pltt; u64 h, at; } memo[64];
     if (!g_rworn[m->model]) return 1;
-    u32 key = p->tex & 0x3FF0FFFFu, k = ((key * 2654435761u) ^ (p->pltt * 40503u)) >> 26;
-    if (memo[k].at != g_pictures + 1 || memo[k].key != key || memo[k].pltt != p->pltt) { memo[k].at = g_pictures + 1; memo[k].key = key; memo[k].pltt = p->pltt; memo[k].h = f->hash(p); }
-    int a = 0, b = g_nrtex; u64 h = memo[k].h;
-    while (a < b) { int c = (a + b) / 2; if (g_rtex[c].tex < h || (g_rtex[c].tex == h && g_rtex[c].model < m->model)) a = c + 1; else b = c; }
-    return a < g_nrtex && g_rtex[a].tex == h && g_rtex[a].model == m->model;
+    const RoundTex *t = round_worn(round_tex(p, f), m->model); return t && t->model == m->model;
 }
 /* The light along each curve: at every corner, how it changes along the surface (from all the triangles that meet there with
  * the same light); from that, a cubic over each triangle. */
@@ -1200,9 +1207,9 @@ static void round_find(const Poly *const *order, int n, const GlFrame *f) {
     static float msize[RMAX]; float sum[RMAX] = {0}; int nsum[RMAX] = {0};   /* each model's size in this scene */
     int votes[RMAX] = {0}, uniq[RMAX] = {0}; u8 active[RMAX] = {0};
     /* which of the models are in this picture (told apart when two share polygons, such as Link's two outfits) */
-    round_pieces(order, n);
+    round_pieces(order, n, f);
     for (int i = 0; i < g_npiece; i++) {
-        const Piece *p = &g_piece[i]; const s16 *uv = p->uv;
+        Piece *p = &g_piece[i]; const s16 *uv = p->uv; p->nfit = 0;
         u8 hit[RMAX / 8] = {0}; int nhit = 0, lastm = -1;
         for (int r = 0; r < 3; r++)
             for (u32 h = round_key(uv, r); g_rhash[h & g_rmask] >= 0; h++) {
@@ -1214,12 +1221,25 @@ static void round_find(const Poly *const *order, int n, const GlFrame *f) {
                 float o[3][3], len[3], q = round_shape(v, L, o, len), g = m->side[0] + m->side[1] + m->side[2], err = 0;
                 if (q <= 0) continue;
                 for (int k = 0; k < 3; k++) err += fabsf(len[k] / q - m->side[k] / g);
-                if (err < 0.1f && round_wears(m, order[p->host], f)) { hit[m->model >> 3] |= (u8)(1u << (m->model & 7)); votes[m->model]++; nhit++; lastm = m->model; }
+                if (err < 0.1f && round_wears(m, order[p->host], f)) { hit[m->model >> 3] |= (u8)(1u << (m->model & 7)); votes[m->model]++; nhit++; lastm = m->model; if (p->nfit < 6) p->fit[p->nfit++] = m->model; }
             }
         if (nhit == 1) uniq[lastm]++;
     }
     int any_active = 0;
     for (int m = 0; m < RMAX; m++) if ((votes[m] >= 4 && uniq[m] >= 2) || (votes[m] >= 8 && uniq[m] >= 1)) { active[m] = 1; any_active = 1; }
+    /* two models that are the same but for a few corners have no polygon of their own, and neither would be taken: of those
+     * that fit what is left, the one that explains most of it, and so on */
+    for (int more = 0; more < 12; more++) {
+        int left[RMAX] = {0}, best = -1;
+        for (int i = 0; i < g_npiece; i++) {
+            const Piece *p = &g_piece[i]; int known = 0;
+            for (int k = 0; k < p->nfit; k++) known |= active[p->fit[k]];
+            if (!known) for (int k = 0; k < p->nfit; k++) left[p->fit[k]]++;
+        }
+        for (int m = 0; m < RMAX; m++) if (left[m] >= 6 && (best < 0 || left[m] > left[best])) best = m;
+        if (best < 0) break;
+        active[best] = 1; any_active = 1;
+    }
     if (!any_active) return;
     /* first the polygons only one triangle of an active model can be; from them, neighbour by neighbour, the ones two could be (the
      * left leg and the right), told apart by the corners already placed; last (turn 2) what is left, without placing it */
@@ -1257,6 +1277,23 @@ static void round_find(const Poly *const *order, int n, const GlFrame *f) {
     }
     }
     for (int m = 0; m < RMAX; m++) if (nsum[m]) msize[m] = sum[m] / nsum[m];
+    /* a wheel turns by moving its picture, so its texture coordinates are never those of the file: it is known by its picture
+     * and its shape */
+    for (int i = 0; i < g_npiece; i++) {
+        Piece *p = &g_piece[i]; if (p->done || !p->half) continue;
+        u64 h = round_tex(order[p->host], f); const Round *best = NULL; float berr = 0.08f; Vtx bv[3];
+        for (const RoundTex *t = round_worn(h, WHEEL); t && t < g_rtex + g_nrtex && t->tex == h; t++) {
+            u32 md = t->model - WHEEL; if (md >= RMAX || !active[md]) continue;
+            for (int j = g_rfirst[md]; j < g_rfirst[md + 1]; j++) for (int r = 0; r < 3 && (g_round[j].flat & 2); r++) {
+                const Round *m = &g_round[j]; Vtx v[3] = { p->v[r], p->v[(r + 1) % 3], p->v[(r + 2) % 3] };
+                float o[3][3], len[3], q = round_shape(v, L, o, len), g = m->side[0] + m->side[1] + m->side[2], err = 0, sz = msize[md];
+                if (q <= 0 || (sz > 0 && (q / g < sz * 0.8f || q / g > sz * 1.25f))) continue;
+                for (int k = 0; k < 3; k++) err += fabsf(len[k] / q - m->side[k] / g);
+                if (err < berr) { berr = err; best = m; memcpy(bv, v, sizeof v); }
+            }
+        }
+        if (best) { if (!round_add(p->host, best, bv, L, 0)) return; p->done = 1; }
+    }
     if (!g_nbend) return;
     for (int i = 0; i < g_npiece; i++) if (!g_piece[i].done && g_bendof[g_piece[i].host] >= 0 && !round_add(g_piece[i].host, &g_rnone, g_piece[i].v, L, 0)) return;
     /* the ones the DS left out */

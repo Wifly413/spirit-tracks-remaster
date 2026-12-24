@@ -16,6 +16,7 @@ N = 4                                                                     # troz
 REJILLA = [(i, j, N - i - j) for i in range(N + 1) for j in range(N + 1 - i)]   # pesos de las esquinas 0, 1, 2
 ARISTA = 95                                                               # grados: más cerrado que esto es un canto
 PICO = .64                                                                # la punta de un cono: todas sus caras caen más de 50 grados
+RUEDA = ('wheel', 'whl', 'tire')                                          # las ruedas son hexágonos: aquí todo el contorno es curvo
 OBJETO = 62                                                               # en lo fabricado: un tubo de seis lados es redondo; una caja, no
 
 # (archivo, modelo, materiales que se dejan planos: los ojos van pegados delante de la cara)
@@ -139,8 +140,8 @@ MODELOS += [(f'Npc/{a}.bin', n, ('eye', 'mayu'), OBJETO) for a, _, n in (x.parti
     FIBB:FIBB FIML:FIML FIRB:FIRB FKTR:KLTR FKTR:nltr FMLS:FIML_s GHOS:GHOS GORS:gors HAMN:bosn IWTS:iwts_head KEYB:bosskey KEYN:key KGDB:KGDB KIMB:kimb LIKE:likelike
     LTAG:deadeye LVBD:iceblock MABC:MABC MAOU:maou MARG:MARG MATR:MATR_loco_1 MBCC:MBCC MDYG:MDYG MRDO:MRDO OCTW:OCTW OLDS:olds PLSR:PLSR PMTB:PMTB PMTC:PMTC PMTD:PMTD
     PRSP:PRSP PSBL:bellblock_l PSBL:bellblock_m PSBL:bellblock_s RAT0:rat RCMS:chucrock RLST:RockRoll RNTN:RLTN_a RNTN:RLTN_b SNMB:SNMB SPID:spider STLF:stalfosA
-    STLW:stalfosB STTG:target_goron STTG:target_high STTG:target_low STTG:target_ghigh STWH:stl_headB SYDE:syde SYFI:syfi SYFI:car SYFO:syfo SYRN:car SYSN:sysn SYWA:sywa
-    SZKL:szkl SZKU:SZKU TEKT:tektight TGTZ:target_tarzan TPDO:torpedo TRBC:seabarrel TRER:tf_rock00 TRTG:target_s_high TRTT:tektightT TTKB:TTKB VCRC:sango00
+    STLW:stalfosB STTG:target_goron STTG:target_high STTG:target_low STTG:target_ghigh STTG:target_glow STWH:stl_headB SYDE:syde SYFI:syfi SYFI:car SYFO:syfo SYRN:car SYSN:sysn SYWA:sywa
+    SZKL:szkl SZKU:SZKU TEKT:tektight TGTZ:target_tarzan TPDO:torpedo TRBC:seabarrel TRER:tf_rock00 TRTG:target_s_high TRTG:target_s_low TRTT:tektightT TTKB:TTKB VCRC:sango00
     VLCR:volcanicrock WBPS:tar1 WDBA:ino WDRD:rd WPBD:wpbd WWFS:WWFS YUKY:yuky ZLBS:ZLBS""".split())]
 MODELOS += [(f'MapObj/{a}.narc', n, (), OBJETO) for a, _, n in (x.partition(':') for x in """
     ACDS:ACDS ACFR:ACFR ACVC:ACVC CLMN:column CTPT:base CTPT:hammer ETNL:rockl_tunnel ETNM:rockl_tunnel ETNS:ETNS ETSD:b_door_open ETSD:between_door ETSW:b_door_open
@@ -251,7 +252,7 @@ def malla(caras, mats, fijos, corte=ARISTA):  # corte: a partir de cuántos grad
             if o:
                 o = pos[o[0]]; u, w = uni(B - A), uni(A - o)
                 x, y = sorted((np.linalg.norm(B - A), np.linalg.norm(A - o)))
-                if u @ w > giro and (corte > OBJETO or x > .6 * y):         # en lo fabricado, solo los aros: tramos parejos, no una esquina recortada
+                if u @ w > (.25 if any(k in mats[T[i][3]] for k in RUEDA) else giro) and (corte > OBJETO or x > .6 * y):         # en lo fabricado, solo los aros: tramos parejos, no una esquina recortada
                     t = uni(u / np.linalg.norm(B - A) + w / np.linalg.norm(A - o)) if 0 else uni(u + w)
                     return A + t * np.linalg.norm(B - A) / 3
         return (2 * A + B) / 3
@@ -301,11 +302,11 @@ def ejes(P):
     x = uni(P[1] - P[0]); z = uni(np.cross(P[1] - P[0], P[2] - P[0])); return np.array([x, np.cross(z, x), z])
 
 
-def texturas(indice, ar, b, n):
-    """las huellas de las texturas que lleva el modelo n: el motor solo curva lo que las lleva"""
+def texturas(indice, ar, b, n, de=('',)):
+    """las huellas de las texturas que lleva el modelo n (o solo las que se llaman como de): el motor solo curva lo que las lleva"""
     par = set()
     for q in (nsbmd.narc(b) if b[:4] == b'NARC' else [b]): par |= nsbmd.pares(nsbmd.lz10(q) if q[:1] == b'\x10' else q, n)
-    raiz = os.path.splitext(ar)[0]; return sorted({int(h, 16) for h, v in indice.items() for f, t, p, _ in v if f.startswith((raiz + '.', raiz + '/')) and (t, p) in par})
+    raiz = os.path.splitext(ar)[0]; return sorted({int(h, 16) for h, v in indice.items() for f, t, p, _ in v if f.startswith((raiz + '.', raiz + '/')) and (t, p) in par and any(k in t for k in de)})
 
 
 def uno(tarea):
@@ -316,14 +317,14 @@ def uno(tarea):
         pl = np.array(REJILLA) / N @ P; d = (Q - pl) @ ejes(P).T
         lad = [np.linalg.norm(P[(i + 1) % 3] - P[i]) for i in range(3)]
         tri.append(struct.pack('<6h', *[((x + 32768) & 65535) - 32768 for p in uv for x in p]) + struct.pack('<4H', *t, num)
-                   + struct.pack('<48f', *lad, *d.ravel()) + struct.pack('<2H9f', int(fijo), mat, *P.ravel()))
+                   + struct.pack('<48f', *lad, *d.ravel()) + struct.pack('<2H9f', int(fijo) | 2 * any(k in mats[mat] for k in RUEDA), mat, *P.ravel()))
     return tri
 
 
 def escribe(raiz, sal, indice):
     """'MOD4', n; por triángulo (la estructura Round de gl3d.c): s,t de las 3 esquinas (6 s16), sus números (3 u16) y el modelo (u16),
-    los 3 lados y 15 x 3 desplazamientos (f32, en tamaño de reposo), si es plano y el material (2 u16) y las 3 esquinas en reposo (9 f32);
-    después, cuántas texturas y, de cada una, su huella (u64) y el modelo que la lleva (u32 y 4 bytes a cero), en orden"""
+    los 3 lados y 15 x 3 desplazamientos (f32, en tamaño de reposo), si es plano (1) o de una rueda (2) y el material (2 u16) y las 3 esquinas en reposo (9 f32);
+    después, cuántas texturas y, de cada una, su huella (u64) y el modelo que la lleva (u32, con 65536 más si es la de sus ruedas, y 4 bytes a cero), en orden"""
     tri = []; vistos = {}; tex = []; tarea = []
     for ar, nom, fijos, *corte in MODELOS:
         ruta = os.path.join(raiz, ar)
@@ -332,18 +333,22 @@ def escribe(raiz, sal, indice):
         for n, caras, mats in L:
             if n.endswith('_S') or (nom and n != nom): continue
             firma = b''.join(c.p.tobytes() + repr(c.uv).encode() for c in caras)
-            if firma in vistos: print(ar, n, '=', vistos[firma]); continue
+            if firma in vistos:                                               # la misma forma con otro dibujo: vale la que hay
+                otro, num = vistos[firma]; print(ar, n, '=', otro)
+                if any(m == num for _, m in tex): tex += [(h, num) for h in texturas(indice, ar, nsbmd.lz10(open(ruta, 'rb').read()), n)]
+                continue
             if len({tuple(np.round(v * 4096 / 3).astype(int)) for c in caras for v in c.p}) > 1024: print('AVISO: demasiadas esquinas', ar, n); continue
-            num = len(vistos); vistos[firma] = n; assert num < 1024
+            num = len(vistos); vistos[firma] = n, num; assert num < 1024
             if corte and (ar.startswith('MapObj') or len(caras) < 60):          # (las figuras grandes no se confunden, y algunas cambian de color)
                 T = texturas(indice, ar, nsbmd.lz10(open(ruta, 'rb').read()), n); tex += [(h, num) for h in T]
                 if not T: print('AVISO: sin texturas', ar, n)
+            tex += [(h, 65536 + num) for h in texturas(indice, ar, nsbmd.lz10(open(ruta, 'rb').read()), n, RUEDA)] if any(k in m for m in mats for k in RUEDA) else []
             tarea.append((ar, n, num, caras, mats, fijos, corte))
     with ProcessPoolExecutor(max(1, min(8, (os.cpu_count() or 4) - 2))) as ex:
         for (ar, n, _, caras, *_), t in zip(tarea, ex.map(uno, tarea)): tri += t; print(ar, n, len(caras), 'caras ->', len(t))
     os.makedirs(sal, exist_ok=True)
     with open(os.path.join(sal, 'modelos.bin'), 'wb') as f:
-        f.write(b'MOD4' + struct.pack('<I', len(tri)) + b''.join(tri) + struct.pack('<I', len(tex)) + b''.join(struct.pack('<QII', h, m, 0) for h, m in sorted(tex)))
+        f.write(b'MOD4' + struct.pack('<I', len(tri)) + b''.join(tri) + struct.pack('<I', len(set(tex))) + b''.join(struct.pack('<QII', h, m, 0) for h, m in sorted(set(tex))))
     print(len(vistos), 'modelos,', len(tri), 'triangulos')
 
 
