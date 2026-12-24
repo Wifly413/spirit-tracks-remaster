@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage as nd
+from hilos import cuantos
 
 N, SS, M = 512, 2, 4                     # lado final, sobremuestreo, margen (unidades)
 K = N * SS // 32                         # puntos por unidad al pintar
@@ -56,9 +57,10 @@ def celdas(s):
     n = len(s); q = np.concatenate([s + (i, j) for i in (-32, 0, 32) for j in (-32, 0, 32)]); ident = np.tile(np.arange(n), 9)
     x, y = xx + TEMB * .22, yy + GRUE * .22
     cerca = np.where((q > -M - 8).all(1) & (q < 40 + M).all(1))[0]; q, ident = q[cerca], ident[cerca]
-    D = np.stack([np.hypot((x - a) * .86, (y - b) * 1.12) for a, b in q]).astype(np.float32)
-    o = np.argpartition(D, 1, 0)[:2]; d = np.take_along_axis(D, o, 0); sw = d[0] > d[1]
-    i1, i2 = np.where(sw, o[1], o[0]), np.where(sw, o[0], o[1])
+    d = np.full((2,) + x.shape, np.inf, np.float32); i1 = np.zeros(x.shape, np.int16); i2 = i1.copy()   # las dos piedras mas cercanas; una a una, que todas juntas no caben en un PC con poca memoria
+    for k, (a, b) in enumerate(q):
+        m = np.hypot((x - a) * .86, (y - b) * 1.12).astype(np.float32); u = m < d[0]; v = ~u & (m < d[1])
+        i2 = np.where(u, i1, np.where(v, k, i2)).astype(np.int16); d[1] = np.where(u, d[0], np.where(v, m, d[1])); i1[u] = k; d[0][u] = m[u]
     sep = np.hypot(*((q[i1] - q[i2]) * (.86, 1.12)).transpose(2, 0, 1))
     return ident[i1], np.abs(d[1] ** 2 - d[0] ** 2) / (2 * sep), q[i1]
 BASE = semillas(rng)
@@ -142,7 +144,7 @@ def main():
     terreno = Path(sys.argv[1]); salida = Path(sys.argv[2]) if len(sys.argv) > 2 else terreno
     h = Image.open(terreno / 'cde56b1bd1b0e686.png').convert('RGB').resize((32 * K, 32 * K), Image.BICUBIC)
     h = np.asarray(h).astype(float)
-    with Pool(6) as pool:
+    with Pool(cuantos(6, 1.6)) as pool:
         for n, im in pool.starmap(hacer, [(k, n, h) for k, n in enumerate(P)], 1):
             Image.fromarray(im).convert('RGBA').save(salida / (P[n][0] + '.png'))
     print(len(P), 'piezas del camino en', salida)

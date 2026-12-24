@@ -3,6 +3,8 @@ import os,sys,struct,json
 from multiprocessing import Pool
 from collections import defaultdict
 import numpy as np
+sys.path.insert(1,os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from hilos import cuantos
 from PIL import Image
 u16=lambda b,o:struct.unpack_from('<H',b,o)[0]; u32=lambda b,o:struct.unpack_from('<I',b,o)[0]
 M=(1<<64)-1; PR=0x100000001B3
@@ -126,7 +128,7 @@ if __name__=='__main__':
     src,out=sys.argv[1].replace('\\','/'),sys.argv[2]; os.makedirs(out+'/orig',exist_ok=True)
     fs=[os.path.join(d,f).replace('\\','/') for d,_,ff in os.walk(src) for f in ff if f.endswith(('.bin','.nsbtx','.nsbmd','.narc'))]
     idx=defaultdict(list)
-    with Pool(8) as pool:
+    with Pool(cuantos(8,.6)) as pool:
         R=pool.map(job,fs,8); bad=[r for r in R if r[3]]; gl=set().union(*[r[2] for r in R])
         W=[(n,x,r[2] or gl) for r in R for n,x in r[1]]; print(len(fs),'archivos',len(W),'TEX0',len(gl),'pares; fallos',len(bad),bad[:3] and [b[0::3] for b in bad[:3]],flush=True)
         for r in pool.imap_unordered(texs,W,4):

@@ -18,7 +18,7 @@ try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { 
 $Repo = Split-Path -Parent $PSScriptRoot
 if (-not $Salida) { $Salida = "$Repo\dist\remaster" }
 if (-not $Materiales) { $Materiales = "$PSScriptRoot\materiales" }
-$LAMINAS = 'anden bosque castillo_marmol ladrillos madera muro nieve_suelo prado talud tejas tren_pradera vias' -split ' '
+$LAMINAS = 'anden bosque castillo_marmol ladrillos madera nieve_suelo prado talud tejas tren_pradera' -split ' '
 $ROMS = @{ 'dcb221a89acb894503a461c2c7d4cfdad9a06b68' = 'Europa, Rev 1' }
 
 function Paso([int]$N, [string]$Texto) { Write-Host "[$N/5] $Texto" -ForegroundColor Cyan }

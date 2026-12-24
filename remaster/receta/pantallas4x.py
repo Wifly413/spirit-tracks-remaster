@@ -3,9 +3,11 @@
 prep reune las imagenes en hojas (in/); se agrandan con los dos modelos y post las recorta, corrige y empaqueta."""
 import os, sys, io, pickle, struct
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from multiprocessing import Pool
 import numpy as np
 from PIL import Image, ImageFilter
+from hilos import cuantos
 PAD=16; modo,que,U=sys.argv[1:4] if len(sys.argv)>3 else os.environ['ST_PANTALLAS'].split('|'); U=U.rstrip('/')+'/'; os.environ['ST_PANTALLAS']='|'.join((modo,que,U))
 def sangrar(a):
     rgb=a[...,:3].astype(float); m=(a[...,3]>0).astype(float)
@@ -171,7 +173,7 @@ def sale(a):
 def iconos():
     J=trabajos(); R,n=hojas(J); por=[[] for _ in range(n)]
     for i,s,x,y in R: por[s].append((J[i][0],x,y,J[i][1]))
-    with Pool(8) as pool:
+    with Pool(cuantos(8, 1)) as pool:
         if modo=='prep':
             os.makedirs(U+'in',exist_ok=True); [os.remove(U+'in/'+f) for f in os.listdir(U+'in')]
             pool.map(hoja_in,[(s,[(a,x,y) for a,x,y,_ in L]) for s,L in enumerate(por)]); print(len(J),'imagenes en',n,'hojas')
@@ -193,7 +195,7 @@ def iconos():
 def fondos():
     V=lista(); J=[(rgba(p),None) for _,p in V]; R,n=hojas(J); por=[[] for _ in range(n)]
     for i,s,x,y in R: por[s].append((i,J[i][0],x,y))
-    with Pool(8) as pool:
+    with Pool(cuantos(8, 1)) as pool:
         if modo=='prep': os.makedirs(U+'in',exist_ok=True); pool.map(hoja_in,[(s,[(a,x,y) for _,a,x,y in L]) for s,L in enumerate(por)]); print(len(V),'fondos',n,'hojas')
         else:
             B=dict(e for r in pool.imap_unordered(sale,list(enumerate(por))) for e in r); E=[]

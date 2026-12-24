@@ -4,8 +4,10 @@ celdas.pkl  iconos, botones y letras: cada celda con sus piezas y la huella que 
 bg.pkl      fondos enteros: mapas y pantallas [(nombre, colores RGB555 o -1 transparente)]"""
 import os, sys, pickle
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from multiprocessing import Pool
 import numpy as np
+from hilos import cuantos
 from extraer import lz, u16, u32, fnv
 OW=[[8,16,32,64],[16,32,32,64],[8,8,16,32]]; OH=[[8,16,32,64],[8,8,16,32],[16,32,32,64]]
 def walk(b,n,out):
@@ -126,7 +128,7 @@ def celdas_(src,sal):
     fs=[os.path.join(a,f).replace('\\','/') for a,_,ff in os.walk(src) for f in ff if f.endswith('.bin') and ('/Screen/' in a.replace('\\','/')+'/' or '/Map2D' in a.replace('\\','/'))]
     orden={n:i for i,n in enumerate(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'datos/pantallas.txt')).read().split('\n'))}; fs.sort(key=lambda f:(orden.get(f.split('/files/')[1],1<<30),f))   # de las celdas repetidas vale la primera
     H={}; celdas={}; tot=0
-    with Pool(8) as pool:
+    with Pool(cuantos(8, 1)) as pool:
         for R in pool.imap(job,fs,2):
             for n,P in R:
                 tot+=1; hs=[huella(p[6]) for p in P]; k=tuple((p[0]-P[0][0],p[1]-P[0][1],h) for p,h in zip(P,hs))

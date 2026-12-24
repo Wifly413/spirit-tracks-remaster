@@ -1,12 +1,14 @@
 """terreno.py <base 4x> <materiales> <salida>: el suelo de los pueblos y del tren y el anden, como los hacia Terreno.cs.
 
 Los colores, las manchas y las siluetas son de la DS (la version 4x); las pinceladas, de las laminas pintadas."""
-import os, sys
+import sys
 from pathlib import Path
 from multiprocessing import Pool
 import numpy as np
 from PIL import Image
 from scipy import ndimage as nd
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from hilos import cuantos
 
 S = lambda a, b, v: (lambda t: t * t * (3 - 2 * t))(np.clip((v - a) / (b - a), 0, 1))
 entero = lambda a: np.clip(np.floor(a + .5), 0, 255)
@@ -67,4 +69,4 @@ def una(h): return bosque(h) if h == BOSQUE else pieza(h)
 
 if __name__ == '__main__':
     a = tuple(map(Path, sys.argv[1:4])); a[2].mkdir(parents=True, exist_ok=True)
-    with Pool(min(6, os.cpu_count() or 1), arranca, a) as P: print(len(P.map(una, [*PIEZAS, BOSQUE], chunksize=1)), 'texturas de terreno en', a[2])
+    with Pool(cuantos(6, 1.2), arranca, a) as P: print(len(P.map(una, [*PIEZAS, BOSQUE], chunksize=1)), 'texturas de terreno en', a[2])
