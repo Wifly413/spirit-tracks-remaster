@@ -14,7 +14,7 @@ AQUI = Path(__file__).resolve().parent; REMASTER = AQUI.parent
 ROMS = {}   # huella SHA-1 de las ROM probadas -> nombre
 ROMS['dcb221a89acb894503a461c2c7d4cfdad9a06b68'] = 'Europa, Rev 1'
 MEZCLA = (('realesrgan-x4plus-anime', .65), ('realesr-animevideov3', .35)); SUAVE = (('realesr-animevideov3', 1),)   # suave: donde el primer modelo inventaba trazos
-PRADO = 'cde56b1bd1b0e686'; TERRENO = 2516; SUELTAS = 490; VIA = '70fd1d0a0e140df2'
+PRADO = 'cde56b1bd1b0e686'; TERRENO = 2516; SUELTAS = 490; VIA = '70fd1d0a0e140df2'; ANDEN = 'a73ab235b4b648dc'
 HILOS = max(1, min(8, (os.cpu_count() or 4) - 2))
 
 
@@ -90,7 +90,7 @@ def nucleo(a):
 
 def escenario(a):
     t = a.trabajo; B = t / 'textures'; sal = B / 'terreno'; D = AQUI / 'datos'; py = lambda p, *r: manda(sys.executable, p, *r)
-    py(AQUI / 'terreno.py', B, a.materiales, sal, t / f'sueltas/orig/{VIA}.png'); py(REMASTER / 'camino.py', sal); py(AQUI / 'escenario_c.py', B, sal, *nucleo(a))
+    py(AQUI / 'terreno.py', B, a.materiales, sal); py(AQUI / 'vias.py', sal, t / f'tex/orig/{ANDEN}.png', t / f'sueltas/orig/{VIA}.png'); py(REMASTER / 'camino.py', sal); py(AQUI / 'escenario_c.py', B, sal, *nucleo(a))
     py(AQUI / 'laminas.py', B, t / 'repite.json', D / 'laminas.json', a.materiales, sal); py(AQUI / 'vecinas.py', B, t / 'tex', sal); print(len(list(sal.glob('*.png'))), 'texturas en', sal)
 
 

@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage as nd
+import vias
 from extraer import M, PR, fnv, lz
 R5 = lambda x: (x & 31, x >> 5 & 31, x >> 10 & 31)
 u = lambda b, o, n=4: int.from_bytes(b[o:o + n], 'little')
@@ -111,7 +112,7 @@ def saca(src, sal):
         g, n, _, f = v[0]; a = np.asarray(Image.open(sal / 'orig' / f'{z}.png'))[..., 3]
         if n in D['detalle']: repite[z] = D['detalle'][n]; detalle[z] = {}
         elif f in (2, 3, 4, 5) and not a.all() and a.any() and n not in D['tal_cual']: figuras[z] = {'m': 'v' if n in D['modelo_v'] else 'a', 'c': 1}
-    for v in (VIA, SELLADA): detalle.pop(v)                               # la primera es de terreno.py; la otra sale de ella
+    for v in (VIA, SELLADA): detalle.pop(v)                               # las dos son de vias.py
     for n, x in (('figuras', figuras), ('detalle', detalle), ('repite', repite)): (sal / f'{n}.json').write_text(json.dumps(x))
     print(len(idx), 'texturas sueltas')
 
@@ -125,12 +126,9 @@ def ovalo(o, hd):
     return np.dstack([c * (1 - k) + borde * k, np.clip(d * 2 + .5, 0, 1) * 255]).round().clip(0, 255).astype(np.uint8)
 
 
-def sella(via, o):
-    """el mismo camino con los railes azules: el tono sale de la via sellada de la DS, y la luz, de la buena"""
-    a = np.asarray(via.convert('RGBA')).astype(float); r, g, b = a[..., 0], a[..., 1], a[..., 2]; k = np.clip(((r - b > 70) & (r > 150) & (a[..., 3] > 200)).mean(1) * 5 - 3.6, 0, 1)
-    H = len(a); y = np.arange(H) * 64 / H; k = (k * ((abs(y - 20) < 5) | (abs(y - 44) < 5)))[:, None, None]      # solo las filas de los dos railes
-    v = o[18:22].reshape(-1, 4)[:, :3].astype(float); osc, cla = v[v.sum(1).argmin()], v[v.sum(1).argmax()]; l = np.clip((g - 95) / 140, 0, 1)[..., None]; l = l * l
-    a[..., :3] = a[..., :3] * (1 - k) + (osc * np.clip(.55 + l * 3, 0, 1) + (cla - osc) * l) * k; return a.round().astype(np.uint8)
+def sella(v, o):
+    """la via sellada, trazada como la otra y con su mismo borde"""
+    a = vias.via(o.astype(float), vias.VIAS[SELLADA]); a[..., 3] = np.asarray(v.convert('RGBA'))[..., 3]; return np.clip(a + .5, 0, 255).astype(np.uint8)
 
 
 def letras(o, hd):
