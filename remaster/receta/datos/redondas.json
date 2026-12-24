@@ -83,5 +83,6 @@
   "373f92b57af5b78f": 1.05,
   "fa05d55c51e33498": 1.05,
   "25705b8535bcf7dd": 1.05
- }
+ },
+ "arena": {"lisa": "db0e1ea7711ac931", "orilla": "9d0970a70d3d9b8b", "piezas": {"9d0970a70d3d9b8b": ["arriba", "abajo"], "ce04cff3695ca1ba": ["arriba", "derecha"], "dff94ecc669acb77": [], "52fdd086fc4245d2": [], "bd28c730ef7667e4": [], "cb706f3aeb81e5a1": ["arriba"], "fa573f36cfa3f76a": []}}
 }

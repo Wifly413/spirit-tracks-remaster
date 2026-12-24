@@ -4,7 +4,7 @@ juntas.json     parejas [pared de arriba, pared de abajo] de la Torre: las linea
 recuadros.json  {huella: [x0, y0, x1, y1, difuminado]} en puntos de la DS: ese recuadro se calca de la DS, porque la 4x borro un rasgo
 rectas.json     dibujos de lineas rectas: los puntos de la DS, sin redondear
 esferas.json    un degradado limpio en vez de los escalones que inventaba la 4x
-redondas.json   bolas: los interruptores; aros {huella: [x, y]}: el centro de lo que tiene que acabar en un circulo; lisos {huella: s}: bordes que seguian los escalones de la DS
+redondas.json   bolas: los interruptores; aros {huella: [x, y]}: el centro de lo que tiene que acabar en un circulo; lisos {huella: s}: bordes que seguian los escalones de la DS; arena: los pozos y sus lados que se tocan
 dibujos.json    ojos e interruptores {huella: [suavidad (una, o una por figura), contorno, parte, ...]} en puntos de la DS: cada figura es [cx, cy, rx, ry], una curva por [x, y] ([x, y, 1] es una esquina) o {y: [figuras juntas], c: color, si es de uno solo}
 torre.json      {huella: [lados]} (0 izquierda, 1 abajo, 2 derecha, 3 arriba): la roca de la Torre llega al borde sin la raya del agrandado"""
 import json, os, sys
@@ -77,6 +77,28 @@ def velo(orig, sal, h, s=1.5, K=16):
     a = lee(orig / f'{h}.png')[..., :3]; n = len(a); k = np.fft.fftfreq(n) * n; i = np.r_[0:n // 2, -n // 2:0]; G = np.zeros((n * K, n * K, 3), complex)
     filtro = np.exp(-2 * (np.pi * s / n) ** 2 * (k[:, None] ** 2 + k[None] ** 2) - 1j * np.pi * (K - 1) / K * (k[:, None] + k[None]) / n)   # suaviza y deja cada punto de la DS en su sitio
     G[np.ix_(i, i)] = np.fft.fft2(a, axes=(0, 1)) * filtro[..., None]; guarda(sal / f'{h}.png', np.fft.ifft2(G, axes=(0, 1)).real * K * K)
+
+
+def lados_de(z, k, signo):
+    """el tono mas claro (1) o mas oscuro (-1) alrededor de cada punto, a punto y medio de la DS"""
+    from scipy import ndimage as nd
+    r = int(k * 1.6); q = nd.zoom(z, .25, order=1); q = (nd.maximum_filter if signo > 0 else nd.minimum_filter)(q, footprint=np.hypot(*np.mgrid[-r // 4:r // 4 + 1, -r // 4:r // 4 + 1]) <= r / 4)
+    return nd.zoom(q, (z.shape[0] / q.shape[0], z.shape[1] / q.shape[1]), order=1)
+
+
+def arena(orig, sal, L, W=512):
+    """los pozos de arena: las ondas de la 4x se cortaban de una pieza a otra. Los tonos de la DS sin escalones, el mismo corte de la orilla en los lados que se tocan y el grano de la arena lisa"""
+    n = 32; k = W // n; m = 4; g = lee(sal / f"{L['lisa']}.png")[..., :3]; g = g - np.dstack([gauss(g[..., i], k * .8) for i in range(3)])
+    corte = lee(orig / f"{L['orilla']}.png")[..., :3].mean(0); w = np.clip(1 - np.arange(n) / 5, 0, 1)[:, None, None]
+    for h, lados in L['piezas'].items():
+        o = lee(orig / f'{h}.png')[..., :3]                              # lados: arriba y abajo, el corte de izquierda a derecha; derecha, de abajo arriba
+        if 'arriba' in lados: o = o * (1 - w) + corte[None] * w
+        if 'abajo' in lados: o = o * (1 - w[::-1]) + corte[None] * w[::-1]
+        if 'derecha' in lados: v = w[::-1].transpose(1, 0, 2); o = o * (1 - v) + corte[::-1, None] * v
+        p = np.pad(o, ((m, m), (m, m), (0, 0)), mode='edge').repeat(k, 0).repeat(k, 1); a = np.dstack([gauss(p[..., i], k * .95) for i in range(3)])
+        z = a.mean(2); lo, hi = [gauss(q, k * .7) for q in (lados_de(z, k, -1), lados_de(z, k, 1))]; t = np.clip((z - lo) / (hi - lo + 5), 0, 1)   # cada onda, una pincelada: tono llano y borde definido
+        for _ in range(2): t = t + (t * t * (3 - 2 * t) - t) * .9
+        a = (a + (lo + (hi - lo) * t - z)[..., None])[m * k:-m * k, m * k:-m * k]; guarda(sal / f'{h}.png', np.dstack([a + g, np.full((W, W), 255.)]))
 
 
 def jarron(orig, sal, h, W=512, S=3):
@@ -169,4 +191,5 @@ if __name__ == '__main__':
     for h, c in J('redondas.json')['aros'].items(): aro(orig, sal, h, *c)
     for h, v in J('redondas.json')['lisos'].items(): liso(orig, sal, h, v)
     for h, v in J('dibujos.json').items(): dibujo(orig, sal, h, *v)
+    arena(orig, sal, J('redondas.json')['arena'])
     print('retoques puestos')

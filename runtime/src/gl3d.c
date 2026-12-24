@@ -1424,6 +1424,68 @@ static void round_find(const Poly *const *order, int n, const GlFrame *f) {
     }
     round_light(L);
 }
+/* The lights of a dark room and the round shadows are closed shapes with few sides (the DS's shadow volumes), and their outline
+ * showed it. The sides that turn (a wall) are curved along with the rim they share with the flat ends, so the shape stays closed;
+ * the ends stay flat. Each edge is bent once, from the walls' normals at its two corners. */
+typedef struct { const Vtx *v; float n[3]; } VolCorner;
+typedef struct { int a, b, face[4], nf; } VolEdge;
+#define VOL 512
+#define VOLN 10   /* (cut by the edges of the screen a side has more corners) */
+static int persp(const Poly *p);
+static int vol_corner(VolCorner *c, int *n, const Vtx *v) {
+    for (int i = 0; i < *n; i++) if (c[i].v->x == v->x && c[i].v->y == v->y && c[i].v->w == v->w) return i;
+    if (*n == VOL) return -1;
+    c[*n].v = v; c[*n].n[0] = c[*n].n[1] = c[*n].n[2] = 0; return (*n)++;
+}
+static int vol_edge(VolEdge *e, int *n, int a, int b, int face) {   /* face -1: only look */
+    if (a > b) { int t = a; a = b; b = t; }
+    int i = 0; while (i < *n && (e[i].a != a || e[i].b != b)) i++;
+    if (face < 0) return i < *n ? i : -1;
+    if (i == *n) { if (*n == VOL * 2) return -1; e[i].a = a; e[i].b = b; e[i].nf = 0; (*n)++; }
+    if (e[i].nf < 4) e[i].face[e[i].nf++] = face;
+    return i;
+}
+static void vol_at(const Vtx *v, const float *L, float *o) { o[0] = v->x / 4096.0f / L[0]; o[1] = v->y / 4096.0f / L[5]; o[2] = -v->w / 4096.0f; }
+static void round_volumes(const Poly *const *order, int n, const GlFrame *f) {
+    static VolCorner c[VOL]; static VolEdge e[VOL * 2]; static int host[VOL], at[VOL][VOLN]; static float fn[VOL][3]; static u8 wall[VOL];
+    const SceneCam *cam = &g_scene_cam[f->slot]; const float *L = cam->p; int nc = 0, ne = 0, nf = 0;
+    if (!g_round_models || g_compare_ds || g_game_ph || !cam->ok) return;
+    for (int i = 0; i < n; i++) {
+        const Poly *p = order[i]; if (((p->attr >> 4) & 3) != 3 || p->nv < 3 || p->nv > VOLN || !persp(p) || g_bendof[i] >= 0) continue;
+        if (nf == VOL) return;
+        float *m = fn[nf], o[VOLN][3]; m[0] = m[1] = m[2] = 0;
+        for (int k = 0; k < p->nv; k++) { if ((at[nf][k] = vol_corner(c, &nc, &p->v[k])) < 0) return; vol_at(&p->v[k], L, o[k]); }
+        for (int k = 0; k < p->nv; k++) { const float *a = o[k], *b = o[(k + 1) % p->nv]; for (int x = 0; x < 3; x++) m[x] += (a[(x + 1) % 3] - b[(x + 1) % 3]) * (a[(x + 2) % 3] + b[(x + 2) % 3]); }
+        if (unit3(m) < 1e-6f) continue;
+        for (int k = 0; k < p->nv; k++) { int a = at[nf][k], b = at[nf][(k + 1) % p->nv]; if (a != b && vol_edge(e, &ne, a, b, nf) < 0) return; }
+        host[nf] = i; wall[nf++] = 0;
+    }
+    for (int i = 0; i < ne; i++) for (int j = 0; j < e[i].nf; j++) for (int k = 0; k < j; k++) {   /* a wall: it turns a little into the next one */
+        const float *a = fn[e[i].face[j]], *b = fn[e[i].face[k]]; float d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        if (d > 0.5f && d < 0.998f) wall[e[i].face[j]] = wall[e[i].face[k]] = 1;
+    }
+    for (int i = 0; i < nf; i++) if (wall[i]) for (int k = 0; k < order[host[i]]->nv; k++) for (int x = 0; x < 3; x++) c[at[i][k]].n[x] += fn[i][x];
+    for (int i = 0; i < nc; i++) unit3(c[i].n);
+    for (int i = 0; i < nf; i++) for (int t = 0; t < order[host[i]]->nv - 2; t++) {
+        const Poly *p = order[host[i]]; int id[3] = { at[i][0], at[i][t + 1], at[i][t + 2] };
+        if (id[0] == id[1] || id[1] == id[2] || id[0] == id[2]) continue;
+        const Vtx v[3] = { p->v[0], p->v[t + 1], p->v[t + 2] }; float o[3][3], q[10][3] = {{0}};
+        Bend *b = round_add(host[i], &g_rnone, v, L, 0); if (!b) return;
+        for (int k = 0; k < 3; k++) vol_at(&v[k], L, o[k]);
+        for (int k = 0; k < 3; k++) {   /* (as in g_rcub: 3 + 2k and 4 + 2k are the points along the side from k to k + 1) */
+            int j = (k + 1) % 3, g = vol_edge(e, &ne, id[k], id[j], -1), bent = 0;
+            if (g < 0) bent = wall[i];   /* (the diagonal of a wall) */
+            else for (int z = 0; z < e[g].nf; z++) bent |= wall[e[g].face[z]] && e[g].nf > 1;
+            if (!bent) continue;
+            const float *nk = c[id[k]].n, *nj = c[id[j]].n; float dk = 0, dj = 0;
+            for (int x = 0; x < 3; x++) { dk += (o[j][x] - o[k][x]) * nk[x]; dj += (o[k][x] - o[j][x]) * nj[x]; }
+            for (int x = 0; x < 3; x++) { q[3 + 2 * k][x] = -dk * nk[x] / 3.0f; q[4 + 2 * k][x] = -dj * nj[x] / 3.0f; }
+        }
+        for (int x = 0; x < 3; x++) { for (int k = 3; k < 9; k++) q[9][x] += q[k][x] / 4.0f; }
+        for (int j = 0; j < RP; j++) for (int x = 0; x < 3; x++) { b->d[j][x] = 0; for (int k = 3; k < 10; k++) b->d[j][x] += g_rcub[j][k] * q[k][x]; }
+        for (int k = 0; k < 10; k++) { b->rgb[k][0] = (float)v[0].r; b->rgb[k][1] = (float)v[0].g; b->rgb[k][2] = (float)v[0].b; }
+    }
+}
 /* a cartoon shade's light may dip below its corners', but not past the darkest of the game's 32 shades: the ones before it may be
  * of any colour (Zelda's ghost has a bright green there, which showed as a patch on her hair) */
 static float g_shade_low;
@@ -1954,6 +2016,7 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
         g_firstcap = n + 1024;
     }
     round_find(order, n, f);
+    round_volumes(order, n, f);
     int nvtx = 0;
     for (int i = 0; i < n; i++) {
         int c = 0; for (int b = g_bendof[i]; b >= 0; b = g_bend[b].next) c += RV;
@@ -2174,6 +2237,7 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
                 for (int k = 0; k < p->nv; k++) { if (p->v[k].sx < bx0) bx0 = p->v[k].sx; if (p->v[k].sx > bx1) bx1 = p->v[k].sx; }
                 float bw = bx1 - bx0, bh = p->ymax - p->ymin;
                 float on = (bw <= 40 && bh <= 40 && bw * bh <= 1200) ? 1.0f : 0.0f;
+                if (!fmt && alpha > 27 && mode == 0 && p->v[0].r == 31 && p->v[0].g == 31 && p->v[0].b == 31) on = 0;   /* (Link's white silhouette in the dark isn't a light: its glow washed out his eyes) */
                 if (on != GS.glowon) { GS.glowon = on; qUniform1f(U.glowon, on); }
                 s_gmask(1);
             }

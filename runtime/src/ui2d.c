@@ -408,7 +408,13 @@ static void behind(u32 *dst, int k) {
         }
         if (!mine) continue;
         if (!other) for (int yy = 0; yy < k; yy++) memset(&dst[((size_t)y * k + yy) * W + (size_t)x * k], 0, (size_t)k * 4);   /* (nothing but the 3D here) */
-        else st[i] = 2;
+        else {
+            st[i] = 2;
+            /* over one flat colour (the black of a dark room, which isn't the 3D, up to where it ends) the rim goes too: it left white specks around the hearts */
+            u32 c = SRC(x, y); int flat = c == 0xFF000000u || !(c >> 24) || (!g_bg && c >> 24 == 255);
+            for (int j = -1; j < 2 && flat; j++) for (int l = -1; l < 2; l++) { int X = x + l, Y = y + j; if (X >= 0 && Y >= 0 && X < g_cw && Y < g_ch && !g_own[(size_t)Y * g_cw + X] && SRC(X, Y) != (c ? c : 0xFF000000u) && SRC(X, Y) >> 24) flat = 0; }
+            if (flat) { st[i] = 0; for (int yy = 0; yy < k; yy++) for (int xx = 0; xx < k; xx++) dst[((size_t)y * k + yy) * W + (size_t)x * k + xx] = c; }
+        }
     }
     for (int pass = 0; pass < 2 && !n; pass++)   /* starting places: free ones beside; without any, the rim itself */
         for (int y = 0; y < g_ch; y++) for (int x = 0; x < g_cw; x++) {

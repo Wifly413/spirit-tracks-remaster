@@ -240,6 +240,63 @@ static int joints_agree(const Poly *a, const Poly *b, const int map[4]) {
     }
     return n;
 }
+/* A shape drawn in one colour (Link's white silhouette in the dark; the volumes of the round shadows and of a dark room's
+ * lights) has no texture to tell its polygons apart: they all have one key (and another ID in each picture), and paired
+ * with the nearest they tore it. But a model's polygons are always sent in the same order, only some are left out (turned
+ * away): so the two lists are laid side by side in that order, as two texts are compared, the pairs being those that keep
+ * the most shape. */
+static int plain_colour(const Poly *p) { return !(p->tex >> 26 & 7) && p->nin >= 3; }
+#define ALIGN 256
+static u64 g_aligned[8]; static int g_naligned;
+static int aligned(const Poly *p) { if (plain_colour(p)) for (int d = 0; d < g_naligned; d++) if (g_aligned[d] == loose_key(p, 1)) return 1; return 0; }
+/* 0..1: how much a could be b, by the length of its sides in the world, which a turning arm keeps; far_: from where it would be */
+static float alike(const Poly *a, const Poly *b, const float *L, float far_) {
+    float dif = 0, all = 0; int n = b->nin;
+    far_ /= ((b->attr >> 4) & 3) == 3 ? 24.0f : 80.0f;   /* (the sides of a volume are all alike: there the place tells) */
+    if (far_ >= 1 || !same_view(a, b)) return 0;
+    for (int v = 0; v < n; v++) {
+        const Vtx *p = &a->in[v], *q = &a->in[(v + 1) % n], *t = &b->in[v], *u = &b->in[(v + 1) % n];
+        float x = (float)(p->x - q->x) / L[0], y = (float)(p->y - q->y) / L[5], z = (float)(p->w - q->w), l = sqrtf(x * x + y * y + z * z);
+        x = (float)(t->x - u->x) / L[0]; y = (float)(t->y - u->y) / L[5]; z = (float)(t->w - u->w);
+        float m = sqrtf(x * x + y * y + z * z); dif += fabsf(l - m); all += l + m;
+    }
+    float k = 1.0f - 4.0f * dif / (all + 1.0f) - far_;
+    return k > 0 ? k : 0;
+}
+static int align(const Rec *A, const Rec *B, unsigned char *taken) {
+    static int la[ALIGN], lb[ALIGN]; static float best[ALIGN + 1][ALIGN + 1], got[ALIGN][ALIGN], ca[ALIGN][2], cb[ALIGN][2]; u64 done[8], fk; int nd = 0, made = 0;
+    const float *L = g_scene_cam[B->gf.slot].p; g_naligned = 0;
+    if (!g_scene_cam[B->gf.slot].ok || L[0] == 0 || L[5] == 0) return 0;
+    for (int q = 0; q < B->n && nd < 8; q++) {
+        const Poly *f = &B->p[B->sub[q]]; int na = 0, nb = 0, old = !plain_colour(f);
+        if (old) continue;
+        fk = loose_key(f, 1);   /* (its ID is another in each picture) */
+        for (int d = 0; d < nd && !old; d++) old = done[d] == fk;
+        if (old) continue;
+        done[nd++] = fk;
+        float mx = 0, my = 0;   /* how much the whole moved */
+        for (int k = q; k < B->n && nb <= ALIGN; k++) if (plain_colour(&B->p[B->sub[k]]) && loose_key(&B->p[B->sub[k]], 1) == fk) { if (nb < ALIGN) lb[nb] = B->sub[k]; nb++; }
+        for (int k = 0; k < A->n && na <= ALIGN; k++) if (plain_colour(&A->p[A->sub[k]]) && loose_key(&A->p[A->sub[k]], 1) == fk) { if (na < ALIGN) la[na] = A->sub[k]; na++; }
+        if (nb < 4 || na < 4 || nb > ALIGN || na > ALIGN) continue;
+        g_aligned[g_naligned++] = fk;
+        for (int i = 0; i < nb; i++) { centre(&B->p[lb[i]], &cb[i][0], &cb[i][1]); mx += cb[i][0] / nb; my += cb[i][1] / nb; }
+        for (int i = 0; i < na; i++) { centre(&A->p[la[i]], &ca[i][0], &ca[i][1]); mx -= ca[i][0] / na; my -= ca[i][1] / na; }
+        for (int i = 0; i <= na; i++) best[i][nb] = 0;
+        for (int j = 0; j <= nb; j++) best[na][j] = 0;
+        for (int i = na - 1; i >= 0; i--) for (int j = nb - 1; j >= 0; j--) {
+            float g = got[i][j] = alike(&A->p[la[i]], &B->p[lb[j]], L, fabsf(cb[j][0] - ca[i][0] - mx) + fabsf(cb[j][1] - ca[i][1] - my)), m = best[i + 1][j] > best[i][j + 1] ? best[i + 1][j] : best[i][j + 1];
+            best[i][j] = g > 0 && g + best[i + 1][j + 1] >= m ? g + best[i + 1][j + 1] : m;
+        }
+        for (int i = 0, j = 0; i < na && j < nb;) {
+            if (got[i][j] > 0 && best[i][j] == got[i][j] + best[i + 1][j + 1]) {
+                const Poly *a = &A->p[la[i]], *b = &B->p[lb[j]]; int map[4]; corners(a, b, map);
+                for (int v = 0; v < b->nin; v++) { s32 k[4], to[4]; v4(&b->in[v], k); v4(&a->in[map[v]], to); joint_add(k, to); }
+                taken[la[i]] = 1; g_match[lb[j]] = la[i]; made++; i++; j++;
+            } else if (best[i + 1][j] >= best[i][j + 1]) i++; else j++;
+        }
+    }
+    return made;
+}
 static int g_link_off = -1;   /* PH_INTERPLINK=0 (tests): without any of it */
 static void match(const Rec *A, const Rec *B) {
     if (g_match_for[0] == A->serial && g_match_for[1] == B->serial) return;
@@ -270,8 +327,9 @@ static void match(const Rec *A, const Rec *B) {
      * two hands, the two knees): of the two, the one whose corners are where its neighbours' are. The order they were
      * sent in, used below, loses its place whenever one of the two pictures leaves out some that the other has. */
     if (g_link_off < 0) { const char *e = getenv("PH_INTERPLINK"); g_link_off = e && !atoi(e); }
+    g_naligned = 0;
     if (!g_link_off && joints_new(A->n + B->n)) {
-        int more = 1;
+        int more = 1; matched += align(A, B, taken);
         for (int turn = 0; turn < 10 && more; turn++) {
             more = 0;
             for (int q = 0; q < B->n; q++) {
@@ -311,7 +369,7 @@ static void match(const Rec *A, const Rec *B) {
         for (int k = 0; k < B->n; k++) {
             int i = B->sub[k];
             const Poly *b = &B->p[i];
-            if (!b->nin || g_match[i] >= 0) continue;
+            if (!b->nin || g_match[i] >= 0 || aligned(b)) continue;
             float bx, by; centre(b, &bx, &by);
             u64 want = pass ? loose_key(b, pass) : b->key;
             const u64 *kp = ka + (size_t)pass * na;
@@ -411,7 +469,7 @@ static Other *g_ob, *g_oa; static int g_obcap, g_oacap; static u32 g_link_for[2]
 /* the corners of a polygon the other picture hasn't got: the shared ones are known, the rest move as those do */
 static int follow(const Poly *p, Other *o) {
     int known = 0, has[4] = {0}; double mv[4] = {0};
-    if (p->nin < 3 || p->translucent || ((p->attr >> 16) & 31) != 31 || ((p->attr >> 4) & 3) == 3) return 0;
+    if (p->nin < 3 || ((p->translucent || ((p->attr >> 16) & 31) != 31 || ((p->attr >> 4) & 3) == 3) && !aligned(p))) return 0;
     float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
     for (int v = 0; v < p->nin; v++) {
         s32 k[4]; v4(&p->in[v], k);
@@ -603,6 +661,14 @@ static int render_pair(const Rec *A, const Rec *B, double t) {
                 Poly *m = &g_mix[nb++];
                 *m = A->p[j];
                 if (with && !put_followed(m, g_oa[j].at, 1, t, kpic)) continue;
+                if (aligned(m)) {   /* beside the one sent before it, with that one's ID: elsewhere it would be drawn over the rest of its shape */
+                    int at = -1; u64 key = loose_key(m, 1);
+                    for (int k = A->pos[j] - 1; k >= 0 && k > A->pos[j] - 200 && at < 0; k--) {
+                        int h = A->sub[k]; if (!g_amatched[h] || loose_key(&A->p[h], 1) != key) continue;
+                        for (int q = 0; q < nm; q++) if (g_mixp[q] < g_mix + B->n && g_match[g_mixp[q] - g_mix] == h) { at = q; break; }
+                    }
+                    if (at >= 0) { m->attr = (m->attr & ~(63u << 24)) | (g_mixp[at]->attr & 63u << 24); at++; memmove(&g_mixp[at + 1], &g_mixp[at], sizeof(Poly *) * (size_t)(nm - at)); g_mixp[at] = m; nm++; if (at < no) no++; continue; }
+                }
                 if (!pass) { memmove(&g_mixp[no + 1], &g_mixp[no], sizeof(Poly *) * (size_t)(nm - no)); g_mixp[no++] = m; nm++; }
                 else g_mixp[nm++] = m;
             }
