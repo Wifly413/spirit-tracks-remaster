@@ -5,12 +5,13 @@ recuadros.json  {huella: [x0, y0, x1, y1, difuminado]} en puntos de la DS: ese r
 rectas.json     dibujos de lineas rectas: los puntos de la DS, sin redondear
 esferas.json    un degradado limpio en vez de los escalones que inventaba la 4x
 redondas.json   bolas: los interruptores; aros {huella: [x, y]}: el centro de lo que tiene que acabar en un circulo
+dibujos.json    ojos e interruptores {huella: [suavidad (una, o una por figura), contorno, parte, ...]} en puntos de la DS: cada figura es [cx, cy, rx, ry] o una curva por [x, y] ([x, y, 1] es una esquina)
 torre.json      {huella: [lados]} (0 izquierda, 1 abajo, 2 derecha, 3 arriba): la roca de la Torre llega al borde sin la raya del agrandado"""
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from pathlib import Path
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 
 def lee(p): return np.asarray(Image.open(p).convert('RGBA')).astype(np.float64)
@@ -92,13 +93,30 @@ def jarron(orig, sal, h, W=512, S=3):
 
 
 def pinta(o, hay, partes, forma, W, s):
-    """cada parte (mascaras de lado N, multiplo de W) con los puntos de la DS que caen dentro de ella, en manchas suaves de s puntos"""
+    """cada parte (mascaras de lado N, multiplo de W) con los puntos de la DS que caen dentro de ella, en manchas suaves de s puntos (una s, o una por parte)"""
     N = len(forma); n = len(o); rgb = 0; suma = 0; chico = lambda m, n: m.reshape(n, N // n, n, N // n).mean((1, 3))
-    k = np.exp(-.5 * (((np.arange(W) + .5) * n / W)[:, None] - np.arange(n) - .5) ** 2 / s ** 2); sube = lambda z: np.einsum('ai,bj,ij...->ab...', k, k, z, optimize=True)
-    for m in partes:
-        p = (chico(m, n) ** 3 * hay + 1e-7 * hay)[..., None]; w = chico(m, W)[..., None]; rgb = rgb + w * sube(o[..., :3] * p) / np.maximum(sube(p), 1e-12); suma = suma + w
+    K = [np.exp(-.5 * (((np.arange(W) + .5) * n / W)[:, None] - np.arange(n) - .5) ** 2 / v ** 2) for v in (s if isinstance(s, list) else [s] * len(partes))]; sube = lambda z, k=K[0]: np.einsum('ai,bj,ij...->ab...', k, k, z, optimize=True)
+    for m, k in zip(partes, K):
+        p = (chico(m, n) ** 3 * hay + 1e-7 * hay)[..., None]; w = chico(m, W)[..., None]; rgb = rgb + w * sube(o[..., :3] * p, k) / np.maximum(sube(p, k), 1e-12); suma = suma + w
     fuera = sube(o[..., :3] * hay[..., None]) / np.maximum(sube(hay[..., None].astype(float)), 1e-12)
     return np.dstack([np.where(suma > .02, rgb / np.maximum(suma, .02), fuera), chico(forma, W) * 255])
+
+
+def figura(P, N, n=32):
+    """la figura, rellena, en una mascara de lado N"""
+    if not isinstance(P[0], list): y, x = (np.mgrid[:N, :N] + .5) * n / N; return (((x - P[0]) / P[2]) ** 2 + ((y - P[1]) / P[3]) ** 2 < 1).astype(np.float32)
+    q = np.array([p[:2] for p in P], float); pico = [len(p) > 2 for p in P]; m = len(q); t = np.linspace(0, 1, 24, endpoint=False)[:, None]; L = []
+    for i in range(m):                                                   # Catmull-Rom; en las esquinas la curva empieza y acaba sin mirar al otro lado
+        a, b, c, d = q[i - 1], q[i], q[(i + 1) % m], q[(i + 2) % m]; u = (c - b if pico[i] else (c - a) / 2); v = (c - b if pico[(i + 1) % m] else (d - b) / 2)
+        L.append((2 * t ** 3 - 3 * t ** 2 + 1) * b + (t ** 3 - 2 * t ** 2 + t) * u + (3 * t ** 2 - 2 * t ** 3) * c + (t ** 3 - t ** 2) * v)
+    im = Image.new('L', (N, N)); ImageDraw.Draw(im).polygon([tuple(p) for p in np.concatenate(L) * N / n - .5], fill=1); return np.asarray(im).astype(np.float32)
+
+
+def dibujo(orig, sal, h, s, forma, *partes, W=512, S=3):
+    """el dibujo de la DS con cada zona en su sitio y el borde limpio: cada parte tapa a las anteriores"""
+    o = lee(orig / f'{h}.png'); F = figura(forma, W * S); M = [F]
+    for P in partes: m = figura(P, W * S) * F; M = [k * (1 - m) for k in M] + [m]
+    guarda(sal / f'{h}.png', pinta(o, o[..., 3] > 127, M, F, W, s))
 
 
 def bola(orig, sal, h, W=512, S=3):
@@ -137,4 +155,5 @@ if __name__ == '__main__':
     for h in ('f35e8be83883b0f6', '09417a713931bb45', '346fe65d0efb72d1'): jarron(orig, sal, h)
     for h in J('redondas.json')['bolas']: bola(orig, sal, h)
     for h, c in J('redondas.json')['aros'].items(): aro(orig, sal, h, *c)
+    for h, v in J('dibujos.json').items(): dibujo(orig, sal, h, *v)
     print('retoques puestos')
