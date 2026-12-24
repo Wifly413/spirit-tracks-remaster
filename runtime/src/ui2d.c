@@ -172,11 +172,12 @@ static void see_note(void) {
 int ui2d_see_through(u32 *src, const u32 *lo, int W, u32 *wt) {
     if (!g_seen || W != g_seew || g_compare_ds) return 0;
     #define T15(c) (u16)(((c) >> 19 & 31) | ((c) >> 11 & 31) << 5 | ((c) >> 3 & 31) << 10)
-    int all = 0, ok = 0;
-    for (int i = 0; i < 192 * W; i++) if (!(g_see[i].raw & 0x8000) && src[i] >> 24) { all++; ok += T15(lo[i]) == fx_screen(&g_seefx, g_see[i].mix); }
+    int all = 0, ok = 0; u8 bar[192];   /* bar: a line of the cutscenes' black bars. The 3D isn't seen there, so nothing is laid over it (the message box had white specks where it met them) */
+    for (int y = 0; y < 192; y++) { int open = 0, black = 0; for (int x = 0; x < W && !open; x++) if (g_see[y * W + x].raw & 0x8000) { u32 c = src[y * W + x]; open = !(c >> 24); black += c == 0xFF000000u; } bar[y] = !open && black >= 16; }
+    for (int i = 0; i < 192 * W; i++) if (!bar[i / W] && !(g_see[i].raw & 0x8000) && src[i] >> 24) { all++; ok += T15(lo[i]) == fx_screen(&g_seefx, g_see[i].mix); }
     if (ok < 16 || ok * 10 < all * 6) return 0;   /* (something else is going on: left as it was) */
     for (int i = 0; i < 192 * W; i++) wt[i] = 0xFFFFFFFFu;
-    for (int y = 0; y < 192; y++) for (int x = 0; x < W; x++) {
+    for (int y = 0; y < 192; y++) for (int x = 0; x < W && !bar[y]; x++) {
         int i = y * W + x; if ((g_see[i].raw & 0x8000) || !(src[i] >> 24) || T15(lo[i]) != fx_screen(&g_seefx, g_see[i].mix)) continue;
         u16 c = fx_screen(&g_seefx, g_see[i].raw);
         src[i] = 0xFF000000u | (u32)((c & 31) * 255 / 31) << 16 | (u32)((c >> 5 & 31) * 255 / 31) << 8 | (u32)((c >> 10 & 31) * 255 / 31);

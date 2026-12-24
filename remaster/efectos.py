@@ -137,11 +137,24 @@ def materiales(ix):
     M['335228448446ca90'] = 2   # SeaB, el fondo del mar de la aldea
     return M
 
+# la cara de Zelda en forma de espíritu: el juego le anima la paleta, y cada ojo, ceja y boca se reconoce por su dibujo sin colores
+# (gl3d.c, tex_shape): 'forma huella' de zeld_eye.*, zeld_mayu*.* y zeld_mouth.*
+FORMAS = """
+a0d3cc86ed6bf78d e8938c8ffaa36c46  a3c38e32fcd38ab6 2f8c816912c5f26e  18702ab37415c57a 0118bfea1900f1d3  29fede9dc0240772 5aae25ec68fe2ce4
+a27a87e94e13e056 9340675b3da21a04  e900086c3f671f1b e8737b44355a3ec3  26d79b943dddbd70 ca34c9ae9f8e132e  83407bb68a2212ec 53e74569a76c306f
+75ba3e134b2d8dff 4f15b3493f7fc83c  5b8298edbe75c834 adf9e8d84d2f7595  1934c4fc4081f30a dae737db2bcfb077  62082de1b8788e3a 2933787b1c47f284
+7bf3d8435a4dbfc5 c309621664c56929  5d5ee8418285b7ca d465ed16cb8e7957  7c67c55c2340c473 995d3d2cc9afe716  8ff57fd5bf70eb9b cc783c26a032a2cf
+430a4a29b2a6f65d 2e8a1afbc895d186  dae4313f34e846a5 cfae9ead8caae574  9f664ed2e4be8fc9 492b8444957056f1  2106af831b53ccd5 6d4a772e6d4ebb2e
+9d24eed2a85f21bb 9851e91e7563575e  7a5f324bd0535b94 76bf5bfc9c60e56b  8e19d192d8a03a72 552a7a2c300da5f0  47ec55f819f15251 6e139c666f791056
+2819586e30ad407a 38b3bdf7210ecf52  35365bc10ebcdd8f 841eba4ac1450760  b7920039104a46b8 eb8a65c38edff9a5
+""".split()
+
 if __name__ == '__main__':
     fx = Path(sys.argv[1]) / 'fx'; fx.mkdir(exist_ok=True)
     agua().save(fx / 'agua.png'); brotes().save(fx / 'brotes.png'); suelo().save(fx / 'suelo.png')
     M = materiales(json.load(open(sys.argv[2] if len(sys.argv) > 2 else 'D:/STBuild/tex/indice.json')))
     # dibujos a los que el juego les anima la paleta: el motor usa el HD y lo tiñe (Zelda en forma de espíritu)
-    (fx / 'tintes.txt').write_text('0d481d540362b03a\n')
+    (fx / 'tintes.txt').write_text('0d481d540362b03a\nc698db4885e8bc1f\n')
+    (fx / 'formas.txt').write_text(''.join(f'{a} {b}\n' for a, b in zip(FORMAS[::2], FORMAS[1::2])))
     (fx / 'materiales.txt').write_text(''.join(f'{h} {m}\n' for h, m in sorted(M.items())))
     from collections import Counter; print(Counter(M.values()), '->', fx)

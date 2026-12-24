@@ -18,6 +18,6 @@ const TexRepl *texpack_builtin(u64 old_hash);        /* the pictures the port dr
 void texpack_reload(void);                           /* read the folder again (new and changed pictures) */
 int texpack_count(void); int texpack_waiting(void);  /* pictures in the folder / not read yet */
 int texpack_has(u64 hash);                           /* there is a picture for it, read or not */
-int texpack_tints(const u64 **h);                    /* the pictures whose colours the game animates (textures/fx/tintes.txt) */
+int texpack_tints(const u64 **h, const u64 **shape);  /* the pictures whose colours the game animates (textures/fx/tintes.txt, formas.txt) */
 int texpack_dumped(u64 hash);
 void texpack_dump(u64 hash, const u32 *argb, int w, int h);

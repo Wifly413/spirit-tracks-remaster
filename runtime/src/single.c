@@ -706,6 +706,10 @@ static int classify_top(const u32 *img, int *bx0, int *by0, int *bx1, int *by1) 
     return TOP_PICTURE;
 }
 
+static int black_share(const u32 *img) {   /* how much of a screen is black, in hundredths (100: all of it) */
+    int n = 0; for (int i = 0; i < 256 * 192; i++) n += ((img[i] >> 16) & 255) + ((img[i] >> 8) & 255) + (img[i] & 255) < 24;
+    return n * 100 / (256 * 192);
+}
 /* The message box of the other screen as a whole box. The game puts it at the
  * bottom of the top screen with its lower edge hidden by the DS's screen gap; over
  * the picture it needs that edge, so the box is completed by mirroring its own top
@@ -3155,6 +3159,37 @@ static void place_story(const u32 *top2d) {
     ROLE(R2D_UI, blit(g_cap, 256, 80, 0, 0, 256, 80, g_cw * 0.5f - 128.0f * st, m + ph + 0.5f * m, 256.0f * st, band, 256, 0, 0, 1));
 }
 
+/* Spirit Tracks' credits (story scenes 37 to 39, one for each answer given to Zelda): a drawn picture on the touch screen,
+ * the names going up the other one. As a field the names were in the corner map, over the picture, with the map's
+ * buttons, and the room the pictures hang in showed at the widescreen sides. Here the picture is whole at the left, as
+ * high as the window, and the names have the column beside it. */
+static int st_credits(void) {
+    if (g_game_ph || game_mode() != 2) return 0;
+    u32 s = rd32(0x027E09A4u);   /* (the scene as it was asked for: st_warp.c, EntranceInfo) */
+    if (s - 0x02000000u >= 0x400000u || !(rd8(s + 0xC) & 0xFF)) return 0;
+    int cs = rd8(s + 0xE) & 0xFF;
+    return cs >= 37 && cs <= 39;
+}
+static float g_cred_out;   /* 0 the picture and the names .. 1 the whole window (the camera leaves the last picture: a cutscene follows) */
+static void place_credits(const u32 *names) {
+    g_ctx_name = "credits";
+    float col = g_cw - g_ch * 4.0f / 3.0f; if (col < g_cw * 0.25f) col = g_cw * 0.25f;
+    float s = col / 256.0f, o = g_cred_out * g_cred_out * (3 - 2 * g_cred_out);
+    float pw = g_cw - col, ph = pw * 0.75f, cx = pw * 0.5f;
+    ph += (g_ch - ph) * o; cx += (g_cw * 0.5f - cx) * o; pw += col * o;
+    place_main_rect(0, cx, (g_ch - ph) * 0.5f, ph);
+    if (o > 0) { if (pw < g_cw) fill(pw, 0, g_cw - pw + 1, (float)g_ch, 0xFF000000u, 256, 0); return; }
+    fill(pw, 0, col + 1, (float)g_ch, 0xFF000000u, 256, 0);
+    extern int g_tf_fit; g_tf_fit = 1;
+    ROLE(R2D_UI, blit(names, 256, 192, 0, 0, 256, 192, pw, (g_ch - 192 * s) * 0.5f, col, 192 * s, 256, 0, 0, 0));
+    g_tf_fit = 0;
+    int n = (int)(26 * s), k = (int)(12 * s);   /* (the names come and go softly, and whole: there is no screen's edge here to cut them) */
+    for (int i = 0; i < n; i++) {
+        int a = i < k ? 256 : 256 * (n - i) / (n - k); float t = (g_ch - 192 * s) * 0.5f;
+        fill(pw, floorf(t) + i, col + 1, 1, 0xFF000000u, a, 0); fill(pw, ceilf(t + 192 * s) - 1 - i, col + 1, 1, 0xFF000000u, a, 0);
+    }
+}
+
 /* Spirit Tracks scenes shown as the DS's two halves even with the seam camera chosen: the upper screen's list alone
  * holds what matters and the two screens are one tall view, so the halves read as one picture (measured, twin-notes
  * 71): Malladus's beast (b_last2) is staged on the upper screen only; the lower list has Link and the floor, and a
@@ -3942,7 +3977,16 @@ void single_compose(void) {
          * (st_halves_scene) */
         /* (PH too: its lower screen's list has Link; the upper one's view cut him off) */
         if (g_seam_force_k >= 0) g_seam_k = g_seam_force_k;
-        if (!g_game_ph && !st_title && g_seam_cam && st_halves_scene()) one_cam = g_seam_cam = 0;
+        if (!g_game_ph && !st_title && g_seam_cam && st_halves_scene()) {
+            g_seam_cam = 0;
+            /* the talk before Malladus's last fight: the line where the halves meet cut his horns and the sky, and one
+             * camera, which merges both lists, shows him whole. The fight keeps the halves: they are two shots */
+            static u32 room; static u64 since; static int began;   /* (the fight begins when Link is first the player's to move) */
+            u64 st_ctl_frame(void);
+            if (gs_scene_key() != room) { room = gs_scene_key(); since = g_frames; began = 0; }
+            if (st_ctl_frame() > since + 30) began = 1;
+            one_cam = !began && course_is("b_last23");
+        }
         {   /* halves that aren't one camera (the shop's portrait over its counter): the
              * DS's two halves, until the scene changes (a new course or map) */
             extern int g_union_good; static int bad, off, good_seen; static u32 scene;
@@ -4116,13 +4160,21 @@ void single_compose(void) {
         int halted = gs_msg_halted();
         int made = 0, marking = 0, mark = kind == TOP_PICTURE && assist_mark_scene(&made, &marking);
         static int story_was;
-        int story = g_game_ph ? ph_story(top) : (kind == TOP_TEXT || kind == TOP_EMPTY) && st_story(a_top);
-        if (story && g_game_ph) place_story(story_was ? (a_top ? g_job_a2d : g_job_b2d) : NULL);   /* (the words' layers are drawn from the frame after) */
+        int credits = st_credits();
+        if (!credits) g_cred_out = 0;
+        else {   /* (the bars of a cutscene: the camera draws back from the last picture into the room, to the end) */
+            u16 wv; memcpy(&wv, &g_io9[0x44], 2);
+            if (g_cred_out > 0 || ((dc_a & 0x2000) && ((wv >> 8) > 8 || ((wv & 0xFF) < 184 && (wv & 0xFF) > (wv >> 8))))) g_cred_out += 1 / 45.0f;
+            if (g_cred_out >= 1) { g_cred_out = 1; credits = 0; }
+        }
+        int story = credits ? 0 : g_game_ph ? ph_story(top) : (kind == TOP_TEXT || kind == TOP_EMPTY) && st_story(a_top);
+        if (credits) place_credits(top);
+        else if (story && g_game_ph) place_story(story_was ? (a_top ? g_job_a2d : g_job_b2d) : NULL);   /* (the words' layers are drawn from the frame after) */
         else if (story) place_story(story_was ? (a_top ? g_job_a2d : g_job_b2d) : NULL);   /* (the same: from the first letter) */
         else if (mark) place_mark(top, made, marking);
         else { place_main(0); edge_cover(); st_bar_sides(); }
         story_was = story;
-        if (mark || story) {}
+        if (mark || story || credits) {}
         else if (kind == TOP_TEXT) {
             g_ctx_name = "field+text";
             /* the message box at the top of the picture, just under the hearts row and
@@ -4278,6 +4330,15 @@ void single_compose(void) {
                     }
         ROLE(R2D_UI, blit(mc, 256, 192, 0, 0, 256, 192, xr * s, y0 * s, 256 * s, 192 * s, 256, 0, 0, 1));
         g_touch_place = (Placed){xr * s, y0 * s, s, 256, 192, 1, 0};
+        g_touch_ok = 1;
+    } else if (!capture && (touch == 1 ? a_2d_coverage() > 70 : !a_has_3d) && black_share(top) == 100 && black_share(g_job_touch) >= 50) {
+        /* A QUESTION ON BLACK (saving before the last fight): nothing on the upper screen, a box and its answers on the
+         * other: that one alone, whole, instead of two empty frames side by side */
+        g_ctx_name = "menu";
+        float s = (float)g_ch / 192.0f * 0.92f, x = (g_cw - 256 * s) * 0.5f, y = (g_ch - 192 * s) * 0.5f;
+        fill(0, 0, (float)g_cw, (float)g_ch, 0xFF000000u, 256, 0);
+        ROLE(R2D_UI, blit(g_job_touch, 256, 192, 0, 0, 256, 192, x, y, 256 * s, 192 * s, 256, 0, 0, 0));
+        g_touch_place = (Placed){x, y, s, 256, 192, 1, 0};
         g_touch_ok = 1;
     } else if (!capture && (touch == 1 ? a_2d_coverage() > 70 : !a_has_3d)) {
         /* TWO-PANE MENU (Collection, ...): both screens are menu panels. One menu

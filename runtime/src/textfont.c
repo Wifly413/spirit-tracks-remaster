@@ -144,7 +144,12 @@ static int match_glyph(const u32 *s, int sw, int cx, int cy, int cw, int ch, con
     /* 1: every full pixel of the letter in one colour, unlike most clear pixels of its cell; 0 not; -1 outside */
     int x0 = ox + t->x + g->left, y0 = oy + t->y;
     if (x0 < cx || y0 < cy || x0 + g->cw > cx + cw || y0 + g->chh > cy + ch) return -1;
-    u32 c3 = 0; int n3 = 0, nclear = 0, ndiff = 0, full = (1 << g->bpp) - 1;
+    u32 c3 = 0; int n3 = 0, nclear = 0, ndiff = 0, full = (1 << g->bpp) - 1, cnt[16] = {0}, most = 0;
+    /* (Spirit Tracks' credits have a font of their own whose body is another value, the highest one only a grey of its
+     * edges, and not in every letter: those were left in the DS's drawing, the others came out in the grey) */
+    for (int j = 0; j < g->chh; j++) for (int i = 0; i < g->cw; i++) cnt[ds_px(g, i, j)]++;
+    for (int v = 1; v <= full; v++) if (!most || cnt[v] > cnt[most]) most = v;
+    if (!cnt[full]) full = most;
     for (int j = 0; j < g->chh; j++)
         for (int i = 0; i < g->cw; i++) {
             if (ds_px(g, i, j) != full) continue;
@@ -158,14 +163,37 @@ static int match_glyph(const u32 *s, int sw, int cx, int cy, int cw, int ch, con
         for (int i = 0; i < g->gw && i < g->cw; i++)
             if (!ds_px(g, i, j)) { nclear++; ndiff += s[(y0 + j) * sw + x0 + i] != c3; }
     if (nclear && ndiff * 4 < nclear * 3) return 0;
+    if (nclear && most != full && cnt[most] >= 2 * n3) {   /* the body's colour, if the one found is a blend of it and what is behind */
+        u32 body = 0, back = 0; int nb = 0, ok = 1;
+        for (int j = 0; j < g->chh && ok; j++)
+            for (int i = 0; i < g->gw && i < g->cw; i++) {
+                int v = ds_px(g, i, j); u32 p = s[(y0 + j) * sw + x0 + i];
+                if (!v) back = p; else if (v == most) { if (!nb++) body = p; else if (p != body) { ok = 0; break; } }
+            }
+        for (int sh = 0; sh < 24 && ok; sh += 8) {
+            int a = (back >> sh) & 255, m = (c3 >> sh) & 255, z = (body >> sh) & 255;
+            if (m < (a < z ? a : z) || m > (a < z ? z : a)) ok = 0;
+        }
+        if (ok && nb) c3 = body;
+    }
     *col = c3;
     return 1;
+}
+/* the credits (single.c place_credits): a smaller font of the game's is drawn smaller (the headings), and a line is found by
+ * all of its letters: headings share a word ("... PROGRAMMING"), and by its end a new one was found where the last one was */
+int g_tf_fit;
+/* the credits write each line over an older one's canvas: what is left of that isn't in the picture any more */
+static u64 stale_before(u32 canvas) {
+    u64 nw = 0; if (!g_tf_fit) return 0;
+    for (int i = 0; i < g_ngl; i++) if (g_gl[i].canvas == canvas && g_gl[i].frame > nw) nw = g_gl[i].frame;
+    return nw > 30 ? nw - 30 : 0;
 }
 /* where the canvas's letters are in this picture (crop): its offset, or 0 */
 static int locate(const u32 *s, int sw, int cx, int cy, int cw, int ch, u32 canvas, int *ox, int *oy) {
     /* the letters of this canvas, newest first, at most 24 */
     int idx[24], n = 0;
-    for (int i = g_ngl - 1; i >= 0 && n < 24; i--) if (g_gl[i].canvas == canvas) idx[n++] = i;
+    u64 nw = stale_before(canvas);
+    for (int i = g_ngl - 1; i >= 0 && n < 24; i--) if (g_gl[i].canvas == canvas && g_gl[i].frame >= nw) idx[n++] = i;
     if (!n) return 0;
     u32 chg = (u32)g_gl[idx[0]].frame * 64 + (u32)n;   /* (this canvas's own letters: those of another are no reason to look again) */
     Where *w = NULL, *old = &g_where[0];
@@ -180,21 +208,30 @@ static int locate(const u32 *s, int sw, int cx, int cy, int cw, int ch, u32 canv
     if (!ng) return 0;
     /* (a letter just written isn't in the picture yet: that it is missing says nothing about the place. Before, a message
      * being typed out kept losing its place and showed the DS's letters until a third of a second after its end) */
-    #define FRESH(k) (g_gl[idx[k]].frame + 5 > g_frames)
+    #define FRESH(k) (!g_tf_fit && g_gl[idx[k]].frame + 5 > g_frames)
     if (w && w->had) {
         int good = 0, bad = 0; u32 col;
-        for (int k = 0; k < n && good + bad < 6; k++) {
+        for (int k = 0; k < n && good + bad < (g_tf_fit ? 24 : 6); k++) {
             if (!g[k].cw) continue;
             int r = match_glyph(s, sw, cx, cy, cw, ch, &g_gl[idx[k]], &g[k], w->ox, w->oy, &col);
             if (r > 0) good++; else if (r == 0 && !FRESH(k)) bad++;
         }
-        if (good && good >= bad * 2) { w->found = 1; w->frame = g_frames; *ox = w->ox; *oy = w->oy; return 1; }
+        if (good && good >= bad * (g_tf_fit ? 4 : 2)) { w->found = 1; w->frame = g_frames; *ox = w->ox; *oy = w->oy; return 1; }
     }
     if (w && !w->found && g_frames < w->retry && w->change == chg) return 0;   /* (not here a moment ago, nothing new) */
     /* searched for: the newest letter with ink that the picture must show by now (else the newest), its first full pixel against every pixel of the picture */
-    int r0 = -1, i0 = 0, j0 = 0;
+    /* (not by its full stops while it has letters: three dots were "found" on any three dark specks, the rest of the message
+     * outside the picture, and a message that ended in "..." kept the DS's letters) */
+    int r0 = -1, i0 = 0, j0 = 0, big = 0; u8 ink[24];
+    for (int k = 0; k < n; k++) {
+        ink[k] = 0;
+        if (g[k].cw) for (int j = 0; j < g[k].chh; j++) for (int i = 0; i < g[k].cw; i++) if (ds_px(&g[k], i, j) && ink[k] < 200) ink[k]++;
+        big += ink[k] > 9;
+    }
+    #define SPECK(k) (big && ink[k] <= 9)
     for (int pass = 0; pass < 2 && r0 < 0; pass++) for (int k = 0; k < n && r0 < 0; k++) {
-        if (!g[k].cw || (!pass && FRESH(k))) continue;
+        if (!g[k].cw || (!pass && FRESH(k)) || SPECK(k)) continue;
+        if (g_tf_fit && !pass && g_gl[idx[k]].ch < 128 && strchr("gjpqy,", g_gl[idx[k]].ch)) continue;   /* (their tails are cut off by the line's canvas) */
         int full = (1 << g[k].bpp) - 1;
         for (int j = 0; j < g[k].chh && r0 < 0; j++)
             for (int i = 0; i < g[k].cw; i++) if (ds_px(&g[k], i, j) == full) { r0 = k; i0 = i; j0 = j; break; }
@@ -219,13 +256,14 @@ static int locate(const u32 *s, int sw, int cx, int cy, int cw, int ch, u32 canv
             int tx = x - (t0->x + g[r0].left + i0), ty = y - (t0->y + j0);
             u32 col;
             if (match_glyph(s, sw, cx, cy, cw, ch, t0, &g[r0], tx, ty, &col) <= 0) continue;
-            int good = 1, bad = 0;
-            for (int k = 0; k < n && good + bad < 8; k++) {
-                if (k == r0 || !g[k].cw) continue;
+            int good = 1, bad = 0, out = 0;
+            for (int k = 0; k < n && good + bad < (g_tf_fit ? 24 : 8); k++) {
+                if (k == r0 || !g[k].cw || SPECK(k)) continue;
                 int r = match_glyph(s, sw, cx, cy, cw, ch, &g_gl[idx[k]], &g[k], tx, ty, &col);
-                if (r > 0) good++; else if (r == 0 && !FRESH(k)) bad++;
+                if (r > 0) good++; else if (r < 0) out++; else if (!FRESH(k)) bad++;
             }
-            if (bad * 3 > good || good < (ng < 3 ? ng : 3)) continue;
+            if (out > good) continue;
+            if (bad * (g_tf_fit ? 4 : 3) > good || good < (ng < 3 ? ng : big && big < 3 ? big : 3)) continue;
             if (!w) { w = old; }
             *w = (Where){s, canvas, tx, ty, 1, g_frames, 0, chg, 1};
             *ox = tx; *oy = ty;
@@ -269,11 +307,21 @@ int tf_prepare(const u32 *s, int sw, int cx, int cy, int cw, int ch, const u32 *
         { static int dbg = -1; if (dbg < 0) dbg = getenv("PH_TFLOG") != NULL;
           if (dbg && g_frames % 30 == 0) fprintf(stderr, "[tf]   canvas %08x located %d at %d,%d\n", cvs[c], lok, lok ? ox : 0, lok ? oy : 0); }
         if (!lok) continue;
+        u32 line = 0; int first = np;   /* (its colour) */
+        u64 nw = stale_before(cvs[c]);
         for (int i = 0; i < g_ngl && np < TF_MAX; i++) {
             const TfGlyph *t = &g_gl[i];
-            if (t->canvas != cvs[c] || !tf_has_char(t->ch)) continue;
+            if (t->canvas != cvs[c] || t->frame < nw || !tf_has_char(t->ch)) continue;
             DsGlyph g; u32 col;
-            if (!ds_glyph(t->font, t->ch, &g) || match_glyph(s, sw, cx, cy, cw, ch, t, &g, ox, oy, &col) <= 0) continue;
+            if (!ds_glyph(t->font, t->ch, &g)) continue;
+            int r = match_glyph(s, sw, cx, cy, cw, ch, t, &g, ox, oy, &col);
+            if (r > 0) line = col;
+            else if (!r && g_tf_fit && line) col = line;   /* (a letter its neighbour lies over) */
+            else continue;
+            if (g_tf_fit) {   /* (two canvases may hold the same heading: once is enough) */
+                int k = 0; while (k < np && !(g_pl[k].ch == t->ch && fabsf(g_pl[k].pen - (ox + t->x - cx)) < 2 && fabsf(g_pl[k].y - (oy + t->y - cy)) < 2)) k++;
+                if (k < np) continue;
+            }
             if (!cl) {   /* this picture's copy */
                 Clean *old = &g_clean[0];
                 for (int k = 0; k < 8; k++) {
@@ -292,6 +340,10 @@ int tf_prepare(const u32 *s, int sw, int cx, int cy, int cw, int ch, const u32 *
             int x0 = ox + t->x + g.left - cx, y0 = oy + t->y - cy;
             for (int j = 0; j < g.chh; j++) for (int ii = 0; ii < g.cw; ii++) if (ds_px(&g, ii, j)) cl->mask[(y0 + j) * cw + x0 + ii] = 1;
             g_pl[np++] = (TfPlaced){(float)(ox + t->x - cx), (float)(y0), (float)g.left, (float)g.gw, (float)g.adv, (float)g.chh, (float)g.base, col, t->ch};
+        }
+        if (g_tf_fit) {   /* a line has one colour, its letters' most common one (a tail may be of the grey of the edges only) */
+            int best = 0; for (int i = first; i < np; i++) { int k = 0; for (int q = first; q < np; q++) k += g_pl[q].col == g_pl[i].col; if (k > best) { best = k; line = g_pl[i].col; } }
+            for (int i = first; i < np; i++) g_pl[i].col = line;
         }
     }
     { static int dbg = -1; if (dbg < 0) dbg = getenv("PH_TFLOG") != NULL;
@@ -327,10 +379,10 @@ float g_tf_em = 12.6f, g_tf_base = 0.0f;
 void tf_draw(u32 *dst, int dw, int dh, int pitch, float k, const TfPlaced *p, int n) {
     if (!tt_init()) return;
     { static int env = -1; if (env < 0) { const char *e = getenv("PH_TFEM"); if (e) g_tf_em = (float)atof(e); e = getenv("PH_TFBASE"); if (e) g_tf_base = (float)atof(e); env = 1; } }
-    float em = g_tf_em * k;
     int asc, desc, gap; stbtt_GetFontVMetrics(&g_tt, &asc, &desc, &gap);
     for (int i = 0; i < n; i++) {
         const TfPlaced *q = &p[i];
+        float em = g_tf_em * k * (g_tf_fit && q->base < 14 ? q->base / 14.0f : 1);   /* (14: the talk's font) */
         /* the DS letter's middle and baseline */
         float mx = (q->pen + q->left + q->gw * 0.5f) * k;
         float by = (q->y + q->base + g_tf_base) * k;

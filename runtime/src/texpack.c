@@ -112,8 +112,8 @@ static void want(Slot *s, int early) {   /* early: after all the others */
 int texpack_waiting(void) { pthread_mutex_lock(&g_mx); int n = g_qn + g_busy; pthread_mutex_unlock(&g_mx); return n; }
 int texpack_count(void) { return g_count; }
 int texpack_has(u64 h) { Slot *s = slot(h, 0); return s && __atomic_load_n(&s->state, __ATOMIC_RELAXED) && s->state != S_BAD; }
-static u64 g_tints[16]; static int g_ntints;
-int texpack_tints(const u64 **h) { *h = g_tints; return g_ntints; }
+static u64 g_tints[64], g_shapes[64]; static int g_ntints;   /* (shape 0: known by its looks alone) */
+int texpack_tints(const u64 **h, const u64 **shape) { *h = g_tints; *shape = g_shapes; return g_ntints; }
 static void drop(TexRepl *r) { if (!r || !r->rgba) return; stbi_image_free(r->rgba); r->rgba = NULL; }
 static void trim(double idle) {   /* the pictures not used for `idle` seconds (time, not frames: a loaded state takes those back) */
     double now = host_seconds();
@@ -173,6 +173,9 @@ static void scan(void) {
         char path[1300]; snprintf(path, sizeof path, "%sfx/tintes.txt", dir);
         FILE *f = fopen(path, "r"); unsigned long long h; g_ntints = 0;
         if (f) { while (g_ntints < 16 && fscanf(f, "%llx", &h) == 1) g_tints[g_ntints++] = h; fclose(f); }
+        unsigned long long z; snprintf(path, sizeof path, "%sfx/formas.txt", dir);   /* and the ones known by their drawing: "shape hash" */
+        f = fopen(path, "r");
+        if (f) { while (g_ntints < 64 && fscanf(f, "%llx %llx", &z, &h) == 2) { g_shapes[g_ntints] = z; g_tints[g_ntints++] = h; } fclose(f); }
     }
     if (g_count) LOG(0, "texture pack: %d replacement textures in %s\n", g_count, dir);
 }

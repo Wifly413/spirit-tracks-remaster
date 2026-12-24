@@ -938,6 +938,7 @@ static int g_walk_frames_recent(void) { return g_walk_last && g_frames - g_walk_
 #define ACT_GAP 8   /* (frames standing before the tap; 4 lost the tap at full speed) */
 static struct { int on, verb, wait, throw_; u32 ref; u64 until; float x, y, z; } g_act; static u32 g_act_carry;
 static u64 g_ctl_frame;   /* the last frame Link's touch control ran its no-stylus branch */
+u64 st_ctl_frame(void) { return g_ctl_frame; }   /* (single.c: whether the player has had Link yet) */
 void hle_st_no_touch_orig(Cpu *c);
 /* the harness's "call FN R0 R1 R2" (tests only): a game function called from Link's own control, in the game's
  * context, to put a test into a state a save has already passed (a door opened long ago). Here in the button layer,

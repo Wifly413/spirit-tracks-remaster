@@ -17,6 +17,7 @@ REJILLA = [(i, j, N - i - j) for i in range(N + 1) for j in range(N + 1 - i)]   
 ARISTA = 95                                                               # grados: más cerrado que esto es un canto
 PICO = .64                                                                # la punta de un cono: todas sus caras caen más de 50 grados
 RUEDA = ('wheel', 'whl', 'tire')                                          # las ruedas son hexágonos: aquí todo el contorno es curvo
+HINCHA = 'hincha'                                                         # el juego lo infla: sus caras se buscan por la textura, sin mirar cuánto han crecido
 OBJETO = 62                                                               # en lo fabricado: un tubo de seis lados es redondo; una caja, no
 
 # (archivo, modelo, materiales que se dejan planos: los ojos van pegados delante de la cara)
@@ -80,7 +81,7 @@ MODELOS = [('Player/link/loco.bin', 'link_L_model', ('eye', 'mayu', 'sheath')),
            ('Npc/PSEM.bin', 'p_blin', ()),
            ('Npc/SZRD.bin', 'SZRD', ()),
            ('Npc/FRBS.bin', 'kabuto', ()),
-           ('Npc/ICBS.bin', 'ICBS', ()),
+           ('Npc/ICBS.bin', 'ICBS', (), ARISTA, HINCHA),                  # Alentor: la barriga crece varias veces
            ('Npc/WTBS.bin', 'WTBS', ('eye',)),
            ('Npc/FIMA.bin', 'FIMA', ()),
            # Extra (Astra): Ferrus y props/enemigos limpios
@@ -312,7 +313,7 @@ def texturas(indice, ar, b, n, de=('',)):
 def uno(tarea):
     """los triángulos de un modelo, como van en el archivo"""
     _, _, num, caras, mats, fijos, corte = tarea; tri = []
-    for uv, P, Q, fijo, t, mat in malla(caras, mats, fijos, *corte):
+    for uv, P, Q, fijo, t, mat in malla(caras, mats, fijos, *corte[:1]):
         if np.linalg.norm(np.cross(P[1] - P[0], P[2] - P[0])) < 1e-7: continue
         pl = np.array(REJILLA) / N @ P; d = (Q - pl) @ ejes(P).T
         lad = [np.linalg.norm(P[(i + 1) % 3] - P[i]) for i in range(3)]
@@ -324,8 +325,8 @@ def uno(tarea):
 def escribe(raiz, sal, indice):
     """'MOD4', n; por triángulo (la estructura Round de gl3d.c): s,t de las 3 esquinas (6 s16), sus números (3 u16) y el modelo (u16),
     los 3 lados y 15 x 3 desplazamientos (f32, en tamaño de reposo), si es plano (1) o de una rueda (2) y el material (2 u16) y las 3 esquinas en reposo (9 f32);
-    después, cuántas texturas y, de cada una, su huella (u64) y el modelo que la lleva (u32, con 65536 más si es la de sus ruedas, y 4 bytes a cero), en orden"""
-    tri = []; vistos = {}; tex = []; tarea = []
+    después, cuántas texturas y, de cada una, su huella (u64) y el modelo que la lleva (u32, con 65536 más si es la de sus ruedas, y 1 si el juego lo infla), en orden"""
+    tri = []; vistos = {}; tex = []; tarea = []; hincha = set()
     for ar, nom, fijos, *corte in MODELOS:
         ruta = os.path.join(raiz, ar)
         try: L = nsbmd.de_archivo(ruta)
@@ -339,16 +340,17 @@ def escribe(raiz, sal, indice):
                 continue
             if len({tuple(np.round(v * 4096 / 3).astype(int)) for c in caras for v in c.p}) > 1024: print('AVISO: demasiadas esquinas', ar, n); continue
             num = len(vistos); vistos[firma] = n, num; assert num < 1024
-            if corte and (ar.startswith('MapObj') or len(caras) < 60):          # (las figuras grandes no se confunden, y algunas cambian de color)
+            if corte and (ar.startswith('MapObj') or len(caras) < 60 or HINCHA in corte):          # (las figuras grandes no se confunden, y algunas cambian de color)
                 T = texturas(indice, ar, nsbmd.lz10(open(ruta, 'rb').read()), n); tex += [(h, num) for h in T]
                 if not T: print('AVISO: sin texturas', ar, n)
             tex += [(h, 65536 + num) for h in texturas(indice, ar, nsbmd.lz10(open(ruta, 'rb').read()), n, RUEDA)] if any(k in m for m in mats for k in RUEDA) else []
+            if HINCHA in corte: hincha.add(num)
             tarea.append((ar, n, num, caras, mats, fijos, corte))
     with ProcessPoolExecutor(max(1, min(8, (os.cpu_count() or 4) - 2))) as ex:
         for (ar, n, _, caras, *_), t in zip(tarea, ex.map(uno, tarea)): tri += t; print(ar, n, len(caras), 'caras ->', len(t))
     os.makedirs(sal, exist_ok=True)
     with open(os.path.join(sal, 'modelos.bin'), 'wb') as f:
-        f.write(b'MOD4' + struct.pack('<I', len(tri)) + b''.join(tri) + struct.pack('<I', len(set(tex))) + b''.join(struct.pack('<QII', h, m, 0) for h, m in sorted(set(tex))))
+        f.write(b'MOD4' + struct.pack('<I', len(tri)) + b''.join(tri) + struct.pack('<I', len(set(tex))) + b''.join(struct.pack('<QII', h, m, m in hincha) for h, m in sorted(set(tex))))
     print(len(vistos), 'modelos,', len(tri), 'triangulos')
 
 
