@@ -104,7 +104,7 @@ def detalle(a):
     t = a.trabajo; B = t / 'textures'; sal = B / 'terreno'; D = AQUI / 'datos'; extra = ['--prado', sal / f'{PRADO}.png']; n = nucleo(a); extra += ['--nucleo', *n] if n else []
     for lista, donde in (('detalle.json', sal), ('calcos.json', t / 'calcos')): manda(sys.executable, AQUI / 'detalle.py', B, t / 'tex', t / 'repite.json', D / lista, donde, *extra)
     manda(sys.executable, AQUI / 'retoques.py', B, t / 'tex', t / 'repite.json', D, sal, t / 'calcos')
-    manda(sys.executable, REMASTER / 'bordes.py', sal); manda(sys.executable, AQUI / 'halos.py', t / 'tex', t / 'repite.json', D / 'halos.json', sal); n = len(list(sal.glob('*.png')))
+    manda(sys.executable, REMASTER / 'bordes.py', sal); manda(sys.executable, AQUI / 'halos.py', t / 'tex', t / 'repite.json', D / 'halos.json', sal); manda(sys.executable, AQUI / 'objetos.py', t / 'tex', D / 'objetos.json', sal); n = len(list(sal.glob('*.png')))
     if n != TERRENO: sys.exit(f'Han salido {n} texturas de {TERRENO}.')
     print(n, 'texturas en', sal)
 
