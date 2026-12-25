@@ -19,7 +19,7 @@ Está hecho sobre [ST-PC-Recomp](https://github.com/LinkFarore/ST-PC-Recomp), de
 
 ## Qué falta
 
-- Las salas del modo multijugador no se han revisado.
+- Los escenarios del modo multijugador se han mirado uno a uno, pero no se ha jugado ninguna partida.
 - Nadie ha jugado esta versión de principio a fin.
 - La ROM americana no se ha probado con las texturas nuevas.
 - Crearlo solo se ha probado en el PC de desarrollo.
