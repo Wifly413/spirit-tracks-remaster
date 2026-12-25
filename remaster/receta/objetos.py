@@ -4,7 +4,7 @@ Cada objeto se dibuja una vez, por figuras y en puntos de la DS, y se pone en to
 la DS tiene ahi; lo unico nuevo es el contorno limpio. Cada figura tapa a las anteriores:
   [cx, cy, rx, ry]  elipse        [[x, y], ...]  curva cerrada ([x, y, 1] es una esquina)     "r" [x0, y0, x1, y1]  rectangulo
   "l" [[x, y], ...] con "a"  linea de ese grueso (abierta)     "h" [punta x, y, arranque x, y, ancho, curva]  hoja     "y" [figuras]  juntas
-y en las que son un objeto: "s" suavidad (dos numeros: a lo ancho y a lo alto), "c" color si es de uno solo, "t" cuanto tapa
+y en las que son un objeto: "s" suavidad (dos numeros: a lo ancho y a lo alto), "c" color si es de uno solo, "t" cuanto tapa, "queda" si ahi no se toca
 "tela" pone un tejido de esa fuerza
 Un objeto: {"en": {huella: [cuanto se corre a la derecha, y abajo]}, "caja": [x0, y0, x1, y1], "s": suavidad, "hueco": 1 si fuera de las figuras es transparente, "f": [figuras]}
 "bordes" {huella: s}: antes de nada, el recorte de la lamina entera sin escalones ni halo"""
@@ -78,16 +78,17 @@ def pinta(o, a, ob, dx, dy):
     def baja(m, v): return m.reshape(m.shape[0] // v, v, m.shape[1] // v, v).mean((1, 3))
     F = [f if isinstance(f, dict) else {'f': f} for f in ob['f']]; M = [figura(f, caja, k) * f.get('t', 1) for f in F]; tapa = np.ones_like(M[0]); V = [0] * len(M)
     for i in range(len(M) - 1, -1, -1): V[i] = M[i] * tapa; tapa = tapa * (1 - M[i])
-    r = 0; suma = 0
+    r = 0; suma = 0; nuevo = 0; ya = np.zeros((h * z, w * z, 3), np.float32); ya[:H0 * z, :W0 * z] = a[Y * z:(Y + H0) * z, X * z:(X + W0) * z, :3]
     for f, v in zip(F, V):
         c = baja(v, z * S)[..., None] ; m = baja(v, S)[..., None]
-        if 'c' in f: col = np.array(f['c'], np.float32)
+        if 'queda' in f: col = ya
+        elif 'c' in f: col = np.array(f['c'], np.float32)
         else:
             s = f.get('s', ob.get('s', .62)); sx, sy = s if isinstance(s, list) else (s, s); p = (c[..., 0] ** 3 * hay + 1e-7 * hay)[..., None]; ky, kx = nucleo(h, h * z, sy), nucleo(w, w * z, sx)
             sube = lambda q: np.einsum('ai,bj,ijc->abc', ky, kx, q, optimize=True); col = sube(o[..., :3] * p) / np.maximum(sube(p), 1e-12)
         if 'tela' in f: i, j = np.mgrid[:h * z, :w * z] / z; col = col + (f['tela'] * np.sin(2 * np.pi * (j * .9 + i * .45)) * np.sin(2 * np.pi * i * 1.5))[..., None]
-        r = r + m * col; suma = suma + m
-    n = r.shape[:2]; v = E.ruido(*n, .5 * z / 8, 31) * .6 + E.ruido(*n, 1.6 * z / 8, 32) * .7; r = r + v[..., None] * 3.2 * suma      # el grano de las demas
+        r = r + m * col; suma = suma + m; nuevo = nuevo + (0 if 'queda' in f else m)
+    n = r.shape[:2]; v = E.ruido(*n, .5 * z / 8, 31) * .6 + E.ruido(*n, 1.6 * z / 8, 32) * .7; r = r + v[..., None] * 3.2 * nuevo      # el grano de las demas
     corta = lambda g: g[:H0 * z, :W0 * z]; q = a[Y * z:(Y + H0) * z, X * z:(X + W0) * z]; r, suma = corta(r), corta(suma); dentro = np.clip(suma, 0, 1); color = r / np.maximum(suma, 1e-3)
     if ob.get('hueco'):                                                  # el color sigue por fuera del recorte, para que el borde no coja otro tono
         from scipy import ndimage as nd
