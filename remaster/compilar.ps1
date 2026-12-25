@@ -1,10 +1,11 @@
-# Compila el remaster (Spirit Tracks Europa Rev 1) con las herramientas portables de D:\STBuild.
+# Compila el remaster (Spirit Tracks Europa Rev 1) con las herramientas que dejo remaster\crear.ps1
+# en C:\STRemaster (o en D:\STBuild, si existe; -Work elige otra carpeta).
 #   pwsh remaster\compilar.ps1            solo recompila lo que ha cambiado
 #   pwsh remaster\compilar.ps1 -Traducir  vuelve a extraer y traducir la ROM (tras cambiar recomp\)
 # Para crearlo todo desde cero (herramientas, juego y texturas): remaster\crear.ps1.
 # Sin -Rom, la ROM se lee de ..\rom\st-eur1.nds. Nada derivado del juego se guarda dentro del repositorio
 # salvo en dist\, que git ignora. No compartas el programa resultante: lleva codigo del juego.
-param([string]$Work = 'D:\STBuild', [string]$Rom, [string]$Salida, [switch]$Traducir)
+param([string]$Work = $(if (Test-Path 'D:\STBuild\python') { 'D:\STBuild' } else { "$env:SystemDrive\STRemaster" }), [string]$Rom, [string]$Salida, [switch]$Traducir)
 $ErrorActionPreference = 'Stop'
 $Repo = Split-Path -Parent $PSScriptRoot
 if (-not $Rom) { $Rom = Join-Path (Split-Path -Parent $Repo) 'rom\st-eur1.nds' }
@@ -85,5 +86,5 @@ try { Invoke-Checked 'La compilacion' { mingw32-make -s -j $jobs SHELL=cmd.exe }
 
 $Out = if ($Salida) { $Salida } else { "$Repo\dist\remaster" }
 New-Item -ItemType Directory -Force $Out | Out-Null
-Copy-Item "$B\st-remaster.exe", "$Sdl\bin\SDL2.dll", "$Repo\docs\CONTROLS.txt" $Out -Force
+Copy-Item "$B\st-remaster.exe", "$Sdl\bin\SDL2.dll", "$Repo\docs\CONTROLS.txt", "$Repo\docs\CONTROLES.txt" $Out -Force
 'Listo en {0:n0} s: {1}' -f ((Get-Date) - $t).TotalSeconds, "$Out\st-remaster.exe"

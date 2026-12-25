@@ -1,12 +1,12 @@
 # Spirit Tracks Remaster (en desarrollo)
 
-> **Sin terminar.** Se puede jugar, pero faltan texturas y pruebas, y puede tener fallos. Todavía no hay una descarga lista para jugar.
+> **Sin terminar.** Se puede jugar, pero falta probarlo a fondo y puede tener fallos. No hay una descarga lista para jugar: lo creas tú en tu PC, a partir de tu copia del juego.
 
 *The Legend of Zelda: Spirit Tracks* en PC con texturas, menús, luz y sombras mejoradas. La idea es que se vea como el juego de Nintendo DS, pero mejor: el mismo dibujo, los mismos colores y el mismo estilo.
 
 Está hecho sobre [ST-PC-Recomp](https://github.com/LinkFarore/ST-PC-Recomp), de LinkFarore, que es quien llevó el juego a PC. Su guía original está en [docs/README-ST-PC-Recomp.md](docs/README-ST-PC-Recomp.md).
 
-**Necesitas tu propia copia del juego.** Este repositorio no lleva la ROM, ni texturas, ni sonido, ni texto del juego. Todo eso se crea en tu PC a partir de tu ROM. No compartas lo que se cree: contiene material del juego. Este proyecto no tiene relación con Nintendo.
+**Necesitas tu propia copia del juego.** Este repositorio no lleva la ROM ni texturas, sonido o texto del juego: todo eso se crea en tu PC a partir de tu ROM. Las únicas imágenes del juego son las capturas de la guía original. No compartas lo que se cree: contiene material del juego. Este proyecto no tiene relación con Nintendo.
 
 ## Qué cambia
 
@@ -20,8 +20,9 @@ Está hecho sobre [ST-PC-Recomp](https://github.com/LinkFarore/ST-PC-Recomp), de
 ## Qué falta
 
 - Los escenarios del modo multijugador se han mirado uno a uno, pero no se ha jugado ninguna partida.
-- Nadie ha jugado esta versión de principio a fin.
-- La ROM americana no se ha probado con las texturas nuevas.
+- Nadie ha jugado esta versión de principio a fin. Si ves algo raro, [cuéntalo aquí](https://github.com/Wifly413/spirit-tracks-remaster/issues/new/choose).
+- Solo funciona con la ROM europea (Rev 1) y en Windows.
+- Parte de la versión 0.9.4 de ST-PC-Recomp; lo que ha llegado después aún no está incorporado.
 - Crearlo solo se ha probado en el PC de desarrollo.
 
 ## Cómo crearlo en tu PC
@@ -42,12 +43,14 @@ Si se corta, vuelve a lanzarlo: las herramientas no se descargan otra vez. Si Wi
 
 Desde la consola, con PowerShell 7, hace lo mismo `pwsh remaster\crear.ps1 -Rom "C:\ruta\juego.nds"`; con `-Salida` y `-Work` eliges las carpetas.
 
+`BUILD-WINDOWS.bat` y [docs/BUILDING.md](docs/BUILDING.md) son del proyecto original y no crean el remaster.
+
 ### Por partes
 
-- `remaster\compilar.ps1` solo compila; vale tras cambiar el código.
+- `remaster\compilar.ps1` solo compila; vale tras cambiar el código, cuando ya has creado el remaster una vez y conservas la carpeta de trabajo. Con `-Rom` le dices dónde está tu juego.
 - `remaster\receta\crear.py` solo hace las texturas, los modelos, los menús, los mapas y los iconos. Al abrirlo, sus primeras líneas explican cada paso.
 
-Los controles están en [docs/CONTROLS.txt](docs/CONTROLS.txt).
+Los controles están en [docs/CONTROLES.txt](docs/CONTROLES.txt).
 
 ## Licencia
 

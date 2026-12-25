@@ -1,11 +1,14 @@
-name: Idea or request
-description: Something the port could do better
+name: Idea
+description: Algo que el remaster podría hacer mejor
 labels: [enhancement]
 body:
+  - type: markdown
+    attributes:
+      value: El remaster busca verse como el juego de DS, pero mejor. No se cambian los dibujos, los colores ni el estilo.
   - type: textarea
     id: idea
     attributes:
-      label: The idea
-      description: What would you like, and where in the game does it matter?
+      label: La idea
+      description: Qué te gustaría y en qué parte del juego.
     validations:
       required: true
