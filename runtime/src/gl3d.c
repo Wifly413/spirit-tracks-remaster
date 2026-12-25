@@ -1059,7 +1059,10 @@ typedef struct { u64 tex; u32 model, swells; } RoundTex;   /* a texture a model 
 #define WHEEL 0x10000u
 static Corner *g_corner[RMAX]; static u32 g_cornerat;
 static int g_rfirst[RMAX + 1]; static u8 g_rworn[RMAX], g_rswells[RMAX]; static RoundTex *g_rtex; static int g_nrtex;   /* each model's triangles; whether its textures are known */
-static Round *g_round; static int g_nround; static int *g_rhash; static int g_rmask;
+static Round *g_round; static int g_nround; static int *g_rhash; static int g_rmask;   /* g_rhash: the first with those texture coordinates */
+typedef struct { float l[3], g; u16 v[3], model; } Form;   /* its sides over their sum, the sum, its corners: next to each other, thousands are looked through for a picture */
+static Form *g_rform;
+static int *g_rnext, *g_rskip;       /* the next one with the same coordinates, in order, and the next of another model; -1: none. (Thousands share theirs: a plain colour is one point of a picture) */
 static u8 g_rtri[RV]; static u8 g_rw[RP][3], g_rcorner[3]; static float g_rcub[RP][10];   /* the small triangles; the points' weights; the three corners */
 static int *g_first, *g_count, g_firstcap;   /* each polygon's corners in the buffer */
 int g_round_models = 1;
@@ -1083,10 +1086,15 @@ static void round_load(void) {
     for (int i = 0; i < g_nrtex; i++) if (g_rtex[i].model < RMAX) { g_rworn[g_rtex[i].model] = 1; g_rswells[g_rtex[i].model] = g_rtex[i].swells != 0; }
     if (!g_nround) return;
     for (g_rmask = 1024; g_rmask < g_nround * 4; g_rmask *= 2) {}
-    g_rhash = malloc((size_t)g_rmask * sizeof(int)); if (!g_rhash) { g_nround = 0; return; }
+    g_rhash = malloc((size_t)g_rmask * sizeof(int)); g_rnext = malloc((size_t)g_nround * 2 * sizeof(int)); if (!g_rhash || !g_rnext) { g_nround = 0; return; }
+    g_rskip = g_rnext + g_nround; if (!(g_rform = malloc((size_t)g_nround * sizeof *g_rform))) { g_nround = 0; return; }
+    for (int i = 0; i < g_nround; i++) { const float *l = g_round[i].side; float g = l[0] + l[1] + l[2]; for (int k = 0; k < 3; k++) { g_rform[i].l[k] = l[k] / g; g_rform[i].v[k] = g_round[i].v[k] & 1023; } g_rform[i].g = g; g_rform[i].model = g_round[i].model; }
     for (int i = 0; i < g_rmask; i++) g_rhash[i] = -1;
     g_rmask--;
-    for (int i = 0; i < g_nround; i++) { u32 h = round_key(g_round[i].uv, 0); while (g_rhash[h & g_rmask] >= 0) h++; g_rhash[h & g_rmask] = i; }
+    for (int i = g_nround - 1; i >= 0; i--) {   /* (backwards: each goes before the ones already there) */
+        u32 h = round_key(g_round[i].uv, 0); while (g_rhash[h & g_rmask] >= 0 && memcmp(g_round[g_rhash[h & g_rmask]].uv, g_round[i].uv, sizeof g_round[i].uv)) h++;
+        int j = g_rnext[i] = g_rhash[h & g_rmask]; g_rskip[i] = j >= 0 && g_round[j].model == g_round[i].model ? g_rskip[j] : j; g_rhash[h & g_rmask] = i;
+    }
     int at[RN + 1][RN + 1], k = 0, c = 0;
     for (int i = 0; i <= RN; i++) for (int j = 0; j <= RN - i; j++) { g_rw[k][0] = (u8)i; g_rw[k][1] = (u8)j; g_rw[k][2] = (u8)(RN - i - j); at[i][j] = k++; }
     for (k = 0; k < RP; k++) {   /* (of a cubic: the corners, two points along each side, the middle) */
@@ -1141,23 +1149,26 @@ static void round_corners(const Round *m, const Vtx *v) {
         else if (!vnear(&c->v, &v[k])) c->bad = 1;   /* (two of them in the picture) */
     }
 }
-static int round_agrees(const Round *m, const Vtx *v) {   /* corners already placed: -1 one is elsewhere, else how many coincide */
-    int n = 0;
-    if (!g_corner[m->model]) return 0;
-    for (int k = 0; k < 3; k++) { const Corner *c = &g_corner[m->model][m->v[k] & 1023]; if (c->at != g_cornerat || c->bad) continue; if (!vnear(&c->v, &v[k])) return -1; n++; }
+static int round_agrees(const Form *m, const Vtx *v, int r) {   /* corners already placed (v's from r on): -1 one is elsewhere, else how many coincide */
+    int n = 0; const Corner *at = g_corner[m->model];
+    if (!at) return 0;
+    for (int k = 0; k < 3; k++) { const Corner *c = &at[m->v[k]]; if (c->at != g_cornerat || c->bad) continue; if (!vnear(&c->v, &v[(r + k) % 3])) return -1; n++; }
     return n;
 }
 /* the triangles of the picture that could be one of a model's */
-typedef struct { int host; Vtx v[3]; s16 uv[6]; u8 done, half, nfit; u16 fit[6]; } Piece;   /* half: 1, 2 of a polygon of four corners; fit: the models it could be of */
+typedef struct { int host, may, nmay; Vtx v[3]; s16 uv[6]; u8 done, half, nfit; u16 fit[6]; } Piece;   /* half: 1, 2 of a polygon of four corners; fit: the models it could be of */
 static Piece *g_piece; static int g_npiece, g_piececap;
-static int round_known(const s16 *uv) {
-    for (int r = 0; r < 3; r++) for (u32 h = round_key(uv, r); g_rhash[h & g_rmask] >= 0; h++) {
+typedef struct { int round, turn; float err, size; } May;   /* a triangle of a model a piece could be, from its corner `turn` on (may, nmay: the piece's) */
+static May *g_may; static int g_maycap;
+static int round_first(const s16 *uv, int r) {   /* the first with these texture coordinates from corner r on, or -1 */
+    for (u32 h = round_key(uv, r); g_rhash[h & g_rmask] >= 0; h++) {
         const Round *m = &g_round[g_rhash[h & g_rmask]]; int same = 1;
         for (int k = 0; k < 6 && same; k++) same = m->uv[k] == uv[(2 * r + k) % 6];
-        if (same) return 1;
+        if (same) return g_rhash[h & g_rmask];
     }
-    return 0;
+    return -1;
 }
+static int round_known(const s16 *uv) { return round_first(uv, 0) >= 0 || round_first(uv, 1) >= 0 || round_first(uv, 2) >= 0; }
 static u64 round_tex(const Poly *p, const GlFrame *f) {
     static struct { u32 key, pltt; u64 h, at; } memo[64];
     u32 key = p->tex & 0x3FF0FFFFu, k = ((key * 2654435761u) ^ (p->pltt * 40503u)) >> 26;
@@ -1263,16 +1274,16 @@ static void round_find(const Poly *const *order, int n, const GlFrame *f) {
         Piece *p = &g_piece[i]; const s16 *uv = p->uv; p->nfit = 0;
         u8 hit[RMAX / 8] = {0}; int nhit = 0, lastm = -1;
         for (int r = 0; r < 3; r++)
-            for (u32 h = round_key(uv, r); g_rhash[h & g_rmask] >= 0; h++) {
-                const Round *m = &g_round[g_rhash[h & g_rmask]]; int same = 1;
+            for (int j = round_first(uv, r), to, md = -1; j >= 0; j = to) {
+                const Round *m = &g_round[j]; to = g_rskip[j];
                 if (hit[m->model >> 3] & (1u << (m->model & 7))) continue;
-                for (int k = 0; k < 6 && same; k++) same = m->uv[k] == uv[(2 * r + k) % 6];
-                if (!same) continue;
+                if (md != m->model) { if (!round_wears(m, order[p->host], f)) continue; md = m->model; }
+                to = g_rnext[j];
                 Vtx v[3] = { p->v[r], p->v[(r + 1) % 3], p->v[(r + 2) % 3] };
                 float o[3][3], len[3], q = round_shape(v, L, o, len), g = m->side[0] + m->side[1] + m->side[2], err = 0;
                 if (q <= 0) continue;
                 for (int k = 0; k < 3; k++) err += fabsf(len[k] / q - m->side[k] / g);
-                if (err < 0.1f && round_wears(m, order[p->host], f)) { hit[m->model >> 3] |= (u8)(1u << (m->model & 7)); votes[m->model]++; nhit++; lastm = m->model; if (p->nfit < 6) p->fit[p->nfit++] = m->model; }
+                if (err < 0.1f) { hit[m->model >> 3] |= (u8)(1u << (m->model & 7)); votes[m->model]++; nhit++; lastm = m->model; if (p->nfit < 6) p->fit[p->nfit++] = m->model; }
             }
         if (nhit == 1) uniq[lastm]++;
     }
@@ -1294,31 +1305,45 @@ static void round_find(const Poly *const *order, int n, const GlFrame *f) {
     if (!any_active) return;
     /* first the polygons only one triangle of an active model can be; from them, neighbour by neighbour, the ones two could be (the
      * left leg and the right), told apart by the corners already placed; last (turn 2) what is left, without placing it */
+    int nmay = 0;
     for (int turn = 0, placed = 1; turn < 3; turn += turn != 1 || !placed) {
     placed = 0;
     for (int i = 0; i < g_npiece; i++) {
         Piece *p = &g_piece[i]; const s16 *uv = p->uv; if (p->done) continue;
-        const Round *best = NULL; float berr = 1e9f, bsize = 1; int nfit = 0, a1 = -2, a2 = -2; Vtx bv[3]; const Round *fit[4];
-        for (int r = 0; r < 3; r++)
-            for (u32 h = round_key(uv, r); g_rhash[h & g_rmask] >= 0; h++) {
-                const Round *m = &g_round[g_rhash[h & g_rmask]]; int same = 1;
-                if (!active[m->model]) continue;
-                for (int k = 0; k < 6 && same; k++) same = m->uv[k] == uv[(2 * r + k) % 6];
-                if (!same) continue;
+        if (!turn) {   /* (which ones by its shape: the same in every turn) */
+            p->may = nmay;
+            for (int r = 0; r < 3; r++) {
+                int j = round_first(uv, r); if (j < 0) continue;
                 Vtx v[3] = { p->v[r], p->v[(r + 1) % 3], p->v[(r + 2) % 3] };
-                float o[3][3], len[3], q = round_shape(v, L, o, len), g = m->side[0] + m->side[1] + m->side[2], err = 0;
-                if (q <= 0) continue;
-                for (int k = 0; k < 3; k++) err += fabsf(len[k] / q - m->side[k] / g);
-                /* a joint stretches its triangles as it bends; a polygon of something else with the same texture
-                 * coordinates would have another shape and another size */
-                float sz = msize[m->model], big = g_rswells[m->model] ? 12.0f : 2.2f;
-                if (err > (g_rswells[m->model] ? 1.2f : 0.9f) || (err > 0.1f && sz > 0 && (q / g < sz * 0.3f || q / g > sz * big))) continue;
-                if (!round_wears(m, order[p->host], f)) continue;
-                int a = round_agrees(m, v);
-                if (nfit < 4) fit[nfit] = m; nfit++; if (a > a1) { a2 = a1; a1 = a; } else if (a > a2) a2 = a;
-                err += (a < 0 ? 2.0f : -0.5f * a);
-                if (err < berr) { berr = err; best = m; bsize = q / g; memcpy(bv, v, sizeof v); }
+                float o[3][3], len[3], q = round_shape(v, L, o, len); if (q <= 0) continue;
+                for (int k = 0; k < 3; k++) len[k] /= q;
+                for (int to, md = -1; j >= 0; j = to) {
+                    int model = md >= 0 && j < g_rfirst[md + 1] ? md : g_rform[j].model; to = g_rskip[j];
+                    if (!active[model]) continue;
+                    if (md != model) { if (!round_wears(&g_round[j], order[p->host], f)) continue; md = model; }
+                    to = g_rnext[j];
+                    const float *l = g_rform[j].l; float err = 0, g = g_rform[j].g, sz = msize[model], big = g_rswells[model] ? 12.0f : 2.2f;
+                    for (int k = 0; k < 3; k++) err += fabsf(len[k] - l[k]);
+                    /* a joint stretches its triangles as it bends; a polygon of something else with the same texture
+                     * coordinates would have another shape and another size */
+                    if (err > (g_rswells[model] ? 1.2f : 0.9f) || (err > 0.1f && sz > 0 && (q / g < sz * 0.3f || q / g > sz * big))) continue;
+                    if (nmay == g_maycap) { int c = g_maycap ? g_maycap * 2 : 8192; May *a = realloc(g_may, (size_t)c * sizeof *a); if (!a) return; g_may = a; g_maycap = c; }
+                    g_may[nmay++] = (May){ j, r, err, q / g };
+                }
             }
+            p->nmay = nmay - p->may;
+        }
+        const Round *best = NULL; float berr = 1e9f, bsize = 1; int nfit = p->nmay, a1 = -2, a2 = -2, br = 0; const Round *fit[4];
+        if (!nfit || (turn == 0 && nfit > 1)) continue;
+        for (int k = 0; k < nfit; k++) {
+            const May *y = &g_may[p->may + k];
+            int a = round_agrees(&g_rform[y->round], p->v, y->turn); float err = y->err;
+            if (k < 4) fit[k] = &g_round[y->round];
+            if (a > a1) { a2 = a1; a1 = a; } else if (a > a2) a2 = a;
+            err += (a < 0 ? 2.0f : -0.5f * a);
+            if (err < berr) { berr = err; best = &g_round[y->round]; bsize = y->size; br = y->turn; }
+        }
+        Vtx bv[3] = { p->v[br], p->v[(br + 1) % 3], p->v[(br + 2) % 3] };
         if (!best || (turn == 0 && nfit > 1) || (turn == 1 && (a1 < 1 || a1 == a2))) continue;
         if (berr < 0.02f && berr >= 0) { sum[best->model] += bsize; nsum[best->model]++; }
         if (!round_add(p->host, best, bv, L, 0)) return;
