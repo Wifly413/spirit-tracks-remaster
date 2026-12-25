@@ -19,8 +19,7 @@ Está hecho sobre [ST-PC-Recomp](https://github.com/LinkFarore/ST-PC-Recomp), de
 
 ## Qué falta
 
-- Los cielos, los resplandores y parte del agua siguen con una calidad más baja.
-- Quedan rayas finas en la roca del Templo del Fuego.
+- Las salas del modo multijugador no se han revisado.
 - Nadie ha jugado esta versión de principio a fin.
 - La ROM americana no se ha probado con las texturas nuevas.
 - Crearlo solo se ha probado en el PC de desarrollo.

@@ -119,13 +119,14 @@ static const char *k_poly_vs =
     "layout(location=0) in vec4 a_pos;\n"     /* screen x, y (DS pixels), depth, w */
     "layout(location=1) in vec3 a_col;\n"
     "layout(location=2) in vec2 a_st;\n"
+    "layout(location=4) in vec3 a_own; out vec3 v_own;\n"   /* a seam (D_SEAM): the polygon's own place in its picture, how near its side */
     "layout(location=3) in vec3 a_pp;\n"     /* the vertex before the divide (clip x, y, w): the sun's shadows are worked out there */
     "uniform vec2 u_size;\n"
     "uniform int u_light; uniform vec4 u_lm[3];\n"   /* the sun's view (the shadow map's pass) */
     "out vec3 v_col; out vec2 v_st; noperspective out float v_z; out vec3 v_pp;\n"
     "void main() {\n"
     "  float w = max(a_pos.w, 1.0);\n"
-    "  v_col = a_col; v_st = a_st; v_z = a_pos.z; v_pp = a_pp;\n"
+    "  v_col = a_col; v_st = a_st; v_z = a_pos.z; v_pp = a_pp; v_own = a_own;\n"
     "  if (u_light != 0) { vec4 p = vec4(a_pp, 1.0); gl_Position = vec4(dot(u_lm[0], p), dot(u_lm[1], p), dot(u_lm[2], p), 1.0); return; }\n"
     "  gl_Position = vec4((a_pos.x / u_size.x * 2.0 - 1.0) * w, (a_pos.y / u_size.y * 2.0 - 1.0) * w, 0.0, w);\n"
     "}\n";
@@ -134,6 +135,7 @@ static const char *k_poly_fs =
     "#version 330 core\n"
     "#extension GL_ARB_sample_shading : enable\n"   /* (gl_SampleMask: a cut-out's edge covers part of a pixel) */
     "in vec3 v_col; in vec2 v_st; noperspective in float v_z; in vec3 v_pp;\n"
+    "in vec3 v_own; uniform sampler2D u_propia; uniform vec2 u_junta, u_lado; uniform vec4 u_borde; uniform ivec4 u_rect2; uniform int u_corta; float g_junta = 0.0;\n"   /* (u_junta: the smaller version of each picture two DS texels wide) */
     "layout(location=0) out vec4 o0;\n"
     "layout(location=1) out vec4 o1;\n"
     "layout(location=2) out vec4 o2;\n"   /* light that glows (the glow pass): see-through polygons' bright colours */
@@ -289,9 +291,10 @@ static const char *k_poly_fs =
     "        bvec2 whole = bvec2(rx && fract(float(u_strect.x) / 16.0 / ts.x) == 0.0 && fract(float(u_strect.z) / 16.0 / ts.x) == 0.0, ry && fract(float(u_strect.y) / 16.0 / ts.y) == 0.0 && fract(float(u_strect.w) / 16.0 / ts.y) == 0.0);\n"   /* (a whole tile that repeats runs on into the next one) */
     "        if (!all(whole)) { dx *= k; dy *= k; }\n"
     "        vec2 m = vec2(0.5 * clamp(min(length(dx * sz), length(dy * sz)), 1.0, 8.0)) / sz;\n"
+    "        if (u_corta != 0) m = 0.5 * clamp(max(abs(dx * sz), abs(dy * sz)), 1.0, 32.0) / sz;\n"
     "        vec2 a = vec2(u_strect.xy) / 16.0 / ts, b = vec2(u_strect.zw) / 16.0 / ts, lo = a + m, hi = b - m;\n"
     "        vec2 c = mix(clamp(uv, lo, max(lo, hi)), (a + b) * 0.5, lessThan(hi, lo));\n"
-    "        entera = any(whole); dentro = c; uv = mix(c, uv, whole);\n"
+    "        entera = any(whole); dentro = c; if (u_corta == 0) uv = mix(c, uv, whole); else uv = c;\n"
     "      }\n"
     "      tx = textureGrad(u_tex, uv, dx, dy);\n"
     "      if (u_mat == 1 && (u_fx & 1) != 0 && rx && ry) {\n"   /* (a meadow's tile: patches of it moved aside, so its repeating isn't seen) */
@@ -300,6 +303,21 @@ static const char *k_poly_fs =
     "      }\n"
     "      if (u_hard != 0 && entera && tx.a < 0.996) tx.a = textureGrad(u_tex, dentro, dx, dy).a;\n"   /* (a cut-out: nothing of its opposite side shows as a line along its border) */
     "      if (u_hard != 0) tx.a = recorte(tx.a);\n"
+    "      if (u_pass == 8) {\n"
+    "        vec2 ox = dFdx(v_own.xy), oy = dFdy(v_own.xy), os = vec2(textureSize(u_propia, 0)), op = v_own.xy;\n"
+    "        if (u_rect2.z >= u_rect2.x) { vec2 mg = 0.5 * clamp(max(abs(ox * os), abs(oy * os)), 1.0, 32.0) / os, ot = 16.0 * u_lado, oa = vec2(u_rect2.xy) / ot + mg, ob = vec2(u_rect2.zw) / ot - mg; op = clamp(op, oa, max(oa, ob)); }\n"
+    "        vec4 own = textureGrad(u_propia, op, ox, oy);\n"
+    "        vec2 qm = uv, om = v_own.xy;\n"   /* (are the two alike here? looked at a DS texel from the border: nothing of the opposite side) */
+    "        if (u_strect.z >= u_strect.x) qm = clamp(uv, (vec2(u_strect.xy) / 16.0 + 1.0) / ts, (vec2(u_strect.zw) / 16.0 - 1.0) / ts);\n"
+    "        if (u_rect2.z >= u_rect2.x) om = clamp(om, (vec2(u_rect2.xy) / 16.0 + 1.0) / u_lado, (vec2(u_rect2.zw) / 16.0 - 1.0) / u_lado);\n"
+    "        vec2 qe = v_st / 16.0 / ts + (1.0 - v_own.z) * u_borde.zw, oe = v_own.xy + (1.0 - v_own.z) * u_borde.xy;\n"   /* (what each has at the joint itself, straight across from here: lines that already meet are left alone) */
+    "        if (u_strect.z >= u_strect.x) qe = clamp(qe, (vec2(u_strect.xy) / 16.0 + 0.5) / ts, (vec2(u_strect.zw) / 16.0 - 0.5) / ts);\n"
+    "        if (u_rect2.z >= u_rect2.x) oe = clamp(oe, (vec2(u_rect2.xy) / 16.0 + 0.5) / u_lado, (vec2(u_rect2.zw) / 16.0 - 0.5) / u_lado);\n"
+    "        float roto = distance(textureLod(u_tex, qe, u_junta.x - 1.5).rgb, textureLod(u_propia, oe, u_junta.y - 1.5).rgb);\n"
+    "        float d = distance(textureLod(u_tex, qm, u_junta.x).rgb, textureLod(u_propia, om, u_junta.y).rgb);\n"
+    "        g_junta = smoothstep(0.0, 1.0, clamp(v_own.z, 0.0, 1.0)) * (1.0 - smoothstep(0.10, 0.20, d)) * smoothstep(0.02, 0.09, roto) * clamp(0.5 + 3.0 * dot(tx.rgb - own.rgb, vec3(0.3, 0.5, 0.2)), 0.0, 1.0);\n"
+    "        if (own.a < 0.99 || tx.a < 0.99) g_junta = 0.0;\n"
+    "      }\n"
     "    } else if (u_smooth != 0) {\n"   /* texture filter: the four nearest texels blended; see-through ones lend no colour */
     "      vec2 q = (v_st + u_raya) / 16.0 * vec2(R) / vec2(u_tsize) - 0.5;\n"
     "      if (u_strect.z >= u_strect.x) {\n"   /* (no blending in texels the polygon doesn't use: a texture holding several parts) */
@@ -361,7 +379,7 @@ static const char *k_poly_fs =
     "  if (u_pass != 4) {\n"
     "    if (ca == 0) discard;\n"
     "    if ((u_disp & 4) != 0 && ca <= u_aref) discard;\n"
-    "    if (u_pass == 0 ? ca < 31 : ca == 31) discard;\n"
+    "    if (u_pass == 0 || u_pass == 8 ? ca < 31 : ca == 31) discard;\n"
     "  }\n"
     "#ifdef GL_ARB_sample_shading\n"
     "  if (g_cov < 1.0) { int m = 0, n = int(g_cov * float(u_ms) + 0.5); for (int k = 0; k < n; k++) m |= 1 << k; gl_SampleMask[0] = m; }\n"
@@ -373,7 +391,7 @@ static const char *k_poly_fs =
     "  int iz = clamp(int(max(dz, 0.0)) + u_zbias, 0, 0xFFFFFF);\n"
     "  gl_FragDepth = float(iz) / 16777216.0;\n"
     "  vec3 c = col;\n"
-    "  if (u_sun == 2 && u_pass == 0) {\n"
+    "  if (u_sun == 2 && (u_pass == 0 || u_pass == 8)) {\n"
     "    float luz = u_mat == 9 ? 1.0 : sunlit();\n"   /* (9: the glow of a doorway, light itself: only its solid middle would take the shadow, with a ragged edge) */
     "    if ((u_fx & 2) != 0 && u_mat != 6 && u_mat != 9) {\n"
     "      if (u_out > 0) { float nb = vn(wp.xz * 0.045 + vec2(0.035, 0.018) * u_time) * 0.62 + vn(wp.xz * 0.12 + vec2(0.06, 0.02) * u_time + 9.0) * 0.38;\n"
@@ -397,6 +415,7 @@ static const char *k_poly_fs =
     "    o2 = vec4(c * smoothstep(u_glowlo, 1.0, lum) * pow(float(ca) / 31.0, 2.0) * u_glowon, 1.0);\n"
     "  }\n"
     "  if (u_pass == 0) { o0 = vec4(c, 1.0); o1 = vec4(1.0, u_mat == 5 ? 0.2 + 0.6 * float(u_nofog) : float(u_nofog), float(u_polyid) / 63.0, edge); }\n"
+    "  else if (u_pass == 8) { o0 = vec4(c, g_junta); o1 = vec4(0.0); }\n"
     "  else if (u_pass == 1) { float k = (fa + 1.0) / 32.0; o0 = vec4(c * k, k); o1 = vec4(0.0); }\n"
     "  else if (u_pass == 3) { o0 = vec4(0.0); o1 = vec4(float(ca) / 31.0, float(u_nofog), 0.0, float(u_polyid) / 255.0); }\n"   /* (alpha: a translucent polygon's ID, under 0.5; an opaque pixel's edge flag is 1 and stays: the larger is kept) */
     "  else if (u_pass == 7) { o0 = vec4(0.0); o1 = vec4(0.0, 0.0, 0.0, 1.0 - 0.45 * float(ca) / 31.0); }\n"   /* (GL_MIN over an opaque pixel's edge flag, 1: stays over 0.5; an ID, under 0.5, is left as it was) */
@@ -482,9 +501,9 @@ static const char *k_post_fs =
     "  o = vec4(float(v & 255), float(v >> 8), float(a), float(tid != 0 ? tid : int(k1.b * 63.0 + 0.5))) / 255.0;\n"
     "}\n";
 
-static GLuint g_prog, g_post, g_vao, g_vbo;
+static GLuint g_prog, g_post, g_vao, g_vbo, g_jvao, g_jvbo;
 enum { VTXF = 12 };   /* floats a vertex: screen x y depth w, colour, s t, clip x y w */
-static struct { GLint size, pass, mode, alpha, polyid, fmt, wrap, disp, aref, wbuf, zbias, nofog, S, nedge, tsize, rsize, toon, edge, yr, tex, smooth, hard, strect, raya, light, lm, sun, smap, sdark, stex, sbias, sreach, glowlo, glowon, filt, mat, mar, maru, marv, marc, fx, out, time, wm, eye, sunw, agua, brotes, suelo, ms, tint, tm; } U;
+static struct { GLint propia, junta, lado, borde, rect2, corta, size, pass, mode, alpha, polyid, fmt, wrap, disp, aref, wbuf, zbias, nofog, S, nedge, tsize, rsize, toon, edge, yr, tex, smooth, hard, strect, raya, light, lm, sun, smap, sdark, stex, sbias, sreach, glowlo, glowon, filt, mat, mar, maru, marv, marc, fx, out, time, wm, eye, sunw, agua, brotes, suelo, ms, tint, tm; } U;
 static struct { GLint c0, c1, z, ns, S, disp, cid, fogshift, fogofs, dim, edgec, fogd, fogc, ao, aoon, wb, lens, ldir, fino; } P;
 
 static GLuint compile(GLenum kind, const char *src) {
@@ -550,7 +569,7 @@ have_context:
 #define L(f) U.f = qGetUniformLocation(g_prog, "u_" #f);
     L(size) L(pass) L(mode) L(alpha) L(polyid) L(fmt) L(wrap) L(disp) L(aref) L(wbuf) L(zbias) L(nofog) L(S) L(nedge)
     L(tsize) L(rsize) L(toon) L(edge) L(yr) L(tex) L(smooth) L(hard) L(strect) L(raya) L(light) L(lm) L(sun) L(smap) L(sdark) L(stex) L(sbias) L(sreach) L(glowlo) L(glowon) L(filt)
-    L(mat) L(mar) L(maru) L(marv) L(marc) L(fx) L(out) L(time) L(wm) L(eye) L(sunw) L(agua) L(brotes) L(suelo) L(ms) L(tint) L(tm)
+    L(mat) L(mar) L(maru) L(marv) L(marc) L(fx) L(out) L(time) L(wm) L(eye) L(sunw) L(agua) L(brotes) L(suelo) L(ms) L(tint) L(tm) L(propia) L(junta) L(lado) L(borde) L(rect2) L(corta)
 #undef L
 #define L(f) P.f = qGetUniformLocation(g_post, "u_" #f);
     L(c0) L(c1) L(z) L(ns) L(S) L(disp) L(cid) L(fogshift) L(fogofs) L(dim) L(edgec) L(fogd) L(fogc) L(ao) L(aoon) L(wb) L(lens) L(ldir) L(fino)
@@ -563,6 +582,9 @@ have_context:
     qVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, VTXF * 4, (void *)(7 * 4));
     qVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, VTXF * 4, (void *)(9 * 4));
     qEnableVertexAttribArray(0); qEnableVertexAttribArray(1); qEnableVertexAttribArray(2); qEnableVertexAttribArray(3);
+    qGenVertexArrays(1, &g_jvao); qBindVertexArray(g_jvao);   /* (the seams: the same and a_own) */
+    qGenBuffers(1, &g_jvbo); qBindBuffer(GL_ARRAY_BUFFER, g_jvbo);
+    for (int i = 0, at = 0; i < 5; i++) { static const int w[5] = {4, 3, 2, 3, 3}; qVertexAttribPointer((GLuint)i, w[i], GL_FLOAT, GL_FALSE, (VTXF + 3) * 4, (void *)(size_t)(at * 4)); qEnableVertexAttribArray((GLuint)i); at += w[i]; }
     snprintf(g_info, sizeof g_info, "%s", (const char *)qGetString(GL_RENDERER));
     fprintf(stderr, "[gl3d] %s, OpenGL %s\n", g_info, (const char *)qGetString(GL_VERSION));
     g_state = 1;
@@ -1041,7 +1063,7 @@ static inline void s_bfunc(GLenum a, GLenum b, GLenum c, GLenum d) {
 }
 
 /* the state for one draw of a polygon */
-enum { D_OPAQUE, D_BLEND, D_FILL, D_ATTR, D_STENCIL, D_REPLACE, D_MARK = 7 };
+enum { D_OPAQUE, D_BLEND, D_FILL, D_ATTR, D_STENCIL, D_REPLACE, D_MARK = 7, D_SEAM };
 /* ---- round models (textures/fx/modelos.bin, made by remaster/modelos.py) ----
  * The characters are made of few polygons and their outline shows it. For the ones in that file each polygon is drawn
  * as 16 small triangles on a curve through the same corners. The file says how far each point of the curve lies from
@@ -2012,6 +2034,216 @@ int gl3d_fetch_ds(int slot, int x, int y, int w, int h, u32 *out, size_t cap, in
     *S_out = S;
     return 1;
 }
+static int g_raya_ok, g_strect[4], g_corta;
+static void picture(const Poly *p, CTex *t, int fmt) {   /* the picture the next polygon is drawn with */
+    if (GS.tex != t->id) { GS.tex = t->id; qBindTexture(GL_TEXTURE_2D, t->id); }
+    u2(K_TSIZE, U.tsize, 8 << ((p->tex >> 20) & 7), 8 << ((p->tex >> 23) & 7));
+    u2(K_RSIZE, U.rsize, t->big ? t->w : 0, t->big ? t->h : 0);
+    u1(K_WRAP, U.wrap, (int)((p->tex >> 16) & 15));
+    u1(K_SMOOTH, U.smooth, g_tex_filter != TF_OFF && !g_compare_ds);
+    u1(K_HARD, U.hard, fmt != 1 && fmt != 6);
+    u1(K_FILT, U.filt, t->big); samp_set(t->big, p->tex);
+    {   const TexRepl *r = t->big && p->repl && p->repl->base ? p->repl : NULL; static const TexRepl *last;
+        if (r && (last != r || GS.u[K_TINT][0] != 1)) { last = r; qUniform4fv(U.tm, 3, r->tint); }
+        u1(K_TINT, U.tint, r != NULL); }
+    if ((g_tex_filter != TF_OFF && !g_compare_ds) || t->big) {   /* the texels this polygon covers, if within one tile */
+        int s0 = p->v[0].s, s1 = s0, t0 = p->v[0].t, t1 = t0;
+        for (int k = 1; k < p->nv; k++) { int a = p->v[k].s, b = p->v[k].t; if (a < s0) s0 = a; if (a > s1) s1 = a; if (b < t0) t0 = b; if (b > t1) t1 = b; }
+        int TW = (8 << ((p->tex >> 20) & 7)) * 16, TH = (8 << ((p->tex >> 23) & 7)) * 16;
+        #define FDIV(a, b) ((a) >= 0 ? (a) / (b) : -((-(a) + (b) - 1) / (b)))
+        int one = FDIV(s0, TW) == FDIV(s1 - 1, TW) && FDIV(t0, TH) == FDIV(t1 - 1, TH) && s1 > s0 && t1 > t0;
+        /* (a sky repeats sideways, not upwards: its top row took the colour of its bottom one, a thin line round the top of the sky) */
+        int row = !one && t->big && p->repl && p->repl->mat == MAT_SKY && (p->tex >> 16 & 1) && t1 > t0 && FDIV(t0, TH) == FDIV(t1 - 1, TH);
+        #undef FDIV
+        if (row) { s0 = 0; s1 = TW; }
+        if (one || row) { g_strect[0] = s0; g_strect[1] = t0; g_strect[2] = s1; g_strect[3] = t1; qUniform4i(U.strect, s0, t0, s1, t1); }   /* (as the polygon's coordinates: wrapped after clamping) */
+        else { g_strect[2] = -1; g_strect[0] = 0; qUniform4i(U.strect, 0, 0, -1, -1); }
+        /* one line of texels stretched over all of it (the top of the sky at the end, on the picture's border): that line
+         * alone, as the DS draws it; it was mixed with the one beside it, there the picture's opposite side */
+        static float rx = 0, ry = 0; float nx = !row && s0 == s1 ? (float)((s0 & ~15) + 8 - s0) : 0, ny = t0 == t1 ? (float)((t0 & ~15) + 8 - t0) : 0;
+        if (!g_raya_ok || nx != rx || ny != ry) { rx = nx; ry = ny; g_raya_ok = 1; qUniform2f(U.raya, rx, ry); }
+    }
+}
+/* ---- seams between tiles ----
+ * The ground is made of tiles laid side by side, many of them next to a different one. At the DS's size the step
+ * from one drawing to the other was lost among its texels; with clean drawings it shows as a straight cut through the
+ * stones. A tile can't know its neighbour, the picture does: along a side two of them share, each goes on a little way
+ * (SEAM texels) into the other, reflected, the lighter stone over the darker gap. Both sides reach the same mixture at the
+ * joint; where the two drawings already meet nothing changes. Only where both are alike there (seam_alike, and the shader at each point): a border that was drawn stays sharp. */
+#define SEAM 3.0f
+typedef struct { int with, first, next; float to[4]; } Seam;   /* the polygon beside it; its corners in the buffer; the next of the same polygon */
+typedef struct { float w[4][3], n[3]; int i, nv; } Tile;
+static Seam *g_seam; static int g_nseam, g_seamcap, *g_seamof, g_seamofcap; static u8 *g_seamcut;   /* g_seamcut: this polygon's picture isn't read past its border */
+static Tile *g_tile; static int g_tilecap, *g_sidehash, *g_sidenext, g_sidecap;
+static float *g_jvtx; static int g_jcap, g_njvtx;
+static float dot3(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+static int seam_tile(const Poly *p, const GlFrame *f) {   /* a solid polygon with a picture that repeats both ways */
+    int fmt = p->tex >> 26 & 7;
+    return (p->attr >> 16 & 31) == 31 && !(p->attr >> 4 & 3) && !(p->attr >> 14 & 1) && fmt && fmt != 1 && fmt != 6 && (f->disp3d & 1) && (p->tex >> 16 & 3) == 3
+        && p->repl && p->repl->terrain && !p->repl->base && p->repl->rgba && (p->nin == 3 || p->nin == 4)
+        && (p->repl->mat == MAT_NONE || p->repl->mat == MAT_INSIDE) && persp(p);
+}
+static int seam_fold(int c, int n, int mir) { int m = mir ? 2 * n : n; c %= m; if (c < 0) c += m; if (mir && c > n) c = 2 * n - c; return c; }
+static int seam_same(const Poly *a, const Vtx *u, const Poly *b, const Vtx *v) {   /* the same place of the same picture */
+    int W = (8 << (a->tex >> 20 & 7)) * 16, H = (8 << (a->tex >> 23 & 7)) * 16, mx = a->tex >> 18 & 1, my = a->tex >> 19 & 1;
+    int x = abs(seam_fold(u->s, W, mx) - seam_fold(v->s, W, mx)), y = abs(seam_fold(u->t, H, my) - seam_fold(v->t, H, my));
+    if (!mx && x > W / 2) x = W - x;
+    if (!my && y > H / 2) y = H - y;
+    return x <= 6 && y <= 6;
+}
+/* the picture of a tile from its side a-b: along it (0..len) and inwards */
+static int seam_axes(const Tile *t, const Poly *p, int k, int back, float a[3], float e[3], float in[3], float *len, float uv[2][3]) {
+    int ka = back ? (k + 1) % t->nv : k, kb = back ? k : (k + 1) % t->nv; float d[3], best = 0; int c = -1;
+    for (int j = 0; j < 3; j++) { a[j] = t->w[ka][j]; e[j] = t->w[kb][j] - a[j]; }
+    *len = unit3(e); if (*len < 1e-4f) return 0;
+    for (int q = 0; q < t->nv; q++) if (q != ka && q != kb) {
+        for (int j = 0; j < 3; j++) d[j] = t->w[q][j] - a[j];
+        float u = dot3(d, e), v; for (int j = 0; j < 3; j++) d[j] -= u * e[j];
+        v = unit3(d); if (v > best) { best = v; c = q; memcpy(in, d, sizeof d); }
+    }
+    if (c < 0 || best < 1e-3f) return 0;
+    for (int j = 0; j < 3; j++) d[j] = t->w[c][j] - a[j];
+    float uc = dot3(d, e);
+    const Vtx *A = &p->in[ka], *B = &p->in[kb], *C = &p->in[c];
+    float o[2] = {(float)A->s, (float)A->t}, b[2] = {(float)B->s, (float)B->t}, g[2] = {(float)C->s, (float)C->t};
+    for (int j = 0; j < 2; j++) { uv[j][0] = o[j]; uv[j][1] = (b[j] - o[j]) / *len; uv[j][2] = (g[j] - o[j] - uc * uv[j][1]) / best; }
+    return 1;
+}
+static int seam_turned(const Poly *p, const Vtx *a, const Vtx *b, const Poly *q, const Vtx *c, const Vtx *d) {   /* the two lie each on one side of the joint with the same part of their picture: one is the other's reflection */
+    float k[2] = {0, 0}, l[2] = {0, 0};
+    for (int i = 0; i < p->nin; i++) { k[0] += (float)p->in[i].s / p->nin; k[1] += (float)p->in[i].t / p->nin; }
+    for (int i = 0; i < q->nin; i++) { l[0] += (float)q->in[i].s / q->nin; l[1] += (float)q->in[i].t / q->nin; }
+    int s = abs(a->s - b->s) < abs(a->t - b->t);   /* (the joint runs along t: across it, s) */
+    return ((s ? a->s + b->s : a->t + b->t) * 0.5f - k[!s]) * ((s ? c->s + d->s : c->t + d->t) * 0.5f - l[!s]) > 0;
+}
+/* How a picture goes from its side inwards, in the DS's own texels: the mean colour of each of its first rows, and how uneven they are */
+static void seam_rows(const Poly *p, const GlFrame *f, const float uv[2][3], float len, float m[7][3], float dev[7][3]) {
+    float g = sqrtf(uv[0][2] * uv[0][2] + uv[1][2] * uv[1][2]);
+    for (int d = 0; d < 7; d++) {
+        float a[3] = {0}, b[3] = {0};
+        for (int i = 0; i < 32; i++) {
+            float u = (i + 0.5f) / 32 * len, v = (d + 0.5f) * 16 / g; int al;
+            u16 k = f->sample(p, (s32)floorf(uv[0][0] + u * uv[0][1] + v * uv[0][2]), (s32)floorf(uv[1][0] + u * uv[1][1] + v * uv[1][2]), &al);
+            for (int c = 0; c < 3; c++) { float x = (k >> (5 * c) & 31) / 31.0f; a[c] += x; b[c] += x * x; }
+        }
+        for (int c = 0; c < 3; c++) { m[d][c] = a[c] / 32; float q = b[c] / 32 - m[d][c] * m[d][c]; dev[d][c] = q > 0 ? sqrtf(q) : 0; }
+    }
+}
+/* Do the two go on alike? A step or a line that runs along the joint in one of them (a moulding, a row of mortar) is a
+ * drawn border: what differs is weighed against how uneven the drawing is anyway. Worked out once for each pair. */
+static int seam_alike(const Poly *p, const Poly *q, const GlFrame *f, const float a[2][3], const float b[2][3], float la, float lb) {
+    enum { MEMO = 1 << 14 };
+    static struct { u64 key; u8 yes; } memo[MEMO]; static int used;
+    u64 h = f->hash(p) * 0x9E3779B97F4A7C15ull ^ f->hash(q); const float *z[4] = {a[0], a[1], b[0], b[1]}; const Poly *w[4] = {p, p, q, q};
+    for (int i = 0; i < 4; i++) {
+        int n = (8 << (w[i]->tex >> (i & 1 ? 23 : 20) & 7)) * 32; float l = i < 2 ? la : lb;
+        int o = (int)floorf(z[i][0] / 16 + 0.5f) * 16 % n; if (o < 0) o += n;
+        h = (h ^ (u64)(o >> 4) ^ (u64)(u32)(int)floorf(z[i][1] * l / 32 + 0.5f) << 20 ^ (u64)(z[i][2] > 1e-3f ? 1 : z[i][2] < -1e-3f ? 2 : 0) << 60) * 1099511628211ull; h ^= h >> 29;
+    }
+    if (!h) h = 1;
+    u32 at = (u32)(h >> 7) & (MEMO - 1);
+    while (memo[at].key && memo[at].key != h) at = (at + 1) & (MEMO - 1);
+    if (memo[at].key) return memo[at].yes;
+    float ma[7][3], mb[7][3], da[7][3], db[7][3], worst = 0; seam_rows(p, f, a, la, ma, da); seam_rows(q, f, b, lb, mb, db);
+    for (int c = 0; c < 3; c++) {
+        float s = 0, la2 = 0, lb2 = 0;
+        for (int d = 0; d < 7; d++) {
+            float k = (da[d][c] + db[d][c]) / 2; s += k / 7;
+            if (d < 4) { float r = fabsf(ma[d][c] - mb[d][c]) / (k + 0.03f); if (r > worst) worst = r; }
+            if (d < 2) { la2 += ma[d][c] / 2; lb2 += mb[d][c] / 2; } else if (d > 2) { la2 -= ma[d][c] / 4; lb2 -= mb[d][c] / 4; }
+        }
+        float r = fabsf(la2 - lb2) / (s + 0.03f); if (r > worst) worst = r;
+    }
+    if (++used > MEMO * 3 / 4) { memset(memo, 0, sizeof memo); used = 1; at = (u32)(h >> 7) & (MEMO - 1); }
+    memo[at].key = h; memo[at].yes = worst < 0.62f;
+    return memo[at].yes;
+}
+static int seam_find(const Poly *const *order, int n, const GlFrame *f) {
+    static int env = -1; if (env < 0) { const char *e = getenv("PH_JUNTAS"); env = e ? atoi(e) : 1; }
+    g_nseam = g_njvtx = 0;
+    if (!env || g_compare_ds || g_game_ph || !g_scene_cam[f->slot].ok || n <= 0) return 0;
+    if (n > g_seamofcap) {
+        int c = n + 1024; free(g_seamof); free(g_seamcut); g_seamcut = malloc((size_t)c); free(g_tile); free(g_sidenext); g_seamofcap = 0;
+        g_seamof = malloc((size_t)c * sizeof *g_seamof); g_tile = malloc((size_t)c * sizeof *g_tile); g_sidenext = malloc((size_t)c * 4 * sizeof *g_sidenext);
+        if (!g_sidehash) g_sidehash = malloc(4096 * sizeof *g_sidehash);
+        if (!g_seamof || !g_seamcut || !g_tile || !g_sidenext || !g_sidehash) return 0;
+        g_seamofcap = c;
+    }
+    float m[12], eye[3]; cam_world(&g_scene_cam[f->slot], m, eye);
+    int nt = 0; memset(g_sidehash, -1, 4096 * sizeof *g_sidehash);
+    for (int i = 0; i < n; i++) {
+        const Poly *p = order[i]; g_seamof[i] = -1; g_seamcut[i] = 0;
+        if (g_bendof[i] >= 0 || !seam_tile(p, f)) continue;
+        Tile *t = &g_tile[nt]; t->i = i; t->nv = p->nin; float a[3], b[3];
+        for (int k = 0; k < t->nv; k++) { const Vtx *v = &p->in[k]; for (int j = 0; j < 3; j++) t->w[k][j] = (m[j * 4] * v->x + m[j * 4 + 1] * v->y + m[j * 4 + 2] * v->w) / 4096.0f + m[j * 4 + 3]; }
+        for (int j = 0; j < 3; j++) { a[j] = t->w[1][j] - t->w[0][j]; b[j] = t->w[2][j] - t->w[0][j]; }
+        cross3(a, b, t->n); if (unit3(t->n) < 1e-5f || fabsf(t->n[1]) < 0.5f) continue;   /* (the walls are carved: lines that would fray) */
+        nt++;
+    }
+    for (int x = 0; x < nt; x++) for (int k = 0; k < g_tile[x].nv; k++) {   /* its sides, each against those before it */
+        const Tile *T = &g_tile[x]; const Poly *p = order[T->i]; const Vtx *a = &p->in[k], *b = &p->in[(k + 1) % T->nv];
+        u32 h = side_key(a, b) & 4095; int me = x * 4 + k;
+        for (int o = g_sidehash[h]; o >= 0; o = g_sidenext[o]) {
+            const Tile *O = &g_tile[o >> 2]; const Poly *q = order[O->i]; int ko = o & 3; const Vtx *c = &q->in[ko], *d = &q->in[(ko + 1) % O->nv];
+            int back = vnear(a, d) && vnear(b, c); if (!back && !(vnear(a, c) && vnear(b, d))) continue;
+            if (p->wbuffer != q->wbuffer || fabsf(dot3(T->n, O->n)) < 0.9f) continue;
+            if (p->repl == q->repl && !((p->tex ^ q->tex) & 0x3FF0000u) && seam_same(p, a, q, back ? d : c) && seam_same(p, b, q, back ? c : d)) {
+                if (seam_turned(p, a, b, q, c, d)) g_seamcut[T->i] = g_seamcut[O->i] = 1;
+                continue;
+            }
+            if (p->repl == q->repl) continue;   /* (two parts of one sheet: made things, each with its borders) */   /* (one goes on in the other) */
+            float A[2][3], e[2][3], in[2][3], len[2], uv[2][2][3];
+            if (!seam_axes(T, p, k, 0, A[0], e[0], in[0], &len[0], uv[0]) || !seam_axes(O, q, ko, back, A[1], e[1], in[1], &len[1], uv[1]) || dot3(in[0], in[1]) > -0.8f) continue;
+            if (!seam_alike(p, q, f, (const float (*)[3])uv[0], (const float (*)[3])uv[1], len[0], len[1])) continue;
+            for (int s = 0; s < 2; s++) {   /* each of the two gets a strip of the other */
+                const Poly *mine = s ? q : p, *his = s ? p : q; float tex = sqrtf(uv[s][0][2] * uv[s][0][2] + uv[s][1][2] * uv[s][1][2]) / 16.0f;   /* (texels a unit of the world) */
+                if (tex < 1e-3f) continue;
+                if (g_nseam >= g_seamcap) { int cap = g_seamcap * 2 + 512; Seam *r = realloc(g_seam, (size_t)cap * sizeof *r); if (!r) return 0; g_seam = r; g_seamcap = cap; }
+                if ((g_njvtx + 10) * (VTXF + 3) > g_jcap) { int cap = g_jcap * 2 + 65536; float *r = realloc(g_jvtx, (size_t)cap * 4); if (!r) return 0; g_jvtx = r; g_jcap = cap; }
+                float W = 8 << (mine->tex >> 20 & 7), H = 8 << (mine->tex >> 23 & 7), *o = g_jvtx + (size_t)g_njvtx * (VTXF + 3); int at = s ? O->i : T->i;
+                Seam *g = &g_seam[g_nseam]; g->with = s ? T->i : O->i; g->first = g_njvtx; g->next = g_seamof[at]; g_seamof[at] = g_nseam++; g_seamcut[at] = 1;
+                float QW = 8 << (his->tex >> 20 & 7), QH = 8 << (his->tex >> 23 & 7), k = -SEAM / tex / 16.0f;   /* (from a point to the joint, a whole strip's width) */
+                g->to[0] = uv[s][0][2] * k / W; g->to[1] = uv[s][1][2] * k / H; g->to[2] = uv[!s][0][2] * k / QW; g->to[3] = uv[!s][1][2] * k / QH;
+                for (int j = 0; j < mine->nv; j++) {
+                    const Vtx *v = &mine->v[j]; float r[3];
+                    for (int l = 0; l < 3; l++) r[l] = (m[l * 4] * v->x + m[l * 4 + 1] * v->y + m[l * 4 + 2] * v->w) / 4096.0f + m[l * 4 + 3] - A[s][l];
+                    float along = dot3(r, e[s]), deep = dot3(r, in[s]); const float (*z)[3] = uv[!s];
+                    *o++ = v->sx; *o++ = v->sy; *o++ = v->sz; *o++ = (float)v->w; *o++ = (float)v->r; *o++ = (float)v->g; *o++ = (float)v->b;
+                    *o++ = z[0][0] + along * z[0][1] + deep * z[0][2]; *o++ = z[1][0] + along * z[1][1] + deep * z[1][2];
+                    *o++ = (float)v->x / 4096.0f; *o++ = (float)v->y / 4096.0f; *o++ = (float)v->w / 4096.0f;
+                    *o++ = (float)v->s / 16.0f / W; *o++ = (float)v->t / 16.0f / H; *o++ = 1.0f - deep * tex / SEAM;
+                }
+                g_njvtx += mine->nv;
+            }
+        }
+        g_sidenext[me] = g_sidehash[h]; g_sidehash[h] = me;
+    }
+    { static int dbg = -1; if (dbg < 0) dbg = getenv("PH_JUNTALOG") != NULL; if (dbg && g_pictures % 60 == 0) fprintf(stderr, "[juntas] %d polygons, %d tiles, %d strips\n", n, nt, g_nseam); }
+    if (!g_nseam) return 1;
+    qBindVertexArray(g_jvao); qBindBuffer(GL_ARRAY_BUFFER, g_jvbo);
+    qBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)g_njvtx * (VTXF + 3) * 4, g_jvtx, GL_STREAM_DRAW);
+    return 1;
+}
+static void seam_draw(const Poly *const *order, int i, CTex *own, const GlFrame *f, int fmt) {   /* over polygon i, just drawn */
+    const Poly *p = order[i]; if (!own->big) return;
+    int bound = 0;
+    for (int k = g_seamof[i]; k >= 0; k = g_seam[k].next) {
+        const Poly *q = order[g_seam[k].with]; int up = g_uploads; CTex *t = texture(q, f); if (g_uploads != up) GS.tex = 0xFFFFFFFFu;
+        if (!t || !t->big) continue;
+        if (!bound) {
+            bound = 1; qUniform4i(U.rect2, g_strect[0], g_strect[1], g_strect[2], g_strect[3]); qUniform2f(U.lado, (float)(8 << (p->tex >> 20 & 7)), (float)(8 << (p->tex >> 23 & 7)));
+            qActiveTexture(GL_TEXTURE0 + 10); qBindTexture(GL_TEXTURE_2D, own->id); qBindSampler(10, g_samp[(p->tex >> 18 & 1) + 1][(p->tex >> 19 & 1) + 1]); qActiveTexture(GL_TEXTURE0);
+            qBindVertexArray(g_jvao); s_smask(0); s_dmask(0); s_cmask(15, 0); s_dfunc(GL_LEQUAL); s_sfunc(GL_ALWAYS, 0, 0x7F);
+            s_blend(1); s_beq(GL_FUNC_ADD); s_bfunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+        }
+        picture(q, t, fmt); u1(K_FMT, U.fmt, q->tex >> 26 & 7);
+        qUniform2f(U.junta, log2f(2.0f * t->w / (8 << (q->tex >> 20 & 7))), log2f(2.0f * own->w / (8 << (p->tex >> 20 & 7))));
+        qUniform4fv(U.borde, 1, g_seam[k].to);
+        u1(K_PASS, U.pass, D_SEAM); g_draws++;
+        qDrawArrays(GL_TRIANGLE_FAN, g_seam[k].first, p->nv);
+    }
+    if (bound) { qBindVertexArray(g_vao); s_cmask(15, 15); s_blend(0); }
+}
 static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
     static int env = -1; if (env < 0) { const char *e = getenv("PH_GL3D"); env = e ? atoi(e) : 1; }   /* PH_GL3D=0: software */
     { static int tfe = -1; if (tfe < 0) { const char *e = getenv("PH_TEXFILTER"); tfe = e ? atoi(e) : 0; if (e) g_tex_filter = tfe; } }   /* (tests: a texture filter without the menu) */
@@ -2062,6 +2294,7 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
         }
     }
     { static int dbg = -1; if (dbg < 0) dbg = getenv("PH_MODLOG") != NULL; if (dbg && g_pictures % 60 == 0) { int k = 0; for (int i = 0; i < g_nbend; i++) k += g_bend[i].back; fprintf(stderr, "[modelos] %d of %d polygons rounded, %d added\n", g_nbend - k, n, k); } }
+    int seams = seam_find(order, n, f);
     qBindVertexArray(g_vao);
     qBindBuffer(GL_ARRAY_BUFFER, g_vbo);
     qBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nvtx * VTXF * 4, g_vtx, GL_STREAM_DRAW);
@@ -2118,7 +2351,7 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
             qUniform3fv(U.maru, 1, uv[0]); qUniform3fv(U.marv, 1, uv[1]); qUniform4fv(U.marc, 1, mc); }
         if (fx & 1) { qActiveTexture(GL_TEXTURE6); qBindTexture(GL_TEXTURE_2D, g_fxtex[0]); qActiveTexture(GL_TEXTURE7); qBindTexture(GL_TEXTURE_2D, g_fxtex[1]); qActiveTexture(GL_TEXTURE0 + 8); qBindTexture(GL_TEXTURE_2D, g_fxtex[2]); }
     }
-    qUniform1i(U.mar, 9); qUniform1i(U.suelo, 8); qUniform1i(U.agua, 6); qUniform1i(U.brotes, 7); qUniform1i(U.fx, 0);
+    qUniform1i(U.propia, 10); qUniform1i(U.mar, 9); qUniform1i(U.suelo, 8); qUniform1i(U.agua, 6); qUniform1i(U.brotes, 7); qUniform1i(U.fx, 0);
     if (sun) {   /* the shadow map, and how dark a shadow is */
         static float dark = -1, bias = -1;
         if (dark < 0) { const char *e = getenv("PH_SUNDARK"); dark = e ? (float)atof(e) : g_game_ph ? 0.55f : 0.64f; e = getenv("PH_SUNBIAS"); bias = e ? (float)atof(e) : g_game_ph ? 0.002f : 0.00025f; }
@@ -2129,7 +2362,7 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
     qActiveTexture(GL_TEXTURE0);
     qEnable(GL_DEPTH_TEST); qEnable(GL_STENCIL_TEST);
     g_prev_mask = 0;
-    gs_reset(); int g_raya_ok = 0;
+    gs_reset(); g_raya_ok = 0; g_corta = 0; qUniform1i(U.corta, 0);
     qUniform1i(U.sun, 0);
     for (int i = 0; i < n; i++) {
         const Poly *p = order[i];
@@ -2154,33 +2387,8 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
         if (fmt && !t) fmt = 0;
         u1(K_FMT, U.fmt, fmt);
         if (t) {
-            if (GS.tex != t->id) { GS.tex = t->id; qBindTexture(GL_TEXTURE_2D, t->id); }
-            u2(K_TSIZE, U.tsize, 8 << ((p->tex >> 20) & 7), 8 << ((p->tex >> 23) & 7));
-            u2(K_RSIZE, U.rsize, t->big ? t->w : 0, t->big ? t->h : 0);
-            u1(K_WRAP, U.wrap, (int)((p->tex >> 16) & 15));
-            u1(K_SMOOTH, U.smooth, g_tex_filter != TF_OFF && !g_compare_ds);
-            u1(K_HARD, U.hard, fmt != 1 && fmt != 6);
-            u1(K_FILT, U.filt, t->big); samp_set(t->big, p->tex);
-            {   const TexRepl *r = t->big && p->repl && p->repl->base ? p->repl : NULL; static const TexRepl *last;
-                if (r && (last != r || GS.u[K_TINT][0] != 1)) { last = r; qUniform4fv(U.tm, 3, r->tint); }
-                u1(K_TINT, U.tint, r != NULL); }
-            if ((g_tex_filter != TF_OFF && !g_compare_ds) || t->big) {   /* the texels this polygon covers, if within one tile */
-                int s0 = p->v[0].s, s1 = s0, t0 = p->v[0].t, t1 = t0;
-                for (int k = 1; k < p->nv; k++) { int a = p->v[k].s, b = p->v[k].t; if (a < s0) s0 = a; if (a > s1) s1 = a; if (b < t0) t0 = b; if (b > t1) t1 = b; }
-                int TW = (8 << ((p->tex >> 20) & 7)) * 16, TH = (8 << ((p->tex >> 23) & 7)) * 16;
-                #define FDIV(a, b) ((a) >= 0 ? (a) / (b) : -((-(a) + (b) - 1) / (b)))
-                int one = FDIV(s0, TW) == FDIV(s1 - 1, TW) && FDIV(t0, TH) == FDIV(t1 - 1, TH) && s1 > s0 && t1 > t0;
-                /* (a sky repeats sideways, not upwards: its top row took the colour of its bottom one, a thin line round the top of the sky) */
-                int row = !one && t->big && p->repl && p->repl->mat == MAT_SKY && (p->tex >> 16 & 1) && t1 > t0 && FDIV(t0, TH) == FDIV(t1 - 1, TH);
-                #undef FDIV
-                if (row) { s0 = 0; s1 = TW; }
-                if (one || row) qUniform4i(U.strect, s0, t0, s1, t1);   /* (as the polygon's coordinates: wrapped after clamping) */
-                else qUniform4i(U.strect, 0, 0, -1, -1);
-                /* one line of texels stretched over all of it (the top of the sky at the end, on the picture's border): that line
-                 * alone, as the DS draws it; it was mixed with the one beside it, there the picture's opposite side */
-                static float rx = 0, ry = 0; float nx = !row && s0 == s1 ? (float)((s0 & ~15) + 8 - s0) : 0, ny = t0 == t1 ? (float)((t0 & ~15) + 8 - t0) : 0;
-                if (!g_raya_ok || nx != rx || ny != ry) { rx = nx; ry = ny; g_raya_ok = 1; qUniform2f(U.raya, rx, ry); }
-            }
+            picture(p, t, fmt);
+            { int cut = seams && g_seamcut[i]; if (cut != g_corta) { g_corta = cut; qUniform1i(U.corta, cut); } }
         }
         /* the polygon's edges (edge marking), inside positive, in DS pixels */
         if ((disp & 0x30) && g_count[i] >= RV) {   /* (a rounded polygon isn't inside its straight sides: marked whole, the outline is where the picture behind it differs) */
@@ -2228,6 +2436,7 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
             if (glow) s_gmask(1);   /* (a solid polygon in front puts out the glow behind it) */
             draw(p, i, D_OPAQUE, prim);
             if (glow) s_gmask(0);
+            if (seams && t && g_seamof[i] >= 0) seam_draw(order, i, t, f, fmt);
         }
         if (can_trans) {
             int ref = is_shadow ? 0xC0 | id : 0x40 | id;
