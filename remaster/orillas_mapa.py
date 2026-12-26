@@ -6,6 +6,7 @@ from multiprocessing import Pool
 import numpy as np
 from PIL import Image
 from scipy import ndimage as nd
+from hilos import cuantos
 
 def limpia(n, o, ejes):
     """n: textura 4x; o: original de la DS; ejes: los que no se repiten (0 horizontal, 1 vertical). Devuelve la nueva o None."""
@@ -37,5 +38,5 @@ def una(t):
 if __name__ == '__main__':
     tex, orig, ind, rep, sal = sys.argv[1:6]; ind, rep = json.load(open(ind)), json.load(open(rep)); Path(sal).mkdir(parents=True, exist_ok=True)
     L = [(h, tex, orig, sal, [e for e in (0, 1) if 'repite' not in u[e]]) for h, u in rep.items() if ind[h][0][0].split('/')[0] in ('Map', 'MapObj') and os.path.exists(f'{tex}/{h}.png')]
-    with Pool(4) as p: n = [h for h in p.imap_unordered(una, [t for t in L if t[4]], 8) if h]
+    with Pool(cuantos(4, .8)) as p: n = [h for h in p.imap_unordered(una, [t for t in L if t[4]], 8) if h]
     print(len(n), 'de', len(L), 'corregidas en', sal)

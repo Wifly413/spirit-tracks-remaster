@@ -14,6 +14,7 @@ from multiprocessing import Pool
 import numpy as np
 from PIL import Image
 import bordes, orillas
+from hilos import cuantos
 
 MODELO = {'v': 'realesr-animevideov3', 'x': 'realesrgan-x4plus', 'a': 'realesrgan-x4plus-anime'}; P = 8
 lee = lambda p, m='RGBA': np.asarray(Image.open(p).convert(m)).astype(np.float32)
@@ -117,7 +118,7 @@ def arranca(a): global A, L, REP; A = a; L = json.loads(a.lista.read_text()); RE
 if __name__ == '__main__':
     p = argparse.ArgumentParser()
     for n in ('tex', 'repite', 'lista', 'esrgan', 'temporal', 'salida'): p.add_argument(n, type=Path)
-    p.add_argument('--hilos', type=int, default=max(1, min(10, (os.cpu_count() or 4) - 2))); a = p.parse_args(); arranca(a); a.salida.mkdir(parents=True, exist_ok=True); M = sorted({d['m'] for d in L.values()})
+    p.add_argument('--hilos', type=int, default=cuantos(10, 0.4)); a = p.parse_args(); arranca(a); a.salida.mkdir(parents=True, exist_ok=True); M = sorted({d['m'] for d in L.values()})
     for m in M: (a.temporal / f'in_{m}').mkdir(parents=True, exist_ok=True); (a.temporal / m).mkdir(exist_ok=True)
     with Pool(a.hilos, arranca, (a,)) as T:
         T.map(prepara, L, chunksize=8)

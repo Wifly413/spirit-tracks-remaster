@@ -15,7 +15,8 @@ ROMS = {}   # huella SHA-1 de las ROM probadas -> nombre
 ROMS['dcb221a89acb894503a461c2c7d4cfdad9a06b68'] = 'Europa, Rev 1'
 MEZCLA = (('realesrgan-x4plus-anime', .65), ('realesr-animevideov3', .35)); SUAVE = (('realesr-animevideov3', 1),)   # suave: donde el primer modelo inventaba trazos
 PRADO = 'cde56b1bd1b0e686'; TERRENO = 2516; SUELTAS = 490; VIA = '70fd1d0a0e140df2'; ANDEN = 'a73ab235b4b648dc'
-HILOS = max(1, min(8, (os.cpu_count() or 4) - 2))
+sys.path.insert(0, str(REMASTER)); from hilos import cuantos
+HILOS = cuantos(8, .4)
 
 
 def manda(*a, **k):
@@ -54,6 +55,12 @@ def agranda(a, de, a_donde):
         if n != pide: sys.exit(f'El agrandado {m} ha dejado {n} de {pide} imagenes (hace falta una tarjeta grafica con Vulkan).')
 
 
+def borra(a, *que):
+    """los archivos intermedios que ya no usa ningun paso: sin esto hacen falta 3,5 GB mas de disco"""
+    if a.conserva: return
+    for q in que: shutil.rmtree(a.trabajo / q, ignore_errors=True)
+
+
 def peso(M): return ','.join(f'{m}:{k}' for m, k in M)
 
 
@@ -76,8 +83,7 @@ def base(a):
     manda(sys.executable, REMASTER / 'orillas.py', sal, tex / 'orig', t / 'sin_mapa.json', '--escribe')
     manda(sys.executable, REMASTER / 'orillas_mapa.py', sal, tex / 'orig', tex / 'indice.json', t / 'repite.json', t / 'orillas')
     for f in (t / 'orillas').glob('*.png'): shutil.copyfile(f, sal / f.name)
-    print(len(list(sal.glob('*.png'))), 'texturas en', sal)
-
+    borra(a, 'esc', 'orillas'); print(len(list(sal.glob('*.png'))), 'texturas en', sal)
 
 
 def nucleo(a):
@@ -118,7 +124,7 @@ def sueltas(a):
     for f in L:
         if not (B / f.name).exists(): shutil.copyfile(f, B / f.name)
     for f in H: shutil.copyfile(f, T / f.name)
-    print(len(L), 'texturas sueltas,', len(H), 'de ellas repasadas')
+    borra(a, 'sueltas', 'figuras', 'a_mano', 'calcos'); print(len(L), 'texturas sueltas,', len(H), 'de ellas repasadas')
 
 
 def efectos(a):
@@ -128,14 +134,16 @@ def efectos(a):
 def pantallas(a):
     t = a.trabajo; D = t / 'pantallas'; env = dict(os.environ, OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1'); py = lambda p, *r: manda(sys.executable, p, *r, env=env)
     py(AQUI / 'pantallas_ds.py', t / 'rom/files', D)
-    for que, datos in (('bg', 'bg.pkl'), ('ui', 'celdas.pkl')):
+    for que, datos in (('bg', 'bg.pkl'), ('ui', 'celdas.pkl')):   # los fondos se empaquetan y se borran antes de empezar con los iconos
         d = D / que; d.mkdir(); shutil.copyfile(D / datos, d / datos); py(AQUI / 'pantallas4x.py', 'prep', que, d); agranda(a, d / 'in', d); print(py(AQUI / 'pantallas4x.py', 'post', que, d).strip().splitlines()[-1], flush=True)
-    py(AQUI / 'iconos.py', D / 'celdas.pkl', D / 'ui/ui2d.pak', t / 'textures/ui2d.pak'); shutil.copyfile(D / 'bg/bg2d.pak', t / 'textures/bg2d.pak')
+        if que == 'bg': shutil.copyfile(d / 'bg2d.pak', t / 'textures/bg2d.pak'); borra(a, 'pantallas/bg')
+    py(AQUI / 'iconos.py', D / 'celdas.pkl', D / 'ui/ui2d.pak', t / 'textures/ui2d.pak'); borra(a, 'pantallas', 'tex', 'rom')
 
 
 PASOS = (('Extraer la ROM', rom), ('Sacar las texturas de la DS', originales), ('Primera version 4x', base), ('Pueblos, campo y vias', escenario), ('Personajes y tren', personajes), ('Mazmorras, interiores, objetos y enemigos', detalle), ('Rupias, corazones, vias, humo y vidrieras', sueltas), ('Modelos suavizados y efectos', efectos), ('Menus, mapas e iconos', pantallas))
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0]); p.add_argument('--rom', type=Path, required=True); p.add_argument('--trabajo', type=Path, required=True); p.add_argument('--herramientas', type=Path, required=True); p.add_argument('--materiales', type=Path, required=True)
+    p.add_argument('--conserva', action='store_true', help='no borra los archivos intermedios')
     a = p.parse_args(); a.trabajo = a.trabajo.resolve(); a.herramientas = a.herramientas.resolve(); a.materiales = a.materiales.resolve()
     if a.trabajo.exists() and any(a.trabajo.iterdir()): sys.exit('La carpeta de trabajo tiene que estar vacia.')
     a.trabajo.mkdir(parents=True, exist_ok=True)

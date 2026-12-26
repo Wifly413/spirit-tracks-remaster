@@ -5,6 +5,7 @@ sys.path[:0] = [os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.
 from pathlib import Path
 from multiprocessing import Pool
 import escenario as E, detalle
+from hilos import cuantos
 
 
 def arranca(dll):
@@ -14,4 +15,4 @@ def arranca(dll):
 if __name__ == '__main__':
     a, sal = Path(sys.argv[1]), Path(sys.argv[2]); dll = Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else None
     L = [(h, a, sal, c) for d in E.T.values() for h, c in d.items()] + [(h, a, sal, None) for g in (E.PL, E.PLAYA, E.BORDE, E.LOSAS, [E.BOLA]) for h in g]
-    with Pool(max(1, min(9, (os.cpu_count() or 4) - 2)), arranca, (dll,)) as P: print(sum(1 for _ in P.imap_unordered(E.una, L)), 'texturas en', sal)
+    with Pool(cuantos(9, .3), arranca, (dll,)) as P: print(sum(1 for _ in P.imap_unordered(E.una, L)), 'texturas en', sal)

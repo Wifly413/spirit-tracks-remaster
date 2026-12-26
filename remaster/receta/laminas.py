@@ -7,6 +7,8 @@ from pathlib import Path
 from multiprocessing import Pool
 import numpy as np
 from PIL import Image, ImageFilter
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from hilos import cuantos
 
 f32 = np.float32; octeto = lambda a: np.clip(a, 0, 255).astype(np.uint8); media = lambda a: a.mean(axis=(0, 1), keepdims=True)
 lum = lambda b: .299 * b[..., 0] + .587 * b[..., 1] + .114 * b[..., 2]
@@ -75,4 +77,4 @@ def arranca(b, r, l, m, s): global BASE, REPITE, LISTA, LAM, SAL; BASE, SAL = b,
 
 if __name__ == '__main__':
     a = tuple(map(Path, sys.argv[1:6])); a[4].mkdir(parents=True, exist_ok=True); L = list(json.loads(a[2].read_text()))
-    with Pool(max(1, min(8, (os.cpu_count() or 4) - 2)), arranca, a) as P: print(len(P.map(hace, L, chunksize=4)), 'texturas en', a[4])
+    with Pool(cuantos(8, .5), arranca, a) as P: print(len(P.map(hace, L, chunksize=4)), 'texturas en', a[4])

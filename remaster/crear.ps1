@@ -32,14 +32,15 @@ function Descarga([string]$Url, [string]$Nombre, [string]$Huella) {
     }
     $f
 }
-function Extrae([string]$Zip, [string]$Destino) {   # en otra carpeta y al final se renombra: si se corta, no queda a medias
+function Herramienta([string]$Url, [string]$Nombre, [string]$Huella, [string]$Destino) {   # en otra carpeta y al final se renombra: si se corta, no queda a medias
     if (Test-Path -LiteralPath $Destino) { return }
+    $Zip = Descarga $Url $Nombre $Huella
     Write-Host "      extrayendo $(Split-Path -Leaf $Zip)"
     if (Test-Path -LiteralPath "$Destino.parte") { Remove-Item -Recurse -Force -LiteralPath "$Destino.parte" }
     New-Item -ItemType Directory -Force "$Destino.parte" | Out-Null
     & "$env:SystemRoot\System32\tar.exe" -xf $Zip -C "$Destino.parte"
     if ($LASTEXITCODE) { throw "No se ha podido extraer $Zip" }
-    Move-Item -LiteralPath "$Destino.parte" $Destino
+    Move-Item -LiteralPath "$Destino.parte" $Destino; Remove-Item -LiteralPath $Zip   # ya extraido, solo ocupa sitio
 }
 
 # --- antes de empezar: lo que haria fallar todo al final
@@ -55,11 +56,14 @@ if ((Test-Path -LiteralPath "$Salida\textures") -and -not (Test-Path -LiteralPat
 New-Item -ItemType Directory -Force $Work, "$Work\dl" | Out-Null
 $libre = (Get-Item -LiteralPath $Work).PSDrive.Free
 if ($libre -lt 8GB) { throw "Hacen falta 8 GB libres en $Work y hay $([Math]::Round($libre / 1GB, 1))." }
+New-Item -ItemType Directory -Force $Salida | Out-Null
+$libre = (Get-Item -LiteralPath $Salida).PSDrive.Free
+if ($libre -lt 2GB) { throw "Hacen falta 2 GB libres en $Salida y hay $([Math]::Round($libre / 1GB, 1))." }
 Write-Host "ROM: $($ROMS[$sha])"
 
 Paso 1 'Herramientas'
 $gh = 'https://github.com'; $py = 'https://files.pythonhosted.org/packages'
-Extrae (Descarga 'https://www.python.org/ftp/python/3.12.7/python-3.12.7-embed-amd64.zip' 'python.zip' '0d57bb6cb078b74d23dbfe91f77d6780d45bed328911609f1f7ee2ba1606bf44') "$Work\python"
+Herramienta 'https://www.python.org/ftp/python/3.12.7/python-3.12.7-embed-amd64.zip' 'python.zip' '0d57bb6cb078b74d23dbfe91f77d6780d45bed328911609f1f7ee2ba1606bf44' "$Work\python"
 Get-ChildItem -LiteralPath "$Work\python" -Filter 'python*._pth' | Remove-Item   # con el, Python no encuentra los programas que estan al lado
 $libs = "$Work\python\Lib\site-packages"; New-Item -ItemType Directory -Force $libs | Out-Null
 foreach ($w in @(
@@ -69,15 +73,23 @@ foreach ($w in @(
     @('pyyaml-6.0.5', '53/e8/1f393fa258c0f26d284e8d511b928106754871d2b62a1bb3365aaf220540/pyyaml-6.0.5-cp312-cp312-win_amd64.whl', 'f570b8a68c24563f835c398a63114daabc93edac6d96500018bf944ebe6b3e17'),
     @('resvg_py-0.5.0', 'fe/53/aa8f92ce6eb2f97095d8b6359a1613c5a5ee0aa9b1a33434df9294362979/resvg_py-0.5.0-cp310-abi3-win_amd64.whl', '1f6b8956c4143dbfe107bcd35799d0dfd778a40a8cd537893c0bf489898a6c3c'))) {
     if (Test-Path -LiteralPath "$libs\$($w[0]).dist-info\RECORD") { continue }
-    & "$env:SystemRoot\System32\tar.exe" -xf (Descarga "$py/$($w[1])" "$($w[0]).whl" $w[2]) -C $libs
+    $z = Descarga "$py/$($w[1])" "$($w[0]).whl" $w[2]
+    & "$env:SystemRoot\System32\tar.exe" -xf $z -C $libs
     if ($LASTEXITCODE) { throw "No se ha podido extraer $($w[0])" }
+    Remove-Item -LiteralPath $z
 }
-Extrae (Descarga "$gh/brechtsanders/winlibs_mingw/releases/download/16.2.0posix-14.0.0-ucrt-r1/winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64ucrt-14.0.0-r1.zip" 'gcc.zip' 'c1f52294597c0b73786b2a78eb5d176d89226d2f21875eab75e783a8b1cefcc4') "$Work\gcc"
-Extrae (Descarga "$gh/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.zip" 'sdl.zip' 'f15cff5fca62ec9381a016ef1d42a95c638cd72d2f226ba5781c76fe43dbd1ac') "$Work\sdl"
+# el mismo compilador en 7z ocupa 110 MB y en zip 274: el zip, solo si el tar de este Windows no sabe abrir el otro
+$gcc = "$gh/brechtsanders/winlibs_mingw/releases/download/16.2.0posix-14.0.0-ucrt-r1/winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64ucrt-14.0.0-r1"
+if ("$(& "$env:SystemRoot\System32\tar.exe" --version)" -match 'liblzma') {
+    try { Herramienta "$gcc.7z" 'gcc.7z' '9714f9e55905000ec2a066ae033abdfe8c93083a925e3fe015d3c7cc4bb1c918' "$Work\gcc" }
+    catch { if ($_.Exception.Message -notlike 'No se ha podido extraer*') { throw }; Remove-Item -LiteralPath "$Work\dl\gcc.7z" }
+}
+Herramienta "$gcc.zip" 'gcc.zip' 'c1f52294597c0b73786b2a78eb5d176d89226d2f21875eab75e783a8b1cefcc4' "$Work\gcc"
+Herramienta "$gh/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.zip" 'sdl.zip' 'f15cff5fca62ec9381a016ef1d42a95c638cd72d2f226ba5781c76fe43dbd1ac' "$Work\sdl"
 $null = Descarga "$gh/AetiasHax/ds-decomp/releases/download/v0.12.0/dsd-windows-x86_64.exe" 'dsd.exe' 'ec7f482844b3265d37b73140b75a53f0bf5f9289bc60ef14d6eb27fa47fec622'
-Extrae (Descarga "$gh/zeldaret/st/archive/00c6fc7e5799b0f5cafeca1a2313c13e292f00b4.zip" 'decomp.zip') "$Work\decomp-src"   # sin huella: GitHub lo comprime al pedirlo; la version la fija el nombre
+Herramienta "$gh/zeldaret/st/archive/00c6fc7e5799b0f5cafeca1a2313c13e292f00b4.zip" 'decomp.zip' '' "$Work\decomp-src"   # sin huella: GitHub lo comprime al pedirlo; la version la fija el nombre
 New-Item -ItemType Directory -Force "$Work\esrgan" | Out-Null
-Extrae (Descarga "$gh/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip" 'esrgan.zip' 'abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d') "$Work\esrgan\x"
+Herramienta "$gh/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip" 'esrgan.zip' 'abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d' "$Work\esrgan\x"
 $env:PYTHONNOUSERSITE = '1'; $env:PYTHONDONTWRITEBYTECODE = '1'; $env:PYTHONIOENCODING = 'utf-8'; $env:PYTHONPATH = $null; $env:PYTHONHOME = $null
 $Python = "$Work\python\python.exe"
 & $Python -c 'import numpy, scipy.ndimage, PIL.Image, yaml, resvg_py'

@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage as nd
 import escenario as E
+from hilos import cuantos
 
 LARGO = .30                                                              # el alisado largo redondea las esquinas de las piedras
 _largo = E.a_lo_largo
@@ -77,7 +78,7 @@ def arranca(a):
 if __name__ == '__main__':
     p = argparse.ArgumentParser()
     for n in ('base', 'tex', 'repite', 'lista', 'salida'): p.add_argument(n, type=Path)
-    p.add_argument('--nucleo', type=Path); p.add_argument('--prado', type=Path); p.add_argument('--hilos', type=int, default=max(1, min(10, (os.cpu_count() or 4) - 2))); p.add_argument('solo', nargs='*')
+    p.add_argument('--nucleo', type=Path); p.add_argument('--prado', type=Path); p.add_argument('--hilos', type=int, default=cuantos(10, 0.55)); p.add_argument('solo', nargs='*')
     a = p.parse_args(); a.salida.mkdir(parents=True, exist_ok=True); L = json.loads(a.lista.read_text()); L = [h for h in L if not a.solo or h in a.solo]
     if a.nucleo: a.nucleo = a.nucleo.resolve()
     L.sort(key=lambda h: -(a.base / f'{h}.png').stat().st_size)          # las grandes primero, para que al final no quede una sola

@@ -22,6 +22,7 @@ from typing import Callable, Iterable, Sequence
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 from scipy import ndimage as nd
+from hilos import cuantos
 
 # ============================================================================
 # Utilidades geometricas, SDF, splines y acabado pictorico cel-shading
@@ -1908,7 +1909,7 @@ def main() -> None:
     if "--solo-rehacer" in flags:
         jobs = [(h, fn) for h, fn in jobs if h in REHACER_SET]
     tasks = [(str(tex_dir), str(out_dir), h) for h, _ in jobs]
-    with Pool(4) as pool:
+    with Pool(cuantos(4, .8)) as pool:
         done = pool.map(_run_one, tasks)
     print(f"{len(done)} texturas HD de personajes generadas en {out_dir}")
 

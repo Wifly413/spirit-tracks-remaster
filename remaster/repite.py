@@ -7,6 +7,7 @@ import sys, json, struct
 from pathlib import Path
 from multiprocessing import Pool
 from nsbmd import lz10, narc, dicc, U16, U32
+from hilos import cuantos
 
 
 def modelos(b):
@@ -66,7 +67,7 @@ def archivo(a):
 def main():
     raiz, ind, dest = sys.argv[1:4]; ind = json.load(open(ind)); uso = {}
     L = [(raiz, str(p)) for p in Path(raiz).rglob('*') if p.suffix in ('.bin', '.nsbmd', '.narc')]
-    with Pool(4) as pool:
+    with Pool(cuantos(4, .4)) as pool:
         for r in pool.imap_unordered(archivo, L, 8):
             for c, n, v in r: uso.setdefault((c, n), set()).add(tuple(v))
     modo = lambda v, eje: 'estira' if not v[0] >> eje & 1 else 'dentro' if not v[1 + eje] else 'refleja' if v[0] >> 2 + eje & 1 else 'repite'; sal = {}; justas = 0

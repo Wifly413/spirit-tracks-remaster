@@ -47,7 +47,7 @@ def figura(P, caja, k):
             for x, y in q[[0, -1]]: d.ellipse(en([(x - r, y - r), (x + r, y + r)])[0] + en([(x - r, y - r), (x + r, y + r)])[1], fill=1)
         return np.asarray(im).astype(np.float32)
     if not isinstance(P[0], list):
-        y, x = np.mgrid[:H, :W].astype(np.float32); return ((((x + .5) / k + x0 - P[0]) / P[2]) ** 2 + (((y + .5) / k + y0 - P[1]) / P[3]) ** 2 < 1).astype(np.float32)
+        y, x = np.arange(H, dtype=np.float32)[:, None], np.arange(W, dtype=np.float32)[None]; return ((((x + .5) / k + x0 - P[0]) / P[2]) ** 2 + (((y + .5) / k + y0 - P[1]) / P[3]) ** 2 < 1).astype(np.float32)
     d.polygon(en(curva(P)), fill=1); return np.asarray(im).astype(np.float32)
 
 
@@ -76,18 +76,24 @@ def pinta(o, a, ob, dx, dy):
     x0, y0, x1, y1 = caja = ob['caja']; w, h = x1 - x0, y1 - y0; z = a.shape[0] // o.shape[0]; k = z * S; X, Y = x0 + dx, y0 + dy; o = o[Y:Y + h, X:X + w]; H0, W0 = o.shape[:2]; o = np.pad(o, ((0, h - H0), (0, w - W0), (0, 0)))   # lo que se salga de la lamina, no se pinta
     hay = (o[..., 3] > 127).astype(np.float32)
     def baja(m, v): return m.reshape(m.shape[0] // v, v, m.shape[1] // v, v).mean((1, 3))
-    F = [f if isinstance(f, dict) else {'f': f} for f in ob['f']]; M = [figura(f, caja, k) * f.get('t', 1) for f in F]; tapa = np.ones_like(M[0]); V = [0] * len(M)
-    for i in range(len(M) - 1, -1, -1): V[i] = M[i] * tapa; tapa = tapa * (1 - M[i])
-    r = 0; suma = 0; nuevo = 0; ya = np.zeros((h * z, w * z, 3), np.float32); ya[:H0 * z, :W0 * z] = a[Y * z:(Y + H0) * z, X * z:(X + W0) * z, :3]
+    F = [f if isinstance(f, dict) else {'f': f} for f in ob['f']]; tapa = 1; V = [0] * len(F)
+    for i in range(len(F) - 1, -1, -1):                                  # de cada figura solo se guarda lo que se ve, y recortado: enteras no caben en la memoria
+        M = figura(F[i], caja, k) * F[i].get('t', 1); v = M * tapa; M = 1 - M; tapa = tapa * M; del M
+        m = baja(v, S); c = baja(v, z * S)[..., None]; del v; y, x = np.nonzero(m.any(1))[0], np.nonzero(m.any(0))[0]
+        if len(y): s = slice(y[0], y[-1] + 1), slice(x[0], x[-1] + 1); V[i] = c, s, m[s].copy()[..., None]
+    del tapa
+    r = np.zeros((h * z, w * z, 3)); suma = np.zeros((h * z, w * z, 1), np.float32); nuevo = suma.copy(); ya = np.zeros((h * z, w * z, 3), np.float32); ya[:H0 * z, :W0 * z] = a[Y * z:(Y + H0) * z, X * z:(X + W0) * z, :3]
     for f, v in zip(F, V):
-        c = baja(v, z * S)[..., None] ; m = baja(v, S)[..., None]
+        if not v: continue                                               # la tapan entera las de encima
+        c, en, m = v
         if 'queda' in f: col = ya
         elif 'c' in f: col = np.array(f['c'], np.float32)
         else:
             s = f.get('s', ob.get('s', .62)); sx, sy = s if isinstance(s, list) else (s, s); p = (c[..., 0] ** 3 * hay + 1e-7 * hay)[..., None]; ky, kx = nucleo(h, h * z, sy), nucleo(w, w * z, sx)
             sube = lambda q: np.einsum('ai,bj,ijc->abc', ky, kx, q, optimize=True); col = sube(o[..., :3] * p) / np.maximum(sube(p), 1e-12)
         if 'tela' in f: i, j = np.mgrid[:h * z, :w * z] / z; col = col + (f['tela'] * np.sin(2 * np.pi * (j * .9 + i * .45)) * np.sin(2 * np.pi * i * 1.5))[..., None]
-        r = r + m * col; suma = suma + m; nuevo = nuevo + (0 if 'queda' in f else m)
+        r[en] += m * (col[en] if col.ndim == 3 else col); suma[en] += m
+        if 'queda' not in f: nuevo[en] += m
     n = r.shape[:2]; v = E.ruido(*n, .5 * z / 8, 31) * .6 + E.ruido(*n, 1.6 * z / 8, 32) * .7; r = r + v[..., None] * 3.2 * nuevo      # el grano de las demas
     corta = lambda g: g[:H0 * z, :W0 * z]; q = a[Y * z:(Y + H0) * z, X * z:(X + W0) * z]; r, suma = corta(r), corta(suma); dentro = np.clip(suma, 0, 1); color = r / np.maximum(suma, 1e-3)
     if ob.get('hueco'):                                                  # el color sigue por fuera del recorte, para que el borde no coja otro tono
@@ -110,5 +116,5 @@ if __name__ == '__main__':
         for h in ob['en']: L.setdefault(h, []).append(ob)
     for h in D['bordes']: L.setdefault(h, [])
     L = [(h, v, D['bordes'].get(h), orig, sal) for h, v in L.items() if len(sys.argv) < 5 or h in sys.argv[4:]]
-    with Pool(cuantos(6, .5)) as P: P.map(hace, L, 1)
+    with Pool(cuantos(6, .8)) as P: P.map(hace, L, 1)
     print(len(L), 'laminas con objetos redibujados')
