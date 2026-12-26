@@ -73,7 +73,7 @@ function Set-Fase([string]$F) {
         'elegir' {
             $U.Principal.Content = if ($hecho) { 'Volver a crear' } else { 'Crear remaster' }; $U.Principal.IsEnabled = [bool]$E.Rom
             $U.Segundo.Content = 'Jugar'; if (-not $hecho) { $U.Segundo.Visibility = 'Collapsed' }
-            $U.Nota.Text = if ($hecho) { 'El remaster ya está creado en esa carpeta.' } else { "La primera vez descarga unos 260 MB. Hacen falta 7 GB libres en $([IO.Path]::GetPathRoot($Work).TrimEnd('\')) mientras se crea; el juego terminado ocupa 1,7 GB. También una tarjeta gráfica con Vulkan. En el PC de pruebas tardó unos 25 minutos." }
+            $U.Nota.Text = if ($hecho) { 'El remaster ya está creado en esa carpeta.' } else { "La primera vez descarga unos 260 MB. Hacen falta 7 GB libres en $([IO.Path]::GetPathRoot($Work).TrimEnd('\')) mientras se crea; el juego terminado ocupa 1,7 GB. También una tarjeta gráfica con Vulkan. En el PC de pruebas tardó unos 15 minutos." }
         }
         'marcha' { $U.Segundo.Content = 'Cancelar' }
         'listo' { $U.Principal.Content = 'Jugar'; $U.Segundo.Content = 'Abrir carpeta' }
