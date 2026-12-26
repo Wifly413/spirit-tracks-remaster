@@ -1,4 +1,4 @@
-"""nsbmd.py: lee los modelos del juego (LZ10 > NARC > NSBMD) en su postura de reposo. Solo lo usa modelos.py."""
+"""nsbmd.py: lee los modelos del juego (LZ10 > NARC > NSBMD) en su postura de reposo. Lo usan modelos.py y tiras.py."""
 import struct
 import numpy as np
 
@@ -83,6 +83,19 @@ def pares(b, nombre):
             for D, k in ((T, 0), (P, 2)):
                 for t, x in dicc(b, mt + U16(b, mt + k)): D.update({b[mt + U16(b, x) + j]: t for j in range(b[x + 2])})
             r |= {(T[j], P.get(j)) for j in T}
+    return r
+
+
+def telas(b):
+    """{modelo: {número de material: (textura, si se repite y si se refleja: bits 0-1 y 2-3 para s y t)}}"""
+    r = {}
+    for i in range(U16(b, 14)):
+        o = U32(b, 16 + 4 * i)
+        if b[o:o + 4] != b'MDL0': continue
+        for n, d in dicc(b, o + 8):
+            m = o + U32(b, d); mt = m + U32(b, m + 8); T = {}
+            for t, x in dicc(b, mt + U16(b, mt)): T.update({b[mt + U16(b, x) + j]: t for j in range(b[x + 2])})
+            r[n] = {j: (T[j], U32(b, mt + U32(b, x) + 0x14) >> 16 & 15) for j, (_, x) in enumerate(dicc(b, mt + 4)) if j in T}
     return r
 
 

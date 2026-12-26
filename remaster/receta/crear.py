@@ -128,7 +128,7 @@ def sueltas(a):
 
 
 def efectos(a):
-    t = a.trabajo; B = t / 'textures'; manda(sys.executable, REMASTER / 'efectos.py', B, t / 'tex/indice.json'); manda(sys.executable, REMASTER / 'modelos.py', t / 'rom/files', B / 'fx', t / 'tex/indice.json'); print(', '.join(sorted(p.name for p in (B / 'fx').iterdir())))
+    t = a.trabajo; B = t / 'textures'; manda(sys.executable, REMASTER / 'tiras.py', t / 'rom/files', t / 'tex/indice.json', t / 'tex/orig', B); manda(sys.executable, REMASTER / 'efectos.py', B, t / 'tex/indice.json'); manda(sys.executable, REMASTER / 'modelos.py', t / 'rom/files', B / 'fx', t / 'tex/indice.json'); print(', '.join(sorted(p.name for p in (B / 'fx').iterdir())))
 
 
 def pantallas(a):

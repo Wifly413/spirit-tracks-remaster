@@ -3283,6 +3283,7 @@ static void top_remark(const u32 *top) {
             }
         }
         if (box && (by0 < 140 || by1 > 192)) { y0 = by0 + 2; y1 = by1 - 3; }
+        if (!box) return;   /* (no bubble: a pale map, snow or sand, passed for its box, and Link's face on it for the words) */
     }
     if (y0 < 0) for (int y = 140; y < 192; y++) {
         int wht = 0;

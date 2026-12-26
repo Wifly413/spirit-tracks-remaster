@@ -2092,6 +2092,24 @@ static const char *k_glow_apply_fs =
     "  int w = q.r | (q.g << 5) | (q.b << 10) | 0x8000;\n"
     "  o = vec4(float(w & 255) / 255.0, float(w >> 8) / 255.0, t.b, t.a);\n"
     "}\n";
+/* What fills a good part of the picture isn't a small light, however many small pieces it is made of (the sand of Skeldritch's
+ * arena: its glow washed out the boulders and the catapults on it). The see-through polygons' areas on the screen, added up by texture */
+static struct { u32 tex, pal; float area; } g_wide[256];
+static int wide_at(const Poly *p) {
+    u32 h = (p->tex * 2654435761u ^ p->pltt * 40503u) >> 24;
+    for (int k = 0; k < 256; k++, h = (h + 1) & 255) if (!g_wide[h].area || (g_wide[h].tex == p->tex && g_wide[h].pal == p->pltt)) return (int)h;
+    return -1;
+}
+static void wide_find(const Poly *const *order, int n) {
+    memset(g_wide, 0, sizeof g_wide);
+    for (int i = 0; i < n; i++) {
+        const Poly *p = order[i]; int fmt = (p->tex >> 26) & 7, alpha = (p->attr >> 16) & 31;
+        if (fmt != 1 && fmt != 6 && (alpha == 31 || !alpha)) continue;
+        float a = 0; for (int k = 0; k < p->nv; k++) { const Vtx *v = &p->v[k], *w = &p->v[(k + 1) % p->nv]; a += v->sx * w->sy - w->sx * v->sy; }
+        int h = wide_at(p); if (h >= 0) { g_wide[h].tex = p->tex; g_wide[h].pal = p->pltt; g_wide[h].area += fabsf(a) * 0.5f + 1e-3f; }
+    }
+}
+static int wide(const Poly *p) { int h = wide_at(p); return h >= 0 && g_wide[h].area > 10000; }
 static int glow_ready(void) {
     if (g_gok == 0) return 0;
     if (g_gok < 0) {
@@ -2594,6 +2612,8 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
     { static int ge = -2; if (ge == -2) { const char *e = getenv("PH_GLOW"); ge = e ? atoi(e) : -1; if (ge >= 0) g_glow = ge; } }   /* (tests) */
     int glow = !g_compare_ds && g_glow > 0 && glow_ready();
 
+    if (glow) wide_find(order, n);
+
     /* clear */
     qBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     qViewport(0, 0, PW, PH);
@@ -2767,7 +2787,7 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
                 float bx0 = 1e9f, bx1 = -1e9f;
                 for (int k = 0; k < p->nv; k++) { if (p->v[k].sx < bx0) bx0 = p->v[k].sx; if (p->v[k].sx > bx1) bx1 = p->v[k].sx; }
                 float bw = bx1 - bx0, bh = p->ymax - p->ymin;
-                float on = (bw <= 40 && bh <= 40 && bw * bh <= 1200) ? 1.0f : 0.0f;
+                float on = (bw <= 40 && bh <= 40 && bw * bh <= 1200 && !wide(p)) ? 1.0f : 0.0f;
                 if (!fmt && alpha > 27 && mode == 0 && p->v[0].r == 31 && p->v[0].g == 31 && p->v[0].b == 31) on = 0;   /* (Link's white silhouette in the dark isn't a light: its glow washed out his eyes) */
                 if (on != GS.glowon) { GS.glowon = on; qUniform1f(U.glowon, on); }
                 s_gmask(1);
