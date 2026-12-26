@@ -56,13 +56,20 @@ Zelda espectro (Ajustes > Jugabilidad):
 - Movimiento libre: el botón le pasa la palanca a Zelda, y otra vez a Link.
 - Movimiento clásico: mantén el botón y dibuja su camino con la palanca. Al
   soltar, Zelda lo recorre mientras tú mueves a Link.
+- Para hablar con otro espectro o golpear un interruptor, acércala hasta que salga
+  el aviso y pulsa acción.
 - Para subir a su escudo, acércate hasta que salga «Subir» y pulsa acción. Para
   bajar, llévala junto a un borde, apunta hacia él y rueda.
 
 Tren: arriba y abajo mueven la palanca de marchas; izquierda y derecha, las
 agujas de los cruces. Mantén rodar para tocar el silbato. Acción dispara el cañón
 al enemigo marcado. El botón de objeto abre la ruta: elige una estación y pulsa
-acción para trazar el camino más corto.
+acción para trazar el camino más corto. En Ajustes > Controles puedes darle al tren
+teclas y botones propios.
+
+Tiendas: habla con quien atiende, muévete por el mostrador con la palanca, coge
+algo con acción y elige Comprar o Salir. Si prefieres una lista con los precios,
+cambia «Tiendas y vagones» en Ajustes > Jugabilidad.
 
 Flauta terrenal: cada tubo tiene su botón, de izquierda a derecha:
 LB, X, Y, A, B y RB en el mando; Q, F, G, Espacio, Mayús izquierda y E en el

@@ -10,6 +10,7 @@
 #define GAME_PRODUCT   "Spirit Tracks PC Recomp"
 #define GAME_COMPANY   "Spirit Tracks PC Recomp contributors"
 #define GAME_REPO      "LinkFarore/ST-PC-Recomp"
+#define REPORT_REPO    "Wifly413/spirit-tracks-remaster"   /* (this remaster's own faults: not the port's) */
 #else
 #define GAME_EXE       "ph-native"
 #define GAME_EXE_FILE  "ph-native.exe"
@@ -17,5 +18,6 @@
 #define GAME_PRODUCT   "Phantom Hourglass PC Recomp"
 #define GAME_COMPANY   "Phantom Hourglass PC Recomp contributors"
 #define GAME_REPO      "LinkFarore/PH-PC-Recomp"
+#define REPORT_REPO    GAME_REPO
 #endif
 #endif

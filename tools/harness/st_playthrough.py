@@ -112,6 +112,23 @@ class Seg:
             self.key(k, after=12)
         return False
 
+    def talk_out(self, least=10, most=40):
+        """A through the messages up (at least `least` presses, as the English runs had; on until no message shows,
+        for languages with more pages), A held 20 frames apart"""
+        quiet = 0
+        for k in range(most):
+            if k >= least:
+                quiet = quiet + 1 if " msg 0 " in self.state()[1] and self.st.cmd("answers") == "ok 0" else 0
+                if quiet >= 3: break
+            self.key("A", after=20)
+
+    def left_hand(self):
+        """file 1 > Start > Options > Hand Settings: Left Hand, OK, Yes (measured 2026-12-19); ends at Adventure / Battle"""
+        def tap(x, y, after):
+            self.st.cmd(f"touch {x} {y}"); self.st.run(6); self.st.cmd("untouch"); self.st.run(after)
+        self.st.run(30); tap(128, 62, 70); tap(128, 119, 70); tap(217, 179, 120); tap(236, 128, 40); tap(195, 180, 60); tap(190, 110, 90)
+        self.notes.append("     (file 1 set to Left Hand: %s)" % ("yes" if self.st.peek32(0x0204a0f0) & 0xFF == 1 else "NO"))
+
     def to_file_list(self):
         """boot to the file list: Start / Action past the opening and the title, A past messages"""
         self.st.run(600)
@@ -125,6 +142,8 @@ class Seg:
             if self.wait(at_list, 120):
                 break
             self.press("action", after=4)
+        if os.environ.get("ST_LEFTHAND"):   # file 1 set to Left Hand in its Options (then at Adventure / Battle)
+            self.left_hand()
         self.st.run(60)
 
     def check(self, ok, what):
@@ -210,7 +229,8 @@ def seg_aboda():
     s.key("DOWN", after=20)
     s.shot("answer2")
     s.press("action", after=60)
-    for _ in range(3):           # talk on: the rest of the conversation ("Hold on.": Zelda waits)
+    for _ in range(12):          # talk on: the rest of the conversation ("Hold on.": Zelda waits; more pages in French or Spanish)
+        if " msg 0 " in s.state()[1] and s.st.cmd("answers") == "ok 0": break
         s.press("action", after=50)
     s.stick(-1, 0.3, 30)         # and step away from her
     s.shot("after_talk")
@@ -381,7 +401,7 @@ def seg_zelda():
     s.check("d_main" in st.cmd("where"), "the Tower of Spirits")
     for x, z in ((-14, -3), (0, -16), (15, -3)):   # the floor's three Tears of Light
         put(x, z); st.run(30)
-        for _ in range(12): s.key("A", after=20)
+        s.talk_out(12)
     st.run(180)
     m = re.search(r"act:PHTM ([0-9a-f]{8})", st.cmd("near 60"))   # (where the floor's Phantom is: the heap differs per revision)
     s.check(m is not None, "a Phantom on the floor")
@@ -393,7 +413,7 @@ def seg_zelda():
         st.run(1)
     s.press("slash", hold=1, after=232)
     s.press("action", after=320)             # Zelda: the stunned Phantom is a target
-    for _ in range(10): s.key("A", after=20)
+    s.talk_out(10)
     st.run(60)
     s.check(zl()[0] == "1", "Zelda is in the Phantom (her icons are up)")
     s.shot("possessed")
@@ -1126,8 +1146,9 @@ def seg_targetrange():
 
 
 def seg_shop():
-    """the Castle Town shop by buttons: the shop view (3D on both screens, one shown as a captured picture) has Quit as a
-    focus target; a ware chosen (by a tap where the game takes it), Buy and Quit; roll puts the ware back, then leaves"""
+    """the Castle Town shop by buttons: the counter (3D on both screens, one shown as a captured picture) has its wares and
+    Quit as focus targets on every frame; the stick moves the ring from ware to ware; Action chooses one (the shopkeeper
+    names it), the ring goes to Buy; roll puts the ware back, then leaves; the close-up is drawn where the game takes taps"""
     s = Seg("shop", save_args("chip_s46")); st = s.st
     s.to_file_list()
     s.until(lambda: s.mode() == 2, "action", tries=8, after=150)
@@ -1141,18 +1162,27 @@ def seg_shop():
     s.check(s.ui() == 16, "the shop's counter (UI 16)")
     def steady(cond):
         return all((cond(s.tgs(), s.focus()) or False) for _ in range(4) if st.run(1) or True)
-    s.check(steady(lambda T, f: len(T) == 1 and T[0][1] >= 140 and f == 0), "Quit is the focus target on every frame")
+    s.check(steady(lambda T, f: len(T) == 6 and sum(1 for t in T if t[1] < 140) == 5 and 0 <= f < 6),
+            "five wares and Quit are focus targets on every frame")
     s.shot("shop")
-    st.tap(128, 60, hold=6, after=4); st.run(100)   # (the red potion, where the game takes the tap: see the hunt list)
-    s.check(steady(lambda T, f: len(T) == 2 and 0 <= f < 2 and T[f][0] > 100), "a ware chosen: Buy and Quit, the ring on Buy")
+    s.check(" shop" in st.cmd("ctx"), "the shop board is up (ctx shop)")
+    def on():
+        T, f = s.tgs(), s.focus(); return T[f] if 0 <= f < len(T) else None
+    for _ in range(4):   # to the red potion (top row, middle)
+        t = on()
+        if t and abs(t[0] + t[2] / 2 - 128) < 12 and t[1] < 80: break
+        s.key("UP" if not t or t[1] >= 80 else ("RIGHT" if t[0] + t[2] / 2 < 128 else "LEFT"), after=16)
+    t = on(); s.check(bool(t) and abs(t[0] + t[2] / 2 - 128) < 12 and t[1] < 80, f"the D-pad reaches the red potion ({t})")
+    s.press("action", after=100)
+    s.check(steady(lambda T, f: sum(1 for t in T if t[1] >= 140) == 2 and 0 <= f < len(T) and T[f][1] >= 140 and T[f][0] > 100),
+            "the potion chosen: Buy and Quit, the ring on Buy")
     s.shot("chosen")
     s.press("roll", after=60)
-    s.check(s.ui() == 16 and steady(lambda T, f: len(T) == 1), "roll puts the ware back")
+    s.check(s.ui() == 16 and steady(lambda T, f: sum(1 for t in T if t[1] >= 140) == 1), "roll puts the ware back")
     s.press("roll", after=4)
     s.check(s.wait(lambda: s.ui() == 1, 300), "roll again leaves the shop")
     s.close()
     return s
-
 
 SEGMENTS = {"opening": seg_opening, "aboda": seg_aboda, "train": seg_train, "items": seg_items, "flute": seg_flute, "zelda": seg_zelda, "switch": seg_switch, "files": seg_files, "savequit": seg_savequit, "blocks": seg_blocks, "mapnotes": seg_mapnotes, "warp": seg_warp, "collection": seg_collection, "crest": seg_crest, "phantoms": seg_phantoms, "rabbits": seg_rabbits, "waypoints": seg_waypoints, "targetrange": seg_targetrange, "shop": seg_shop}
 

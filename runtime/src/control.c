@@ -162,7 +162,7 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
         } else if (!strcmp(cmd, "zeldamove")) {   /* zeldamove 0|1: Gameplay > Phantom Zelda (free / default move) */
             extern int g_zelda_drawn; g_zelda_drawn = atoi(a1) ? 1 : 0; reply("ok");
         } else if (!strcmp(cmd, "textspeed")) {   /* textspeed 0|1|2: the settings menu's text speed */
-            extern int g_text_speed; g_text_speed = atoi(a1); reply("ok");
+            extern int g_text_speed_pick; g_text_speed_pick = atoi(a1); reply("ok");
         } else if (!strcmp(cmd, "hdscale")) {   /* hdscale 1|2|3: the 3D picture's resolution for the presentation */
             extern int g_hd_scale; if (!a1[0]) reply("ok %d", g_hd_scale); else { g_hd_scale = atoi(a1); reply("ok"); }   /* (no number: the scale now, after any step-down) */
         } else if (!strcmp(cmd, "texdump")) {   /* texdump 1|0: write every texture drawn to textures/dump */
@@ -206,6 +206,26 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             extern int g_frame_rate; g_frame_rate = atoi(a1); reply("ok %d", g_frame_rate);
         } else if (!strcmp(cmd, "sun")) {   /* sun 0|1: Settings > Display > Sun shadows */
             extern int g_sun_shadows; g_sun_shadows = atoi(a1); reply("ok %d", g_sun_shadows);
+        } else if (!strcmp(cmd, "iconpng")) {   /* iconpng MODEL FILE [SIZE]: an item-get model's picture (itemicons.c), for checks */
+            const u32 *itemicon_get(const char *, int, float, float, float, float); int itemicon_size_of(const u32 *);
+            int write_png_alpha(const char *, const u32 *, int, int);
+            const u32 *px = itemicon_get(a1, a3[0] ? atoi(a3) : 128, 0, 0.30f, 0, 0.86f);
+            if (px) { int n = itemicon_size_of(px); write_png_alpha(a2, px, n, n); reply("ok %d", n); } else reply("err no model %s", a1);
+        } else if (!strcmp(cmd, "trainpng")) {   /* trainpng E,C,P,F FILE W H [GLOW [SIL]]: a whole train's picture (itemicon_train), waits for it */
+            const u32 *itemicon_train(const int *, int, int, int, int, float, float, int *); void itemicon_train_size(int *, int *); double host_seconds(void); int write_png_alpha(const char *, const u32 *, int, int);
+            int sty[4] = {-1, -1, -1, -1}; sscanf(a1, "%d,%d,%d,%d", &sty[0], &sty[1], &sty[2], &sty[3]);
+            int w = 0, h = 0, glow = -1, sil = 0; sscanf(line, "%*s %*s %*s %d %d %d %d", &w, &h, &glow, &sil);
+            int ready = 0; const u32 *px = NULL; double t0 = host_seconds();
+            while (host_seconds() - t0 < 20) { px = itemicon_train(sty, sil, glow, w, h, 1.15f, 0.30f, &ready); if (ready) break; void SDL_Delay(unsigned); SDL_Delay(20); }
+            itemicon_train_size(&w, &h);
+            if (px && ready) { write_png_alpha(a2, px, w, h); reply("ok %dx%d %.0f ms", w, h, (host_seconds() - t0) * 1e3); } else reply("err not drawn");
+        } else if (!strcmp(cmd, "iconbench")) {   /* iconbench MODEL SIZE N: N turning pictures drawn (itemicon_spin), ms each; FILE written as the last */
+            const u32 *itemicon_spin(const char *, int, int, int, float, float, int *); double host_seconds(void);
+            int sz = a2[0] ? atoi(a2) : 288, nn = a3[0] ? atoi(a3) : 8, got = 0; double t0 = host_seconds();
+            static int bk; int st = 40 + (bk++ % 50); for (int i = 0; i < nn; i++) itemicon_spin(a1, sz, i * 3, st, 0.30f, 0.86f, &got);
+            reply("ok %.1f ms each at %d", (host_seconds() - t0) * 1e3 / (nn > 0 ? nn : 1), got);
+        } else if (!strcmp(cmd, "textfont")) {   /* textfont 0|1: Settings > Display > Text font (the DS's, RocknRoll One) */
+            extern int g_text_font; g_text_font = atoi(a1); reply("ok %d", g_text_font);
         } else if (!strcmp(cmd, "hd2dstyle")) {   /* hd2dstyle 0|1|2|3: the 2D filter's scaler (HD, xBR 4x, HQ4x, Crisp) */
             extern int g_hd2d_style; g_hd2d_style = atoi(a1); reply("ok %d", g_hd2d_style);
         } else if (!strcmp(cmd, "hd2d")) {   /* hd2d 0|1|2: Settings > Display > 2D filter (off, all, all but the HUD) */
@@ -246,6 +266,13 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             else if (!strcmp(a1, "blow")) g_ctl_assist.blow = (int)v;
             else if (!strcmp(a1, "menu")) g_ctl_assist.menu = (int)v;
             else if (!strcmp(a1, "partner")) g_ctl_assist.partner = (int)v;
+            else if (!strcmp(a1, "tr_fast")) g_ctl_assist.tr_fast = (int)v;
+            else if (!strcmp(a1, "tr_slow")) g_ctl_assist.tr_slow = (int)v;
+            else if (!strcmp(a1, "tr_left")) g_ctl_assist.tr_left = (int)v;
+            else if (!strcmp(a1, "tr_right")) g_ctl_assist.tr_right = (int)v;
+            else if (!strcmp(a1, "tr_whistle")) g_ctl_assist.tr_whistle = (int)v;
+            else if (!strcmp(a1, "tr_cannon")) g_ctl_assist.tr_cannon = (int)v;
+            else if (!strcmp(a1, "tr_route")) g_ctl_assist.tr_route = (int)v;
             else { reply("err unknown assist input"); continue; }
             g_assist = g_ctl_assist;   /* (with a window the frontend adds it to the keyboard's and the pad's) */
             { float lx, ly; assist_link_screen(&lx, &ly); const char *h = assist_action_hint();
@@ -263,6 +290,16 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
         } else if (!strcmp(cmd, "targets")) {
             extern int assist_targets_text(char *, int), assist_st_targets_text(char *, int);
             static char t[4096]; (g_game_ph ? assist_targets_text : assist_st_targets_text)(t, sizeof t); reply("ok %s", t);
+        } else if (!strcmp(cmd, "bugreport")) {   /* bugreport: Settings > Game > Report a bug (PH_NO_BROWSER=1 keeps the browser shut) */
+            int bug_report(char *msg, size_t n); char m[200]; bug_report(m, sizeof m); reply("ok %s", m);
+        } else if (!strcmp(cmd, "boards")) {   /* boards 1|0: Settings > Gameplay > Shops and train cars */
+            extern int g_boards; g_boards = atoi(a1); reply("ok");
+        } else if (!strcmp(cmd, "itemhold")) {   /* itemhold 0|1 [AIMSPEED 0-2]: Settings > Gameplay > Item button (1 Toggle), Aim speed */
+            extern int g_item_toggle, g_aim_speed; g_item_toggle = atoi(a1) != 0; if (a2[0]) g_aim_speed = atoi(a2); reply("ok");
+        } else if (!strcmp(cmd, "inspector")) {   /* inspector 0|1: Settings > Developer > Inspector */
+            extern int g_dev_inspect; g_dev_inspect = atoi(a1) != 0; reply("ok");
+        } else if (!strcmp(cmd, "answers")) {   /* answers: how many answers to a question are up (0: none) */
+            extern int assist_answers_up(void); reply("ok %d", assist_answers_up());
         } else if (!strcmp(cmd, "tgt")) {
             extern int assist_target_text(char *, int);
             static char t[2048]; assist_target_text(t, sizeof t); reply("ok %s", t);
@@ -352,10 +389,41 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             int w, h; const u32 *cv = single_canvas(&w, &h);
             if (cv) write_png(a1, cv, w, h);
             reply(cv ? "ok %s" : "err no canvas", single_context());
+        } else if (!strcmp(cmd, "menuart")) {   /* menuart DIR: the settings menu's pieces from the ROM (menuart.c) as DIR/N.png */
+            int menuart_load(void); typedef struct { u32 *px; int w, h; } MP; const MP *menuart(int); int write_png_alpha(const char *, const u32 *, int, int);
+            int ok = menuart_load(), n = 0; char f[600];
+            for (int i = 0; i < 64; i++) { const MP *p = menuart(i); if (!p || !p->px) break; snprintf(f, sizeof f, "%s/%02d.png", a1, i); write_png_alpha(f, p->px, p->w, p->h); n++; }
+            reply("ok loaded %d pieces %d", ok, n);
+        } else if (!strcmp(cmd, "trainart")) {   /* trainart DIR: the train boards' pieces from the ROM (menuart.c) as DIR/N.png */
+            int menuart_train_load(void); typedef struct { u32 *px; int w, h; } MP; const MP *menuart_train(int); int write_png_alpha(const char *, const u32 *, int, int);
+            int ok = menuart_train_load(), n = 0; char f[600];
+            for (int i = 0; i < 128; i++) { const MP *p = menuart_train(i); if (!p || !p->px) break; snprintf(f, sizeof f, "%s/%02d.png", a1, i); write_png_alpha(f, p->px, p->w, p->h); n++; }
+            reply("ok loaded %d pieces %d", ok, n);
+        } else if (!strcmp(cmd, "shipart")) {   /* shipart DIR: the shipyard board's pieces from the ROM (menuart.c) as DIR/N.png */
+            int menuart_ship_load(void); typedef struct { u32 *px; int w, h; } MP; const MP *menuart_ship(int); int write_png_alpha(const char *, const u32 *, int, int);
+            int ok = menuart_ship_load(), n = 0; char f[600];
+            for (int i = 0; i < 128; i++) { const MP *p = menuart_ship(i); if (!p || !p->px) break; snprintf(f, sizeof f, "%s/%02d.png", a1, i); write_png_alpha(f, p->px, p->w, p->h); n++; }
+            reply("ok loaded %d pieces %d", ok, n);
+        } else if (!strcmp(cmd, "objpng")) {   /* objpng FILE E I: engine E's sprite I as the engine draws it */
+            int gpu2d_obj_image(int, int, u32 *, int, int, int *, int *); int write_png_alpha(const char *, const u32 *, int, int);
+            static u32 px[64 * 64]; int w, h;
+            if (gpu2d_obj_image(atoi(a2), atoi(a3), px, 64, 64, &w, &h)) { write_png_alpha(a1, px, w, h); reply("ok %dx%d", w, h); } else reply("err");
+        } else if (!strcmp(cmd, "bgcrop")) {   /* bgcrop E BG X Y W H FILE: that text background's own pixels (DS rectangle) as a PNG */
+            int single_bg_crop(int, int, int, int, int, int, u32 *); int write_png_alpha(const char *, const u32 *, int, int);
+            int x, y, w, h; char f[512]; static u32 px[256 * 192];
+            if (sscanf(line, "%*s %*s %*s %d %d %d %d %511s", &x, &y, &w, &h, f) == 5 && w > 0 && h > 0 && w * h <= 256 * 192
+                && single_bg_crop(atoi(a1), atoi(a2), x, y, w, h, px)) { write_png_alpha(f, px, w, h); reply("ok"); }
+            else { u32 dc; memcpy(&dc, &g_io9[atoi(a1) ? 0x400 : 0], 4); reply("err dispcnt %08x", dc); }
         } else if (!strcmp(cmd, "ljob")) {   /* debug: "ljob E MASK" renders that layer set next frame */
             extern void single_debug_job(int e, int mask); single_debug_job(atoi(a1), (int)strtol(a2, 0, 16)); reply("ok");
         } else if (!strcmp(cmd, "near")) {   /* near R: ST actors and map objects within R units of Link (id, distance, position, state, flags, params) */
             int assist_st_near(float r, char *out, int n); static char t[65536]; assist_st_near(a1[0] ? (float)atof(a1) : 4.0f, t, sizeof t); reply("ok %s", t);
+        } else if (!strcmp(cmd, "objimg")) {   /* objimg E I PATH: sprite I of engine E as its tiles and palette hold it now (PNG) */
+            int gpu2d_obj_image(int e, int i, u32 *out, int maxw, int maxh, int *pw, int *ph); int write_png_alpha(const char *, const u32 *, int, int);
+            static u32 img[64 * 64]; int w = 0, h = 0, ok = gpu2d_obj_image(atoi(a1), atoi(a2), img, 64, 64, &w, &h);
+            if (ok) write_png_alpha(a3, img, w, h); reply(ok ? "ok %dx%d" : "err not plain", w, h);
+        } else if (!strcmp(cmd, "perf")) {   /* perf: the F10 line (running averages of a frame's parts, ms) */
+            int perf_line(char *out, int n); char t[512]; perf_line(t, sizeof t); reply("ok %s", t);
         } else if (!strcmp(cmd, "where")) {   /* where the game is: the perf log's line (course, scene, room, mode, UI) */
             void game_where(char *out, int n); char w[128]; game_where(w, sizeof w); reply("ok %s", w);
         } else if (!strcmp(cmd, "menujob")) {   /* debug: menujob K PATH: a two-screen menu's layers (0/1 backdrops, 2/3 content, 4 sprites) */

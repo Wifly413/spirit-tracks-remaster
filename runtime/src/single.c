@@ -19,6 +19,7 @@
 #include "font.h"
 #include "dialogue.h"
 #include "hud_icons.h"
+#include "menuart.h"   /* (the train boards need it early; the menu's look includes it again below) */
 
 extern u32 g_screen[2][256 * 192];
 extern u32 g_screen_wide[2][192 * WIDE_WMAX];
@@ -77,7 +78,8 @@ static int g_dbg_e = -1, g_dbg_mask;
 void single_debug_job(int e, int mask) { g_dbg_e = e; g_dbg_mask = mask; }
 const u32 *single_debug_out(void) { return g_job_dbg; }
 /* which layer renders the next frame needs (each is a full extra 2D render) */
-enum { NEED_TOUCH = 1, NEED_A2D = 2, NEED_B2D = 4, NEED_HUD = 8, NEED_TOP = 16 };
+enum { NEED_TOUCH = 1, NEED_A2D = 2, NEED_B2D = 4, NEED_HUD = 8, NEED_TOP = 16, NEED_FLUTE = 32 };
+static u32 g_job_flute[512 * 192];   /* Spirit Tracks' flute: engine A's 2D (the pipes) at the widescreen width, transparent */
 static int g_need = ~0;
 /* the layer jobs gpu2d.c renders (layers.h): defined here, outside the save states' memory (they point at this
  * file's pictures, which a later build may move; asked for again every frame) */
@@ -91,6 +93,7 @@ static void request_jobs(int top_engine) {
     if (g_need & NEED_A2D) g_ljobs[g_nljobs++] = (LayerJob){0, 0x1E, 0, 0, 0, g_job_a2d, 0, 0, 0};
     if (g_need & NEED_B2D) g_ljobs[g_nljobs++] = (LayerJob){1, 0x1F, 0, 0, 1, g_job_b2d, 0, 0, 0};
     if (g_need & NEED_HUD) g_ljobs[g_nljobs++] = (LayerJob){0, 0x1E, 1, 0, 1, g_job_hud, 0, 0, 0};
+    if (g_need & NEED_FLUTE) g_ljobs[g_nljobs++] = (LayerJob){0, 0x1E, 1, 0, 0, g_job_flute, 0, 0, 0};
     if (g_want_menu && g_nljobs + 5 <= MAX_LAYER_JOBS) {
         for (int k = 0; k < 2; k++) {
             int e = k ? 1 - top_engine : top_engine, bg = g_menu_bg[k] = bg_layer(e);
@@ -110,7 +113,10 @@ static void request_jobs(int top_engine) {
         g_ljobs[g_nljobs++] = (LayerJob){1 - top_engine, board, 0, 1, 0, g_job_fs_bg, 0, 0, 0};
         /* the top screen's picture: Phantom Hourglass's logo; Spirit Tracks' carved stone frieze,
          * scrolling past over a green ornament, shown whole in a fixed frame (a window onto it) */
-        g_ljobs[g_nljobs++] = (LayerJob){top_engine, 0x1B, 0, 0, 0, g_job_fs_top, 0, 0, 0};
+        /* (Spirit Tracks: all four backgrounds. The frieze is two layers, BG2 and BG1, the second carrying the part that
+         * has come round; without BG2 the window showed one piece sliding off into the ornament behind, playtest
+         * 2026-12-21: "cuts off partway rather than wrapping like how it does on the DS") */
+        g_ljobs[g_nljobs++] = (LayerJob){top_engine, g_game_ph ? 0x1B : 0x1F, 0, 0, 0, g_job_fs_top, 0, 0, 0};
         g_ljobs[g_nljobs++] = (LayerJob){1 - top_engine, 0x1F & ~board & ~(g_game_ph ? 0 : 0x04), 0, 0, 0, g_job_fs_touch, 0, 0, 0};
     }
     if (assist_nav_active() && g_nljobs + 4 <= MAX_LAYER_JOBS) {   /* menu buttons drawn as backgrounds */
@@ -399,7 +405,14 @@ static int g_blit_role;
 #define ROLE(r, call) do { int role_ = g_blit_role; g_blit_role = (r); call; g_blit_role = role_; } while (0)
 typedef struct { const u32 *src; int sw, cx, cy, cw, ch, k, style; u64 used; u32 *copy, *big, *out; u32 tfsig; } Hd2d;
 int g_hd2d_style;   /* the 2D filter's scaler: 0 HD (texfilter_hd.c), 1 xBR 4x, 2 HQ4x (texfilter.c), 3 Crisp (texfilter_hd.c: text and line art) */
-static Hd2d g_hd2c[12];
+/* (room for a board's pieces: the train boards draw ~40 different crops of their art, and with 12 places every whole drawing
+ * enlarged most of them again: 2026-12-21, playtest) */
+#define HD2D_N 64
+static Hd2d g_hd2c[HD2D_N];
+/* while set, the pictures drawn are the port's own art (the boards' pieces from menuart.c), which never hold the DS's
+ * letters: the text font doesn't look for them there (it searched each new crop for every canvas with letters: most
+ * of a board's first drawing, 0.1-0.3 s) */
+static int g_blit_noletters;
 typedef struct { const u32 *copy; int cw, ch, k, crisp, nearest; u32 *big; int n; int r[256][4]; } Hd2dJob;
 /* The scrolling stone relief has hundreds of colours. Almost all of it comes
  * from the HD background pack. Give the uncovered pixels (and the first frame
@@ -462,7 +475,7 @@ static int hd2d_get(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch
     const TfPlaced *tp = NULL; int tn = 0;
     const u32 *src0 = *src; int sw0 = *sw, cx0 = *cx, cy0 = *cy;
     u32 usig = 0; int un = filt ? ui2d_prepare(*src, *sw, *cx, *cy, *cw, *ch, &usig) : 0;   /* the sprites with an HD piece */
-    if (g_text_font) {
+    if (g_text_font && !g_blit_noletters) {
         const u32 *clean;
         tn = tf_prepare(*src, *sw, *cx, *cy, *cw, *ch, &clean, &tp);
         if (tn) { *src = clean; *sw = *cw; *cx = 0; *cy = 0; }
@@ -473,10 +486,13 @@ static int hd2d_get(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch
     if (k > 6) k = 6;
     while (k > 2 && (size_t)*cw * *ch * k * k > (size_t)4 << 20) k--;   /* (at most 16 MB a picture) */
     if (k < 2) { *src = src0; *sw = sw0; *cx = cx0; *cy = cy0; return 0; }
+    /* (cached by the picture and crop the caller gave, not by the text font's cleaned copy: that copy is shared by every
+     * picture it cleans in turn, so keyed by it two pictures of one size took each other's enlargement: white pieces of the
+     * message box over the item box, the box drawn in pieces (playtest videos, text font and 2D filter on)) */
     Hd2d *e = NULL, *old = &g_hd2c[0];
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < HD2D_N; i++) {
         Hd2d *c = &g_hd2c[i];
-        if (c->big && c->src == *src && c->sw == *sw && c->cx == *cx && c->cy == *cy && c->cw == *cw && c->ch == *ch && c->k == k && c->style == style) { e = c; break; }
+        if (c->big && c->src == src0 && c->sw == sw0 && c->cx == cx0 && c->cy == cy0 && c->cw == *cw && c->ch == *ch && c->k == k && c->style == style) { e = c; break; }
         if (old->big && (!c->big || c->used < old->used)) old = c;   /* (a free one, else the longest unused) */
     }
     static Hd2dJob J;
@@ -484,7 +500,7 @@ static int hd2d_get(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch
     const int T = 16;
     if (!e) {   /* a picture not seen (at this size): all of it */
         e = old; free(e->copy); free(e->big); free(e->out);
-        *e = (Hd2d){ *src, *sw, *cx, *cy, *cw, *ch, k, style, 0, malloc((size_t)*cw * *ch * 4), malloc((size_t)*cw * *ch * k * k * 4), NULL, 0 };
+        *e = (Hd2d){ src0, sw0, cx0, cy0, *cw, *ch, k, style, 0, malloc((size_t)*cw * *ch * 4), malloc((size_t)*cw * *ch * k * k * 4), NULL, 0 };
         if (!e->copy || !e->big) { free(e->copy); free(e->big); e->copy = e->big = NULL; *src = src0; *sw = sw0; *cx = cx0; *cy = cy0; return 0; }
         for (int y = 0; y < *ch; y++) memcpy(&e->copy[y * *cw], &(*src)[(*cy + y) * *sw + *cx], (size_t)*cw * 4);
         int T2 = *cw * *ch > 256 * 32 * 32 ? 64 : 32;   /* (pieces for the worker threads) */
@@ -567,7 +583,7 @@ static void blit(const u32 *src, int sw, int sh, int cx, int cy, int cw, int ch,
                  float dx, float dy, float dw, float dh, int alpha, float radius, int circle, int srcalpha) {
     (void)sh;
     {   int filt = g_hd2d && !g_compare_ds && g_blit_role && !(g_hd2d == 2 && g_blit_role == R2D_HUD);
-        if ((filt || (g_blit_role && tf_active())) && !circle && cw >= 4 && ch >= 4 && dw >= cw * (filt ? 1.15f : 1.75f) && dh >= ch * (filt ? 1.15f : 1.75f))
+        if ((filt || (g_blit_role && !g_blit_noletters && tf_active())) && !circle && cw >= 4 && ch >= 4 && dw >= cw * (filt ? 1.15f : 1.75f) && dh >= ch * (filt ? 1.15f : 1.75f))
             hd2d_swap(&src, &sw, &cx, &cy, &cw, &ch, dw, filt); }
     int x0 = (int)floorf(dx), y0 = (int)floorf(dy), x1 = (int)ceilf(dx + dw), y1 = (int)ceilf(dy + dh);
     if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > g_cw) x1 = g_cw; if (y1 > g_ch) y1 = g_ch;
@@ -1011,11 +1027,31 @@ static void rr_band(float x, float y, float w, float h, float r, float d0, float
     for (int py = Y0; py < Y1; py++) {
         u32 *row = &g_canvas[py * g_cw];
         float qy = fabsf(py + 0.5f - cy) - hy;
-        /* (the band's hole is skipped in one step) */
-        float lim = d0 - 0.5f + r; int H0 = X1, H1 = X1;
-        if (qy <= 0 && qy < lim && hx + lim > 2) { H0 = (int)ceilf(cx - hx - lim); H1 = (int)floorf(cx + hx + lim) - 1; if (H1 <= H0) H0 = H1 = X1; }
+        /* (between the corners (qy <= 0) the distance is max(qx, qy) - r, so the middle of the row, where qx <= qy, is
+         * one distance: skipped or filled at one alpha without the per-pixel work. The file screen's ring round a file
+         * panel was most of the screen's time: five bands over ~300,000 pixels each) */
+        int m0 = X1, m1 = X1;
+        if (qy <= 0) {
+            float half = hx + qy;   /* (|px + 0.5 - cx| <= half: qx <= qy) */
+            if (half > 0) {
+                int a0 = (int)ceilf(cx - half - 0.5f), a1 = (int)floorf(cx + half - 0.5f) + 1;
+                if (a0 < X0) a0 = X0; if (a1 > X1) a1 = X1;
+                if (a0 < a1) {
+                    float d = qy - r, a;
+                    int k = 0;
+                    if (d >= d0 - 0.5f) {
+                        if (d <= d1) a = fminf(1.0f, d - (d0 - 0.5f)) * fminf(1.0f, d1 + 0.5f - d);
+                        else if (soft > 0) { a = 1.0f - (d - d1) / soft; a = a > 0 ? a * a : 0; }
+                        else { a = d1 + 0.5f - d; if (a < 0) a = 0; }
+                        k = (int)(a * alpha); if (k > 256) k = 256;
+                    }
+                    if (k > 0) for (int px = a0; px < a1; px++) row[px] = mix(row[px], c | 0xFF000000u, k);
+                    m0 = a0; m1 = a1;
+                }
+            }
+        }
         for (int px = X0; px < X1; px++) {
-            if (px == H0 || (px > H0 && px < H1)) { px = H1 - 1; continue; }
+            if (px == m0) { px = m1 - 1; continue; }
             float qx = fabsf(px + 0.5f - cx) - hx;
             float d = qx <= 0 && qy <= 0 ? (qx > qy ? qx : qy) - r : qx <= 0 ? qy - r : qy <= 0 ? qx - r : sqrtf(qx * qx + qy * qy) - r;   /* signed distance */
             float a;
@@ -1874,12 +1910,55 @@ static float mini_top(void) { return g_ch * (course_is("sea") ? 0.035f : 0.185f)
  * where the gear lever and whistle cord own the right edge: there it sits on the left,
  * under the hearts */
 static float mini_x(float w) {
-    if (!g_game_ph && gs_is_train()) return g_ch * 0.025f;
+    int assist_st_left_handed(void);
     float x = g_cw - w - g_ch * 0.025f;
+    if (!g_game_ph && gs_is_train()) return assist_st_left_handed() ? x : g_ch * 0.025f;   /* (a left-handed save: the lever is on the left) */
     /* at sea the ship's Go / Stop panel stands at the right edge from 45% of the height down
      * (about 40 DS pixels wide): a corner map tall enough to reach it moves left of it */
     if (g_game_ph && course_is("sea") && mini_top() + mini_h() > g_ch * 0.44f) x -= g_ch * 0.21f;
     return x;
+}
+/* Spirit Tracks: a line that points at the top screen ("Look, my dear. The closest one is here...": the DS shows the
+ * realm's map up there, an arrow and a blinking ring on the place). The single picture has no top screen, so while such a
+ * line is up the top screen is shown in a frame of its own at the top right, live (the arrow and the ring move), and
+ * stays while the top screen keeps that picture (the next lines are about it too), until it changes (back to the floor's
+ * map) or play goes on. Playtest 2026-12-19. */
+static void top_look(const u32 *top, int alpha, int cine) {
+    int assist_st_top_look_msg(void);
+    /* (what the top screen shows in ordinary play (outside the letterboxed talk: the floor's map) is remembered; such a
+     * line opens the frame whenever the top screen shows something else, whether the game put it up before the line
+     * (Anjean's "South of the Forest Temple ...": the map came with the line before) or just after it ("Look, my dear":
+     * looked up a moment before); it closes when the top screen is back to the ordinary picture) */
+    static int on, done; static float fade; static u8 base[32 * 24], snap[32 * 24]; static int have_base;
+    u8 cur[32 * 24];
+    for (int y = 0; y < 24; y++) for (int x = 0; x < 32; x++) {
+        u32 c = top[(y * 8 + 4) * 256 + x * 8 + 4];
+        cur[y * 32 + x] = (u8)((((c >> 16) & 255) * 2 + ((c >> 8) & 255) * 3 + (c & 255)) / 6);
+    }
+    int game_ui_mode(void);
+    if (!cine) { memcpy(base, cur, sizeof base); have_base = 1; on = done = 0; }
+    int db = 0, ds = 0;
+    for (int i = 0; i < 32 * 24; i++) { db += abs((int)cur[i] - (int)base[i]); ds += abs((int)cur[i] - (int)snap[i]); }
+    db /= 32 * 24; ds /= 32 * 24;
+    int msg = cine && have_base && assist_st_top_look_msg() && game_ui_mode() == 1;
+    if (!msg) done = 0;
+    if (msg && !on && !done && db > 24) { on = 1; memcpy(snap, cur, sizeof snap); }
+    else if (on && ds > 24) {
+        if (db <= 24) { on = 0; done = msg; }   /* (the ordinary picture again) */
+        else memcpy(snap, cur, sizeof snap);      /* (another special picture: shown too) */
+    }
+    if (on && game_ui_mode() != 1) on = 0;
+    if (on && ds <= 24 && ds > 2) { for (int i = 0; i < 32 * 24; i++) snap[i] = (u8)((snap[i] * 7 + cur[i]) / 8); }   /* (the arrow and ring move: follow slowly) */
+    if (getenv("PH_TOPLOOK")) on = 1;
+    fade += ((on ? 1.0f : 0.0f) - fade) * 0.2f;
+    if (fade < 0.02f) return;
+    int a = (int)(alpha * fade);
+    float h = g_ch * 0.50f, w = h * 256 / 192, m = g_ch * 0.03f;
+    float x = g_cw - w - m * 2, y = g_ch * 0.07f;
+    fill(x - m * 0.5f + 4, y - m * 0.5f + 6, w + m, h + m, 0xFF000000u, a * 90 / 256, m);
+    static u32 held[256 * 192];   /* (while it fades out: the last picture it showed, not the ordinary one come back) */
+    if (on) memcpy(held, top, sizeof held);
+    framed(on ? top : held, 256, 192, 0, 0, 256, 192, x, y, w, h, a);
 }
 static void minimap(const u32 *img, int big, int alpha) {
     double t0 = cp_on() ? host_seconds() : 0;
@@ -1944,10 +2023,10 @@ static int g_hud_alpha;   /* this frame: the field's HUD may show (0: dialogue, 
 typedef struct { float x, y, w, h; int what; } HudHit;
 static HudHit g_hit[24]; static int g_nhit;
 static int g_hud_press;   /* frames D-pad down stays pressed (the Map button clicked) */
-enum { HUD_MAP = 1, HUD_MINI = 2, HUD_SETTINGS = 3, HUD_FROG = 80, HUD_SHOP = 100 };   /* HUD_FROG + 0..5 a frog, + 8 the chooser, + 9 Draw it yourself / Choose a frog */   /* HUD_SHOP + what: assist_shop_click */
+enum { HUD_MAP = 1, HUD_MINI = 2, HUD_SETTINGS = 3, HUD_FROG = 80, HUD_SHOP = 100, HUD_TRAIN = 300, HUD_SHIP = 400 };   /* HUD_TRAIN + what: assist_train_click */   /* HUD_FROG + 0..5 a frog, + 8 the chooser, + 9 Draw it yourself / Choose a frog */   /* HUD_SHOP + what: assist_shop_click */
 static int g_settings_req;   /* the file screen's Settings button was clicked */
 int single_settings_request(void) { int r = g_settings_req; g_settings_req = 0; return r; }
-enum { G_ACTION, G_SLASH, G_SPIN, G_ROLL, G_MAP, G_MINI, G_CAM, G_STICK, G_FOLD, G_ITEM, G_LB, G_PARTNER };
+enum { G_ACTION, G_SLASH, G_SPIN, G_ROLL, G_MAP, G_MINI, G_CAM, G_STICK, G_FOLD, G_ITEM, G_LB, G_PARTNER, G_MENU };
 static void icon(int which, float x, float y, float h, int alpha) {
     ROLE(R2D_HUD, blit(k_icons[which], 16, 16, 0, 0, 16, 16, x, y, h, h, alpha, 0, 0, 1));
 }
@@ -1966,7 +2045,7 @@ static void dpad_up(float cx, float cy, float h, int alpha) {
     fill(cx - a, cy - l, 2 * a, l - a, 0xFFFFC23Cu, alpha, 0);
 }
 static const char *key_label(int g) {
-    static const int act[] = {KB_ACTION, KB_SLASH, KB_SPIN, KB_ROLL, KB_DSB, KB_MAP, -1, -2, KB_LID, KB_ITEM, KB_DSL, KB_PARTNER};
+    static const int act[] = {KB_ACTION, KB_SLASH, KB_SPIN, KB_ROLL, KB_DSB, KB_MAP, -1, -2, KB_LID, KB_ITEM, KB_DSL, KB_PARTNER, KB_MENU};
     if (act[g] == -1) {   /* the camera: DS L and R */
         static char b[48]; snprintf(b, sizeof b, "%s %s", keybind_name(KB_DSL), keybind_name(KB_DSR)); return b;
     }
@@ -1981,6 +2060,7 @@ static float glyph_w(float h, int g) {
     if (g == G_FOLD) return pad_cap(0, 0, h, PB_LID, 0, 0);
     if (g == G_ITEM) return pad_cap(0, 0, h, PB_ITEM, 0, 0);
     if (g == G_LB) return pad_cap(0, 0, h, PB_ITEMBAR, 0, 0);
+    if (g == G_MENU) return pad_cap(0, 0, h, PB_MENU, 0, 0);
     if (g == G_PARTNER && !(g_padbind[PB_PARTNER][0] == PS_DUP && g_padbind[PB_PARTNER][1] < 0)) return pad_cap(0, 0, h, PB_PARTNER, 0, 0);
     if (g == G_MAP && !(g_padbind[PB_DOWN][0] == PS_DDOWN && g_padbind[PB_DOWN][1] < 0)) return pad_cap(0, 0, h, PB_DOWN, 0, 0);
     if (g == G_MINI && !(g_padbind[PB_MAP][0] == PS_RS && g_padbind[PB_MAP][1] < 0)) return pad_cap(0, 0, h, PB_MAP, 0, 0);
@@ -2000,6 +2080,7 @@ static float glyph(float x, float y, float h, int g, int alpha) {
     if (g == G_FOLD) return pad_cap(x, y, h, PB_LID, alpha, 1);
     if (g == G_ITEM) return pad_cap(x, y, h, PB_ITEM, alpha, 1);
     if (g == G_LB) return pad_cap(x, y, h, PB_ITEMBAR, alpha, 1);
+    if (g == G_MENU) return pad_cap(x, y, h, PB_MENU, alpha, 1);
     if (g == G_PARTNER) {
         if (g_padbind[PB_PARTNER][0] == PS_DUP && g_padbind[PB_PARTNER][1] < 0) { dpad_up(x + h / 2, y + h / 2, h, alpha); return h; }
         return pad_cap(x, y, h, PB_PARTNER, alpha, 1);
@@ -2125,6 +2206,7 @@ static void draw_title_words(void) {
  * played lit (assist_st.c plays them) */
 int assist_st_flute(int *sel, int *blowing);
 static float glyph(float x, float y, float h, int g, int alpha);
+static float pill(float x, float y, float h, int ic, int g, const char *word, int alpha, int draw);
 void single_draw_flute(void) {
     int sel, blow;
     if (g_game_ph || !assist_st_flute(&sel, &blow)) return;
@@ -2134,6 +2216,16 @@ void single_draw_flute(void) {
     float cw[6], w = 0;
     for (int i = 0; i < 6; i++) { cw[i] = sw + inner + glyph_w(gh, g[i]); w += cw[i] + (i ? gap : 0); }
     float x = (g_cw - w) * 0.5f, y = g_ch * 0.045f;   /* (at the top: the game's own pipe row is at the bottom) */
+    /* (the Lokomo duets: the song's staff runs along the top of the upper screen, its notes above and on the lines, and
+     * the row covered them (nightly 7): the row goes under the staff. Its lines: dark rows across most of the screen) */
+    {   const u32 *im = g_s2d[0][0]; int last = -1, rows = 0;
+        for (int yy = 0; yy < 96; yy++) {
+            int n = 0;
+            for (int xx = 40; xx < 216; xx++) { u32 c = im[yy * 256 + xx]; if ((c >> 24) && ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255) < 120) n++; }
+            if (n > 140) { rows++; last = yy; }
+        }
+        if (rows >= 2 && last >= 0) y = (last + 7) * (float)g_ch / 192.0f;
+    }
     fill(x - gap, y - gap * 0.5f, w + 2 * gap, h + gap, 0xFF1B1D24u, 205, h * 0.45f);
     for (int i = 0; i < 6; i++) {
         int on = i == sel;
@@ -2143,6 +2235,11 @@ void single_draw_flute(void) {
         glyph(x + sw + inner, y + (h - gh) * 0.5f, gh, g[i], on ? 256 : 190);
         x += cw[i] + gap;
     }
+    /* how to put it away (playtest: "nothing on the flute screen showing how to exit"): the Menu button, as the DS's
+     * back arrow, beside the notes */
+    float ph = h * 0.86f, pw = pill(0, 0, ph, -1, G_MENU, "Put away", 256, 0), px = x + gap;
+    if (px + pw > g_cw - g_ch * 0.02f) px = g_cw - g_ch * 0.02f - pw;
+    pill(px, y + (h - ph) * 0.5f, ph, -1, G_MENU, "Put away", 230, 1);
 }
 
 /* a pill: icon (or none), button, word; returns its width (drawn when draw) */
@@ -2178,6 +2275,8 @@ static void draw_rail_marks(void) {
         float px = r * 1.2f / 14.0f, tw = text_width(num, px);
         draw_text(X - tw * 0.5f, Y - 7 * px - px, px, num, 0xFFF6E6B0u, 255);
     }
+    int assist_st_rail_lesson(void);
+    if (assist_st_rail_lesson()) return;   /* (a lesson's message is up: the map's keys do nothing meanwhile) */
     float h = g_ch * 0.05f, gap = h * 0.25f;
     const char *w0 = "Route here / stop at a fork", *w1 = "Stop at this station", *w2 = "Clear the stops";
     float a = pill(0, 0, h, -1, G_ACTION, w0, 255, 0), b = pill(0, 0, h, -1, G_SPIN, w1, 255, 0), c = n ? pill(0, 0, h, -1, G_ROLL, w2, 255, 0) : 0;
@@ -2273,7 +2372,7 @@ static void draw_surface_pen(void) {
     /* the same pen and legend as the map's (the number sign used to draw unlike the map) */
     pen_cursor(&g_touch_place, x, y, drawing, line, lx, ly);
     const int keys[3] = {0, 2, 3};
-    const char *lab[3] = {kind == 1 ? "Draw a symbol" : kind == 4 ? "Draw the crest" : "Draw", line ? "Draw the line" : "Straight line", line ? "Cancel line" : kind == 4 ? "Leave" : "Back"};
+    const char *lab[3] = {kind == 1 ? "Draw a symbol" : kind == 4 ? "Draw the crest" : kind == 5 ? "Sign" : "Draw", line ? "Draw the line" : "Straight line", line ? "Cancel line" : kind == 4 ? "Leave" : kind == 5 ? "Done" : "Back"};
     if (!g_game_ph) {   /* Spirit Tracks' Crested Doors: straight lines make one stroke (assist_st.c), lifting the pen ends it */
         lab[0] = line ? "Draw on" : "Draw a symbol"; lab[1] = line ? "Next corner" : "Straight lines"; lab[2] = line ? "Lift the pen" : "Back";
     }
@@ -2332,6 +2431,7 @@ static void draw_gimmicks(void) {
     u32 ui = gs_ui_mode();
     if (!k || (k == 2 && strcmp(g_ctx_name, "map") && !(ui == 55 && !strcmp(g_ctx_name, "panel")))) return;
     float h = g_ch * 0.07f;
+    if (k == 3) return;   /* (the clash's: draw_rub, in every layout) */
     const char *w = k == 1 ? "Mash to shout!" :
                     ui == 55 ? "Open the Sea Chart, then hold to press it onto the crest" :
                     ui == 44 ? "Choose the sea, then hold to press the chart onto the crest" : "Hold to press the chart to the crest";
@@ -2413,6 +2513,47 @@ static float g_fps;
 void single_set_fps(float fps) { g_fps = fps; }
 static float draw_volume(float top);
 static float g_caption_bottom;
+/* THE INSPECTOR (Settings > Developer > Inspector, Spirit Tracks): where the game is and what it holds, live, to find
+ * addresses and check a bug's state without the harness: the scene, room, spawn and the game's name for it; Link's
+ * place, hearts, rupees and what he holds; the story flags (the adventure's u32[32] at *0x027E09B8 + 0x14), with the
+ * ones that changed since this scene began. Facts after Phantom Tracks' read-only inspector (2026-12-19). */
+int g_dev_inspect;
+static void draw_inspector(void) {
+    if (!g_dev_inspect || g_game_ph) return;
+    char ln[8][120]; int n = 0;
+    {   void game_where(char *out, int len); char w[96]; game_where(w, sizeof w); snprintf(ln[n++], sizeof ln[0], "%s", w); }
+    u32 ent = rd32(0x027E09A4u);   /* the current EntranceInfo: scene, room +0x0A, spawn +0x0B */
+    if (ent >= 0x02000000u && ent < 0x02400000u)
+        snprintf(ln[n++], sizeof ln[0], "scene %d  room %d  spawn %d", (int)(s32)rd32(ent), rd8(ent + 0x0A), rd8(ent + 0x0B));
+    {   int x = (s32)rd32(0x027E05CCu), y = (s32)rd32(0x027E05D0u), z = (s32)rd32(0x027E05D4u);   /* Link on foot (20.12) */
+        snprintf(ln[n++], sizeof ln[0], "Link %.2f %.2f %.2f", x / 4096.0, y / 4096.0, z / 4096.0); }
+    u32 ps = rd32(0x027E0CE0u);
+    if (ps >= 0x02000000u && ps < 0x02800000u) {
+        int hp = rd8(ps), hmax = rd8(ps + 1);
+        u32 inv = rd32(ps + 0x28);
+        if (inv >= 0x02000000u && inv < 0x02400000u)
+            snprintf(ln[n++], sizeof ln[0], "hearts %d/%d (quarters)  rupees %d  holds %d  keys %d", hp, hmax, (int)rd16(inv + 0x10), (int)(s32)rd32(inv), rd8(inv + 0x17));
+    }
+    static u32 base[32], seen_scene = 0xFFFFFFFFu; static int have;
+    u32 adv = rd32(0x027E09B8u), fl[32]; int nf = 0, ok = adv >= 0x02000000u && adv < 0x02400000u;
+    if (ok) {
+        for (int i = 0; i < 32; i++) { fl[i] = rd32(adv + 0x14 + 4 * i); for (u32 b = fl[i]; b; b &= b - 1) nf++; }
+        u32 key = ent ? rd32(ent) << 16 | rd8(ent + 0x0A) : 0;
+        if (!have || key != seen_scene) { memcpy(base, fl, sizeof base); have = 1; seen_scene = key; }
+        char ch[100]; int k = 0; ch[0] = 0;
+        for (int i = 0; i < 32 && k < 80; i++) for (int b = 0; b < 32 && k < 80; b++) {
+            u32 m = 1u << b;
+            if ((fl[i] ^ base[i]) & m) k += snprintf(ch + k, sizeof ch - (size_t)k, " %c%d", fl[i] & m ? '+' : '-', i * 32 + b);
+        }
+        snprintf(ln[n++], sizeof ln[0], "story flags set: %d   changed in this scene:%s", nf, k ? ch : " none");
+    }
+    float px = g_ch * 0.022f / 14.0f * 1.6f, lh = 16 * px, pad = lh * 0.5f, w = 0;
+    for (int i = 0; i < n; i++) { float t = text_width(ln[i], px); if (t > w) w = t; }
+    float x = g_ch * 0.02f, y = g_ch * 0.30f;
+    fill(x, y, w + 2 * pad, n * lh + 2 * pad, 0xFF101218u, 200, pad);
+    for (int i = 0; i < n; i++) draw_text(x + pad, y + pad + i * lh, px, ln[i], i ? 0xFFE8E8E8u : 0xFFF0C040u, 255);
+}
+
 static void draw_toast(void) {
     float top = g_ch * 0.035f;
     if (g_fps > 0) {   /* F10: the frame rate, and where a frame's time goes */
@@ -2602,6 +2743,40 @@ static void draw_item_icons(int a) {
         ROLE(R2D_HUD, blit(img, w, h, 0, 0, w, h, g_touch_place.x + (v->x + dx) * s, g_touch_place.y + v->y * s, w * s, h * s, a, 0, 0, 1));
     }
 }
+/* Cinema bars (Settings > Display, off by default): in a cutscene the game letterboxes (window 0 opened as a band
+ * across the screen, the DS's own bars above and below it), black bars ease in across the whole picture down to
+ * 2.39:1, so the wide picture is framed like a film; they ease out with the game's. An idea from the Phantom Tracks
+ * port (their cutscene bars); drawn over the 3D only (text boxes and the HUD come after). */
+int g_cinema_bars;
+static void cinema_bars(void) {
+    static float t; static int env = -2;
+    if (env == -2) env = getenv("PH_CINEMA") ? atoi(getenv("PH_CINEMA")) : -1;   /* (tests) */
+    if (env >= 0) g_cinema_bars = env;
+    u32 dc; memcpy(&dc, &g_io9[0], 4);
+    u16 wv; memcpy(&wv, &g_io9[0x44], 2);
+    int y0 = wv >> 8, y1 = wv & 0xFF;
+    int cine = g_cinema_bars && (dc & 0x2000) && y0 > 8 && y1 > y0 + 40 && y1 <= 184;
+    t += ((cine ? 1.0f : 0.0f) - t) * 0.12f;
+    if (t < 0.01f) { t = cine ? t : 0; if (!cine) return; }
+    float target = g_cw / 2.39f, bar = (g_ch - target) * 0.5f;
+    if (bar <= 0) return;
+    bar = floorf(bar * t);
+    fill(0, 0, (float)g_cw, bar, 0xFF000000u, 256, 0);
+    fill(0, (float)g_ch - bar, (float)g_cw, bar + 1, 0xFF000000u, 256, 0);
+}
+/* a RUB! sword clash (assist.c rub_frame): mash to rub, and how far it is won; drawn whatever the layout (the clash can
+ * come in a scene the field HUD isn't drawn in) */
+static void draw_rub(void) {
+    float lv; int k = assist_gimmick(&lv);
+    if (getenv("PH_RUBLOG") && g_frames % 20 == 0) fprintf(stderr, "[rub] draw k %d lv %.2f ctx %s\n", k, lv, g_ctx_name);
+    if (k != 3) return;
+    float h = g_ch * 0.07f; const char *w = "Mash to rub!";
+    float pw = pill(0, 0, h, -1, G_ACTION, w, 255, 0), x = (g_cw - pw) * 0.5f, y = g_ch * 0.78f;
+    pill(x, y, h, -1, G_ACTION, w, 240, 1);
+    float bh = h * 0.34f, by = y + h + h * 0.18f;
+    fill(x, by, pw, bh, 0xFF1B1D24u, 200, bh * 0.5f);
+    if (lv > 0.01f) fill(x, by, pw * lv, bh, lv > 0.7f ? 0xFF6BD36Bu : 0xFFF0C040u, 255, bh * 0.5f);
+}
 static void draw_field_hud(void) {
     draw_gimmicks();
     g_tok_bottom = 0;
@@ -2678,6 +2853,8 @@ int single_click(float cx, float cy) {
         if (t->what == HUD_MINI) g_mini_hidden ^= 1;
         else if (t->what == HUD_MAP) g_hud_press = 8;
         else if (t->what == HUD_SETTINGS) g_settings_req = 1;
+        else if (t->what >= HUD_SHIP) assist_yard_click(t->what - HUD_SHIP);
+        else if (t->what >= HUD_TRAIN) assist_train_click(t->what - HUD_TRAIN);
         else if (t->what >= HUD_SHOP) assist_shop_click(t->what - HUD_SHOP);
         else if (t->what >= HUD_FROG && t->what < HUD_FROG + 8) assist_frog_click(t->what - HUD_FROG);
         else if (t->what == HUD_FROG + 9) assist_frog_click(-1);
@@ -2710,7 +2887,97 @@ static const u32 *text_box_of(const u32 *img, int *w, int *h) {
 }
 /* one screen's 3D shot as the whole picture (the opening at sea, the title): the
  * high-resolution render when the latest render was that screen's, else the DS-size one */
-static void place_view(int k, float ox, float oy, float dw, float dh) {
+/* THE SPIRIT FLUTE (Spirit Tracks): the upper screen is the picture here (engine A's: the 3D of Link playing and the row of
+ * pipes in 2D), shown as the field is, at the canvas's height and as wide as the 3D was drawn (widescreen), the 3D at the
+ * high resolution chosen. The single-screen pass doesn't draw a wide picture of the upper screen, so it is put together
+ * here: the 3D engine's latest picture, then engine A's 2D layers (a layer job at the wide width) over it. */
+static void place_flute(int touch) {
+    extern u16 g_3d_hd[2][192 * HD_SMAX][448 * HD_SMAX]; extern u16 g_3d_wide[192][WIDE_WMAX];
+    extern int g_3d_hd_w[2], g_3d_hd_s[2], g_3d_hd_ext[2], g_hd_back, g_hd_front, g_3d_wide_ext; extern u64 g_hd_used;
+    g_hd_used = g_frames;   /* (keep the high-resolution 3D rendered) */
+    gpu3d_hd_need();
+    float s = (float)g_ch / 192.0f;
+    int hb = g_3d_hd_s[g_hd_back] >= 2 ? g_hd_back : g_hd_front, S = g_3d_hd_s[hb], w;
+    if (S >= 2 && g_3d_hd_w[hb] >= 256 * S) {
+        int hw = g_3d_hd_w[hb], hh = 192 * S; w = hw / S;
+        size_t n = (size_t)hw * hh;
+        if (n > g_ocn) { free(g_ocbuf); g_ocbuf = malloc(n * 4); g_ocn = g_ocbuf ? n : 0; }
+        if (!g_ocbuf) return;
+        for (int y = 0; y < hh; y++) {
+            const u16 *r = g_3d_hd[hb][y]; u32 *o = g_ocbuf + (size_t)y * hw;
+            for (int x = 0; x < hw; x++) o[x] = (r[x] & 0x8000) ? rgb555(r[x]) : 0xFF000000u;
+        }
+        main_layer(g_ocbuf, hw, hh, (g_cw - w * s) * 0.5f, 0, w * s, (float)g_ch);
+    } else {   /* (no high-resolution 3D: the DS-sized one, as wide as it was drawn) */
+        w = 256 + 2 * g_3d_wide_ext; if (w > WIDE_WMAX) w = WIDE_WMAX;
+        size_t n = (size_t)w * 192;
+        if (n > g_ocn) { free(g_ocbuf); g_ocbuf = malloc(n * 4); g_ocn = g_ocbuf ? n : 0; }
+        if (!g_ocbuf) return;
+        for (int y = 0; y < 192; y++) for (int x = 0; x < w; x++) { u16 c = g_3d_wide[y][x]; g_ocbuf[(size_t)y * w + x] = (c & 0x8000) ? rgb555(c) : 0xFF000000u; }
+        main_layer(g_ocbuf, w, 192, (g_cw - w * s) * 0.5f, 0, w * s, (float)g_ch);
+    }
+    int jw = job_width(g_job_flute);
+    if (jw >= 256) ROLE(R2D_UI, blit(g_job_flute, jw, 192, 0, 0, jw, 192, (g_cw - jw * s) * 0.5f, 0, jw * s, (float)g_ch, 256, 0, 0, 1));
+    g_touch_place = (Placed){(g_cw - w * s) * 0.5f, 0, s, w, 192, touch, w > 256};   /* (the pointer slides the pipes: the touch screen's touches) */
+    g_touch_ok = 1;
+    /* The touch screen's text box (nightly 7, the Lokomo duets: "I'm going to start by teaching you how to play the
+     * Spirit Flute" and the rest of the lesson are on the touch screen, which this view leaves out: the lesson wasn't
+     * shown at all). Drawn at the foot of the picture as other views draw that screen's box, from the box's own sprites
+     * (assist_st_touch_msgbox; Action taps it there to turn the page) */
+    {   int r[4]; int assist_st_touch_msgbox(int r[4]);
+        if (!g_game_ph && assist_st_touch_msgbox(r)) {
+            static u32 tmp[256 * 192];
+            for (int eng = 0; eng < 2; eng++) {
+                const u32 *im = g_s2d[eng][1]; int lit = 0;
+                memset(tmp, 0, sizeof tmp);
+                for (int y = r[1]; y < r[3]; y++) for (int x = r[0]; x < r[2]; x++) { tmp[y * 256 + x] = im[y * 256 + x]; lit += (im[y * 256 + x] >> 24) != 0; }
+                if (lit < (r[2] - r[0]) * (r[3] - r[1]) / 2) continue;
+                int bw, bh; const u32 *box = message_box(tmp, &bw, &bh);
+                if (!box) continue;
+                float bs = (float)g_ch / 192.0f * 0.8f;
+                if (bw * bs > g_cw * 0.62f) bs = g_cw * 0.62f / bw;
+                ROLE(R2D_UI, blit(box, bw, bh, 0, 0, bw, bh, (g_cw - bw * bs) * 0.5f, g_ch * 0.96f - bh * bs, bw * bs, bh * bs, 250, 0, 0, 1));
+                break;
+            }
+        }
+    }
+}
+/* Screen k's high-resolution 3D as the main picture without leaving the graphics card (Crayk's fight: both
+ * screens 3D in turn). The same buffer place_view picks, put through the card's composition with every pixel
+ * marked "3D, nothing over it" (kind 1), so it shows the 3D alone, as place_view does. place_view read the
+ * picture back from the card, converted it and sent it back every frame: at 8x, 25 ms a frame (reported as
+ * lag). 0: not on the card (the software renderer, no window on the card): place_view then. */
+static int pov_card(int k, float ox, float oy, float dw, float dh) {
+    int glshow_active(void);
+    int glshow_hd_compose(int slot, const u32 *lo, int W, int ext, const u8 *mk, const u8 *bl, int *w, int *h, int *scale);
+    extern int g_3d_hd_card[2], g_3d_hd_w[2], g_3d_hd_s[2], g_hd_back, g_hd_front; extern u64 g_hd_used;
+    if (!g_split_ok || g_mainl.on || !glshow_active()) return 0;
+    g_hd_used = g_frames;   /* (keep it rendered) */
+    int w = g_s3d_w[k], other = k ^ 1;
+    if (w < 256 || w > 448) return 0;
+    int latest = g_s3d_frame[other] == ~0ull || g_s3d_frame[k] >= g_s3d_frame[other];
+    /* (a picture left on the card has no size here until something reads it back: g_3d_hd_s stays 0, so
+     * "drawn on the card" is the test; glshow_hd_compose checks its size and widening itself) */
+    /* (on the card the picture this frame shows is in the front buffer, as the field's composition uses it,
+     * gpu2d_hd_gl; the one before is in the back buffer) */
+    int prev = !latest && g_s3d_frame[k] != ~0ull && g_s3d_frame[other] - g_s3d_frame[k] <= 2 && g_3d_hd_card[g_hd_back];
+    if (!latest && !prev) return 0;
+    int hb = prev ? g_hd_back : g_hd_front;
+    if (!g_3d_hd_card[hb]) return 0;
+    (void)g_3d_hd_w; (void)g_3d_hd_s;
+    static u8 mk[448 * 192 * 4], bl[448 * 192 * 4]; static u32 lo[448 * 192]; static int made;
+    if (!made) { for (int i = 0; i < 448 * 192; i++) mk[i * 4] = 1; made = 1; }
+    int pw, ph, ps;
+    if (!glshow_hd_compose(hb, lo, w, (w - 256) / 2, mk, bl, &pw, &ph, &ps)) return 0;
+    g_mainl.px = NULL; g_mainl.w = pw; g_mainl.h = ph; g_mainl.x = ox; g_mainl.y = oy; g_mainl.dw = dw; g_mainl.dh = dh;
+    g_mainl.on = 1; g_mainl.gl = 1; g_mainl.soft = 0;
+    return 1;
+}
+static void place_view_at(int k, int pov, float ox, float oy, float dw, float dh);
+static void place_view(int k, float ox, float oy, float dw, float dh) { place_view_at(k, 0, ox, oy, dw, dh); }
+/* pov: the buffers as Crayk's fight has them (the picture this frame shows in the front buffer, the one
+ * before in the back one: the other way round showed each screen's picture in the other's place) */
+static void place_view_at(int k, int pov, float ox, float oy, float dw, float dh) {
     int w = g_s3d_w[k];
     extern u16 g_3d_hd[2][192 * HD_SMAX][448 * HD_SMAX];
     extern int g_3d_hd_w[2], g_3d_hd_s[2], g_hd_back, g_hd_front; extern u64 g_hd_used;
@@ -2719,10 +2986,12 @@ static void place_view(int k, float ox, float oy, float dw, float dh) {
     /* with 3D on both screens the game draws them in turn: on the other screen's frames this screen's high-resolution
      * picture is the one before (the front buffer), not the DS-sized one. Fishing showed the DS-sized picture on every
      * other frame, which read as a lower resolution than the rest of the game (reported) */
-    int prev = !latest && g_s3d_frame[k] != ~0ull && g_s3d_frame[other] - g_s3d_frame[k] <= 2 && g_3d_hd_s[g_hd_front] >= 2;
+    int prev = !latest && g_s3d_frame[k] != ~0ull && g_s3d_frame[other] - g_s3d_frame[k] <= 2 && g_3d_hd_s[pov ? g_hd_back : g_hd_front] >= 2;
     if (latest || prev) {
         gpu3d_hd_need();   /* (... and brought back to memory) */
-        int hb = prev ? g_hd_front : g_3d_hd_s[g_hd_back] >= 2 ? g_hd_back : g_hd_front, S = g_3d_hd_s[hb];
+        int hb = prev ? g_hd_front : g_3d_hd_s[g_hd_back] >= 2 ? g_hd_back : g_hd_front;
+        if (pov) hb = prev ? g_hd_back : g_hd_front;
+        int S = g_3d_hd_s[hb];
         if (getenv("PH_VIEWLOG")) fprintf(stderr, "[view] f%llu k %d S %d hw %d w %d\n", (unsigned long long)g_frames, k, S, g_3d_hd_w[hb], w);
         if (S >= 2 && g_3d_hd_w[hb] == w * S) {
             int hw = w * S, hh = 192 * S;
@@ -3338,8 +3607,216 @@ static const char *const k_ware_name[23] = {
     "Bombchu Bag", "Ship Part", "Treasure", "Courage Gem", "Power Gem", "Wisdom Gem",
     "Wooden Shield", "Red Potion", "Purple Potion", "Yellow Potion", "Big Bomb Bag",
     "Big Quiver", "Big Bombchu Bag", "Ship", "Ship"};
-/* a rupee, drawn as pixel art like the game's own */
+/* Spirit Tracks: the game's own rupee (the shop's wallet icon at the touch screen's top left, two sprites; assist_st.c
+ * copies them once seen: 2026-12-19, "drawing the in-game rupee sprites for the shop now instead of the custom one").
+ * Its opaque part, at a whole-number scale near the height asked for. Until it has been seen, the drawn one below. */
+extern u32 g_st_rupee_px[16 * 24]; extern int g_st_rupee_ok;
+static int st_rupee_box(int *x0, int *y0, int *w, int *h) {
+    if (g_game_ph || !g_st_rupee_ok) return 0;
+    int a = 16, b = 24, c = -1, d = -1;
+    for (int y = 0; y < 24; y++) for (int x = 0; x < 16; x++) if (g_st_rupee_px[y * 16 + x] >> 24) { if (x < a) a = x; if (x > c) c = x; if (y < b) b = y; if (y > d) d = y; }
+    if (c < 0) return 0;
+    *x0 = a; *y0 = b; *w = c - a + 1; *h = d - b + 1; return 1;
+}
+static float rupee_scale(float h, int hh) {   /* (as tall as asked; a whole number when near one, so the pixels stay even) */
+    float s = h / hh, r = floorf(s + 0.5f);
+    if (r >= 1 && fabsf(s - r) < 0.25f) s = r;
+    return s < 0.5f ? 0.5f : s;
+}
+static float rupee_w(float h) {
+    int x0, y0, w, hh;
+    if (st_rupee_box(&x0, &y0, &w, &hh)) return floorf(w * rupee_scale(h, hh));
+    return 8 * floorf(h / 13.0f);
+}
+/* one text background's pixels over a DS rectangle (0xAARRGGBB, 0 where the layer is see-through): the game's own 2D
+ * picture of something, read from VRAM as the engine would draw it (the layer's scroll applied; affine and bitmap layers
+ * give nothing). Returns 0 when that layer is off or not a text layer. */
+int single_bg_crop(int e, int bg, int x0, int y0, int w, int h, u32 *out) {
+    u32 dc; memcpy(&dc, &g_io9[e ? 0x400 : 0], 4);
+    if (!(dc & (0x100u << bg))) return 0;
+    int mode = dc & 7;
+    if (bg == 3 && mode >= 1) return 0;
+    if (bg == 2 && (mode == 2 || mode >= 4)) return 0;
+    if (bg == 0 && (dc & 8) && !e) return 0;   /* (BG0 is the 3D) */
+    u16 cnt; memcpy(&cnt, &g_io9[(e ? 0x400 : 0) + 0x08 + bg * 2], 2);
+    u16 hofs, vofs; memcpy(&hofs, &g_io9[(e ? 0x400 : 0) + 0x10 + bg * 4], 2); memcpy(&vofs, &g_io9[(e ? 0x400 : 0) + 0x12 + bg * 4], 2);
+    hofs &= 0x1FF; vofs &= 0x1FF;
+    u32 charbase = ((cnt >> 2) & 15) * 0x4000 + (e ? 0 : ((dc >> 24) & 7) * 0x10000);
+    u32 scrbase = ((cnt >> 8) & 31) * 0x800 + (e ? 0 : ((dc >> 27) & 7) * 0x10000);
+    int c256 = cnt & 0x80, size = cnt >> 14, bw = (size & 1) ? 512 : 256, bh = (size & 2) ? 512 : 256;
+    #define BGV(o) (e ? vram_bg_b((o) & 0x1FFFF) : vram_bg_a((o) & 0x7FFFF))
+    for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) {
+        int xx = (x0 + i + hofs) & (bw - 1), yy = (y0 + j + vofs) & (bh - 1);
+        u32 block = (xx >= 256 ? 1 : 0) + (yy >= 256 ? (bw == 512 ? 2 : 1) : 0);
+        u32 me = scrbase + block * 0x800 + ((yy & 255) >> 3) * 64 + ((xx & 255) >> 3) * 2;
+        u16 ent; memcpy(&ent, BGV(me), 2);
+        int tile = ent & 0x3FF, px = xx & 7, py = yy & 7;
+        if (ent & 0x400) px = 7 - px;
+        if (ent & 0x800) py = 7 - py;
+        int ci, idx;
+        if (c256) { ci = *BGV(charbase + tile * 64 + py * 8 + px); idx = ci; }   /* (extended palettes not read: 8-bit layers use the plain one here) */
+        else { u8 bb = *BGV(charbase + tile * 32 + py * 4 + (px >> 1)); ci = (px & 1) ? bb >> 4 : bb & 15; idx = (ent >> 12) * 16 + ci; }
+        u32 c = 0;
+        if (ci) { u16 col; memcpy(&col, &g_pal[(e ? 0x400 : 0) + idx * 2], 2);
+            u32 r = (col & 31) * 255 / 31, g = ((col >> 5) & 31) * 255 / 31, b2 = ((col >> 10) & 31) * 255 / 31;
+            c = 0xFF000000u | r << 16 | g << 8 | b2; }
+        out[j * w + i] = c;
+    }
+    #undef BGV
+    return 1;
+}
+/* The game's own rupee picture: the shop's Rupee counter on the touch screen has it as one sprite (Phantom Hourglass:
+ * a 32x32 sprite holding the green gem). It is found by what it looks like (a hash of the sprite's picture, as the
+ * item icons are), cut to its drawn pixels and kept for the session; until it has been seen, the board draws its own
+ * pixel-art copy. PH_RUPEELOG=1 logs the hashes of the candidates (to add another game's or another picture's). */
+#define RUPEE_HASHES 0x5dd280c3383b979full /* PH: the shop's counter (13x20 drawn) */
+static u32 g_rupee_px[32 * 32]; static int g_rupee_w, g_rupee_h;
+/* The counter's digits: sprites beside the rupee, one per digit (PH: 16x16, 9 px apart). All ten are in VRAM, one
+ * after another (tile = first + stride x digit), so once the wallet's own digits tell which tile is which digit, every
+ * digit can be read out of VRAM as the engine would draw it. Kept with the rows the ten share (their union). */
+static u32 g_dig_px[10][32 * 32]; static int g_dig_ok, g_dig_w, g_dig_h, g_dig_adv, g_dig_x0, g_dig_x1;
+static void digits_capture(int e, int rx, int ry, int wallet) {
+    char want[16]; if (wallet < 0) return; snprintf(want, sizeof want, "%d", wallet);
+    int n = 0, xs[16], ts[16], at[16][3];
+    for (int i = 0; i < 128 && n < 16; i++) {   /* the digits: same-size sprites in the counter's row, right of the rupee */
+        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+        int a0 = o[0] | o[1] << 8, a1 = o[2] | o[3] << 8, a2 = o[4] | o[5] << 8;
+        if ((a0 & 0x300) == 0x200 || (a0 & 0x100) || ((a0 >> 10) & 3) >= 2) continue;   /* (hidden, affine, window / bitmap) */
+        int x = a1 & 0x1FF, y = a0 & 0xFF; if (x >= 256) x -= 512; if (y >= 192) y -= 256;
+        if (y < ry - 12 || y > ry + 24 || x <= rx || x > rx + 110) continue;
+        int k = n++; xs[k] = x; ts[k] = a2 & 0x3FF; at[k][0] = a0; at[k][1] = a1; at[k][2] = a2;
+    }
+    for (int i = 1; i < n; i++) for (int j = i; j > 0 && xs[j] < xs[j - 1]; j--) {   /* (by x) */
+        int t; t = xs[j]; xs[j] = xs[j - 1]; xs[j - 1] = t; t = ts[j]; ts[j] = ts[j - 1]; ts[j - 1] = t;
+        for (int q = 0; q < 3; q++) { t = at[j][q]; at[j][q] = at[j - 1][q]; at[j - 1][q] = t; }
+    }
+    {   /* the digits are the group of one look (shape, size, colours, row) with as many sprites as the wallet has digits
+         * (the counter's plaque behind them is other sprites) */
+        int m = 0, len = (int)strlen(want);
+        for (int g = 0; g < n && !m; g++) {
+            int key0 = at[g][0] & 0xE0FF, key1 = at[g][1] & 0xC000, key2 = at[g][2] & 0xF000, c = 0;
+            for (int k = 0; k < n; k++) if ((at[k][0] & 0xE0FF) == key0 && (at[k][1] & 0xC000) == key1 && (at[k][2] & 0xF000) == key2) c++;
+            if (c != len) continue;
+            for (int k = 0; k < n; k++) if ((at[k][0] & 0xE0FF) == key0 && (at[k][1] & 0xC000) == key1 && (at[k][2] & 0xF000) == key2) {
+                xs[m] = xs[k]; ts[m] = ts[k]; at[m][0] = at[k][0]; at[m][1] = at[k][1]; at[m][2] = at[k][2]; m++;
+            }
+        }
+        n = m;
+    }
+    if (getenv("PH_RUPEELOG")) { fprintf(stderr, "[digits] e%d rupee %d,%d wallet %s:", e, rx, ry, want); for (int k = 0; k < n; k++) fprintf(stderr, " %d,t%d,a0 %04x a1 %04x a2 %04x", xs[k], ts[k], at[k][0], at[k][1], at[k][2]); fprintf(stderr, "\n"); }
+    if (n < 1 || n != (int)strlen(want)) return;
+    static const u8 k_dim[3][4][2] = {{{8,8},{16,16},{32,32},{64,64}}, {{16,8},{32,8},{32,16},{64,32}}, {{8,16},{8,32},{16,32},{32,64}}};
+    int shp = (at[0][0] >> 14) & 3, sz = (at[0][1] >> 14) & 3; if (shp == 3) return;
+    int W = k_dim[shp][sz][0], H = k_dim[shp][sz][1], c256 = (at[0][0] >> 13) & 1, pal = (at[0][2] >> 12) & 15;
+    if (W > 32 || H > 32) return;
+    for (int k = 1; k < n; k++) if (((at[k][0] ^ at[0][0]) & 0xE000) || ((at[k][1] ^ at[0][1]) & 0xC000) || ((at[k][2] ^ at[0][2]) & 0xF000)) return;
+    u32 dc; memcpy(&dc, &g_io9[e ? 0x400 : 0], 4);
+    if (!(dc & 0x10)) return;   /* (1D sprite mapping only) */
+    int bnd = (dc >> 20) & 3, unit = 32 << bnd, bytes = W * H * (c256 ? 8 : 4) / 8;
+    if (bytes % unit) return;
+    int stride = bytes / unit, d0 = want[0] - '0', t0 = ts[0] - stride * d0;
+    if (t0 < 0) return;
+    for (int k = 0; k < n; k++) if (ts[k] != t0 + stride * (want[k] - '0')) return;   /* (not the counter's digits) */
+    int adv = n > 1 ? xs[1] - xs[0] : W * 9 / 16;
+    for (int k = 2; k < n; k++) if (xs[k] - xs[k - 1] != adv) return;
+    int ymin = H, ymax = -1, xmin = W, xmax = -1;
+    for (int d = 0; d < 10; d++) {
+        u32 base = (u32)(t0 + stride * d) * (u32)unit;
+        for (int py = 0; py < H; py++) for (int px = 0; px < W; px++) {
+            int tile = (py >> 3) * (W >> 3) + (px >> 3), ci;
+            u32 off = base + (u32)tile * (c256 ? 64u : 32u) + (u32)((py & 7) * (c256 ? 8 : 4)) + (u32)(c256 ? (px & 7) : ((px & 7) >> 1));
+            u8 b = *(e ? vram_obj_b(off & 0x1FFFF) : vram_obj_a(off & 0x3FFFF));
+            ci = c256 ? b : ((px & 1) ? b >> 4 : b & 15);
+            u32 c = 0;
+            if (ci) { u16 col; memcpy(&col, &g_pal[(e ? 0x600 : 0x200) + (c256 ? ci : pal * 16 + ci) * 2], 2);
+                c = 0xFF000000u | ((col & 31) * 255 / 31) << 16 | (((col >> 5) & 31) * 255 / 31) << 8 | ((col >> 10) & 31) * 255 / 31;
+                if (py < ymin) ymin = py; if (py > ymax) ymax = py; if (px < xmin) xmin = px; if (px > xmax) xmax = px; }
+            g_dig_px[d][py * 32 + px] = c;
+        }
+    }
+    if (ymax < 0) return;
+    g_dig_w = W; g_dig_h = ymax - ymin + 1; g_dig_adv = adv; g_dig_x0 = xmin; g_dig_x1 = xmax + 1;
+    for (int d = 0; d < 10; d++) {   /* the shared rows to the top, rows 32 wide */
+        if (ymin) memmove(g_dig_px[d], g_dig_px[d] + ymin * 32, (size_t)g_dig_h * 32 * 4);
+    }
+    g_dig_ok = 1;
+}
+static void rupee_find(int wallet) {
+    int gpu2d_obj_tight(int e, int i, int *x0, int *y0, int *x1, int *y1);
+    static const u64 k_rupee_hash[] = { RUPEE_HASHES };
+    static int logit = -1; if (logit < 0) logit = getenv("PH_RUPEELOG") != NULL;
+    if (g_rupee_w && g_dig_ok && !logit) return;
+    int gpu2d_obj_image(int e, int i, u32 *out, int maxw, int maxh, int *pw, int *ph);
+    static u32 img[64 * 64];
+    int fe = -1, fx = 0, fy = 0;
+    for (int e = 0; e < 2; e++) for (int i = 0; i < 128; i++) {
+        int x0, y0, x1, y1, w, h;
+        if (!gpu2d_obj_tight(e, i, &x0, &y0, &x1, &y1)) continue;
+        if (x1 - x0 < 6 || y1 - y0 < 10 || x1 - x0 > 24 || y1 - y0 > 32) continue;
+        if (!gpu2d_obj_image(e, i, img, 64, 64, &w, &h) || w > 32 || h > 32) continue;
+        u64 hh = 1469598103934665603ull;
+        for (int k = 0; k < w * h; k++) { u32 c = img[k] >> 24 ? img[k] : 0; hh = (hh ^ c) * 1099511628211ull; }
+        if (logit && g_frames % 60 == 0) fprintf(stderr, "[rupee] 0x%016llxull engine %d obj %d tight %d,%d-%d,%d\n", (unsigned long long)hh, e, i, x0, y0, x1, y1);
+        for (size_t k = 0; k < sizeof k_rupee_hash / sizeof k_rupee_hash[0]; k++) {
+            if (!k_rupee_hash[k] || k_rupee_hash[k] != hh) continue;
+            { const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8]; fe = e; fx = (o[2] | (o[3] & 1) << 8); if (fx >= 256) fx -= 512; fy = o[0]; if (fy >= 192) fy -= 256; }
+            if (g_rupee_w) continue;
+            g_rupee_w = x1 - x0; g_rupee_h = y1 - y0;
+            for (int yy = 0; yy < g_rupee_h; yy++) for (int xx = 0; xx < g_rupee_w; xx++) {
+                u32 c = img[(y0 + yy) * w + x0 + xx]; g_rupee_px[yy * g_rupee_w + xx] = c >> 24 ? c : 0;
+            }
+        }
+    }
+    if (fe >= 0 && !g_dig_ok) digits_capture(fe, fx, fy, wallet);
+}
+/* the scale the rupee is drawn at for a box of height h (see rupee()); the digits use the same, as on the DS */
+static float rupee_k(float h) {
+    float s0 = floorf(h / 13.0f); if (s0 < 1) s0 = 1;
+    if (!g_rupee_w) return s0;
+    float k = 13 * s0 / (float)g_rupee_h, kr = roundf(k);
+    return kr >= 1 && fabsf(k - kr) < 0.15f * kr ? kr : k;
+}
+/* a number in the counter's own digits at scale k, its middle at y; returns the width (draw 0: measure only) */
+static float digits_draw(float x, float ymid, float k, const char *t, int alpha, int draw) {
+    int n = (int)strlen(t); if (!g_dig_ok || !n) return 0;
+    float w = ((n - 1) * g_dig_adv + g_dig_x1 - g_dig_x0) * k;
+    if (!draw) return w;
+    for (int i = 0; i < n; i++) {
+        int d = t[i] - '0'; if (d < 0 || d > 9) continue;
+        ROLE(R2D_HUD, blit(g_dig_px[d], 32, g_dig_h, g_dig_x0, 0, g_dig_x1 - g_dig_x0, g_dig_h, floorf(x + i * g_dig_adv * k), floorf(ymid - g_dig_h * k * 0.5f),
+                           (g_dig_x1 - g_dig_x0) * k, g_dig_h * k, alpha, 0, 0, 1));
+    }
+    return w;
+}
+/* the scale for the counter's look on the board: whole steps (crisp), digits about as tall as the board's text */
+static float price_k(float u) { float k = roundf(22 * u / 13.0f); return k < 1 ? 1 : k; }
+/* rupee + number in the game's counter look (both captured: g_rupee_w && g_dig_ok), its middle at ymid; align 0 from x,
+ * 1 ending at x, 2 centred on x; returns the width */
+static float price_draw(float x, float ymid, float k, const char *t, int align, int alpha) {
+    float gap = 3 * k, rw = g_rupee_w * k, w = rw + gap + digits_draw(0, 0, k, t, alpha, 0);
+    if (align == 1) x -= w; else if (align == 2) x -= w * 0.5f;
+    ROLE(R2D_HUD, blit(g_rupee_px, g_rupee_w, g_rupee_h, 0, 0, g_rupee_w, g_rupee_h, floorf(x), floorf(ymid - g_rupee_h * k * 0.5f), rw, g_rupee_h * k, alpha, 0, 0, 1));
+    digits_draw(x + rw + gap, ymid, k, t, alpha, 1);
+    return w;
+}
+/* a rupee: the game's own picture once seen (rupee_find), else drawn as pixel art like it */
 static void rupee(float x, float y, float h, int alpha) {
+    if (g_rupee_w) {   /* the same height as the pixel art below, right-aligned in its box (callers put the number after it);
+                        * a whole-number scale when one is near (crisp), else smooth */
+        float s0 = floorf(h / 13.0f); if (s0 < 1) s0 = 1;
+        float k = rupee_k(h), dh = g_rupee_h * k, dw = g_rupee_w * k;
+        ROLE(R2D_HUD, blit(g_rupee_px, g_rupee_w, g_rupee_h, 0, 0, g_rupee_w, g_rupee_h, floorf(x + 8 * s0 - dw), floorf(y + (h - dh) * 0.5f),
+                           dw, dh, alpha, 0, 0, 1));
+        return;
+    }
+    {   int x0, y0, w, hh;
+        if (st_rupee_box(&x0, &y0, &w, &hh)) {
+            float s = rupee_scale(h, hh);
+            ROLE(R2D_HUD, blit(g_st_rupee_px, 16, 24, x0, y0, w, hh, floorf(x), floorf(y + (h - hh * s) * 0.5f), floorf(w * s), floorf(hh * s), alpha, 0, 0, 1));
+            return;
+        }
+        if (!g_game_ph) return;   /* (Spirit Tracks before the game's own has been seen: none for a moment, not another) */
+    }
     static const char *k_rp[13] = {"...KK...", "..KLGK..", ".KLLGGK.", "KLLGGGGK", "KLGGGGGK", "KLGGGGGK", "KLGGGGGK",
                                    "KLGGGGGK", "KLGGGGDK", "KLGGGGDK", ".KGGGDK.", "..KGDK..", "...KK..."};
     static u32 px[13 * 8]; static int made;
@@ -3497,6 +3974,27 @@ static void draw_icon(const WareIcon *ic, int x, int y, int alpha, int shadow) {
  * later frames put back what they drew over (canvas_restore) and draw the two moving
  * pieces. It is drawn afresh when anything it shows changes (ledger_key). */
 static struct { u32 *px; size_t cap; u32 key; int valid, cw, ch; } g_lkeep;
+/* Spirit Tracks' shop board: what the shopkeeper says, from the game's message (assist_st.c), not a copy of its box */
+static int st_shop_say(char *out, int max) {
+    /* (the latest message the game looked up, whichever file it is in: the shop's own lines, and the item-get pages
+     * after a purchase) */
+    const char *dialogue_st_recent_file(int k, int max_age);
+    const char *f = NULL;
+    for (int k = 0; k < 6 && !f; k++) {   /* (the shopkeeper's own file and the item-get pages; not a name looked up for a label) */
+        const char *g = dialogue_st_recent_file(k, 1 << 30);
+        if (!g) break;
+        if (!strcmp(g, "st:shop") || !strcmp(g, "st:maingame")) f = g;
+    }
+    char t[1024]; int m = f ? dialogue_recent(f, 1 << 30, t, sizeof t) : -1;
+    int assist_st_shop_line(const char *file, int msg, char *out, int max);
+    if (m < 0 || assist_st_shop_line(f + 3, m, out, max) <= 0) { out[0] = 0; return 0; }
+    /* (only what was said since the board opened) */
+    u64 dialogue_recent_frame(const char *file); u64 assist_st_shop_open_frame(void);
+    if (dialogue_recent_frame(f) < assist_st_shop_open_frame()) { out[0] = 0; return 0; }
+    if (!strchr(out, ' ') && strlen(out) < 16) { out[0] = 0; return 0; }   /* (a button's label the game looked up: "Buy") */
+    return 1;
+}
+static u32 str_hash(const char *s) { u32 h = 2166136261u; while (*s) h = (h ^ (u8)*s++) * 16777619u; return h; }
 static u32 ledger_key(const ShopView *v, int boxw, int boxh, int portrait) {
     u32 h = 2166136261u;
 #define K(x) h = (h ^ (u32)(x)) * 16777619u
@@ -3513,10 +4011,60 @@ static LedgerGeo ledger_geo(void) {
     g.ox = (g_cw - 1280 * g.u) * 0.5f; g.oy = (g_ch - 720 * g.u) * 0.5f;
     return g;
 }
+/* Phantom Hourglass's treasures: the shop item's ItemId (ActorShopItem +0x164, the decomp's mItemId) 0x30..0x37 */
+static const char *const k_treasure_model[8] = {"gd_sango", "gd_perlA", "gd_perlB", "gd_uroko", "gd_mineral", "gd_crown", "gd_wing", "gd_ring"};
+static const char *const k_treasure_name[8] = {"Pink Coral", "White Pearl Loop", "Dark Pearl Loop", "Zora Scale", "Goron Amber",
+                                               "Ruto Crown", "Helmaroc Plume", "Regal Ring"};
+static int ware_treasure(const ShopView *v, int i) {   /* 0..7, or -1 */
+    if (!g_game_ph || i < 0 || i >= v->n || v->id[i] != 10 || !v->actor[i]) return -1;
+    u32 a = v->actor[i];
+    if (a < 0x02000000u || a >= 0x02400000u) return -1;
+    u32 item = rd32(a + 0x164);
+    return item >= 0x30 && item <= 0x37 ? (int)(item - 0x30) : -1;
+}
+/* a ware's own item-get 3D model (Player/get/<model>.nsbmd from the player's dump), for its row, the turning highlight and
+ * the enlarged pick: Spirit Tracks from the game's ItemId table (assist_st.c); Phantom Hourglass by ware kind (the shop's
+ * ware ids, k_ware_name). Ship parts and treasures have no one model: their rows keep the counter's cut-out pictures */
+static int ware_model(const ShopView *v, int i, char mdl[16]) {
+    if (i < 0 || i >= v->n) return 0;
+    if (!g_game_ph) {
+        const char *assist_st_ware_model(int id, char out[8]); char m8[8];
+        if (v->id[i] >= 0x100 && assist_st_ware_model(v->id[i] - 0x100, m8)) { snprintf(mdl, 16, "%s", m8); return 1; }
+        return 0;
+    }
+    static const char *const k_model[23] = {
+        NULL, NULL, "gd_bmset", "gd_arrowset", "gd_bomchu", "gd_heart_utu", "gd_bmbagM", "gd_arrowpod",
+        "gd_bcbagM", NULL, NULL, "gd_minaY", "gd_minaP", "gd_minaC",
+        "gd_shA", "gd_rev_bin", "gd_rev_binP", "gd_rev_binY", "gd_bmbagL",
+        "gd_arrowpodL", "gd_bcbagL", NULL, NULL};
+    int id = v->id[i];
+    if (getenv("PH_SHOPCROPS")) return 0;
+    int t = ware_treasure(v, i);
+    if (t >= 0) { snprintf(mdl, 16, "%s", k_treasure_model[t]); return 1; }
+    if (id < 0 || id > 22 || !k_model[id]) return 0;
+    snprintf(mdl, 16, "%s", k_model[id]);
+    return 1;
+}
+static const char *ware_name(const ShopView *v, int i) {
+    const char *assist_st_ware_name(int id);
+    if (!g_game_ph) return v->id[i] >= 0x100 ? assist_st_ware_name(v->id[i] - 0x100) : "?";
+    int t = ware_treasure(v, i);
+    if (t >= 0) return k_treasure_name[t];
+    return v->id[i] >= 0 && v->id[i] <= 22 ? k_ware_name[v->id[i]] : "?";
+}
 static int ledger_keep_ok(const ShopView *v, u32 *key_out);
+static inline int ceil_i(float v) { int i = (int)v; return v > (float)i ? i + 1 : i; }   /* (no ceilf: a new import moves the save states' pinned memory, twin-notes 111) */
+int assist_st_shop_early(void);   /* (assist_st.c: the counter coming) */
+static void place_trainboard(const TrainView *v, int kept);   /* (trainboard.inc, below) */
+static int train_keep_ok(const TrainView *v);
+static struct { u32 *px; size_t cap; u32 key, gen; int valid, nhit, pending; u64 at; HudHit hit[24]; } g_tkeep;   /* (the kept train board) */
+static void place_shipboard(const YardView *v, int kept);   /* (shipboard.inc, below) */
+static int ship_keep_ok(const YardView *v);
+static struct { u32 *px; size_t cap; u32 key; int valid, nhit; HudHit hit[24]; } g_skeep;   /* (the kept shipyard board) */
 static void place_ledger(const ShopView *v, int kept) {
     g_ctx_name = "shop";
     extern u64 g_hd_used; g_hd_used = g_frames;   /* (keep the high-resolution views coming) */
+    rupee_find(v->rupees);
     LedgerGeo G = ledger_geo(); float u = G.u, ox = G.ox, oy = G.oy;
 #define LX(a) (ox + (a) * u)
 #define LY(a) (oy + (a) * u)
@@ -3524,20 +4072,23 @@ static void place_ledger(const ShopView *v, int kept) {
     const LedgerPic *P = &g_lpic[0];
     int portrait = P->px && g_frames - P->frame < 30;
     int bw = 0, bh = 0; const u32 *box = NULL;
-    for (int eng = 0; eng < 2 && !box; eng++) box = text_box_of(g_s2d[eng][0], &bw, &bh);
+    static char say[1024]; int st_say = !g_game_ph && v->n > 0 && st_shop_say(say, sizeof say);   /* (none while the wares are still coming) */
+    if (g_game_ph) for (int eng = 0; eng < 2 && !box; eng++) box = text_box_of(g_s2d[eng][0], &bw, &bh);
     float said_y = LY(390), bs = box ? lw * u / bw : 0, said_h = box ? bh * bs : 0;
+    if (st_say) { bw = (int)str_hash(say); bh = 1; said_h = 190 * u; }
     float top = 132, bottom = 592, rowh = v->n ? (bottom - top) / v->n : 80;
     if (rowh > 92) rowh = 92;
     float rx = 520, rw = 1168 - rx;
 
-    if (!box) bw = bh = 0;
+    if (!box && !st_say) bw = bh = 0;
     /* the counter behind the board, soft and dark (a layer of its own under the canvas
      * when the window can; else part of the kept canvas) */
     if (g_s3d_w[1] && (!kept || g_split_ok)) backdrop_blur(g_s3d[1], g_s3d_w[1], 192, 150);
 
     /* the wares' pictures: made while none is picked (a picked one is lifted to the
-     * camera, the others hidden behind it), again when the counter view is new */
-    {
+     * camera, the others hidden behind it), again when the counter view is new
+     * (Phantom Hourglass; Spirit Tracks draws each ware's own model, below) */
+    if (g_game_ph) {
         const LedgerPic *B = &g_lpic[1];
         static u64 made_from = ~0ull, made_at, tried_at; static int made_n, made_w, made_ids, made_still, made_times, fails;
         float ich = rowh - 22, icw = ich * 1.25f;
@@ -3596,9 +4147,13 @@ static void place_ledger(const ShopView *v, int kept) {
         if (v->rupees >= 0) {
             char t[32]; snprintf(t, sizeof t, "%d", v->rupees);
             float rh = 36 * u, px = 30 * u / 14.0f;
-            rupee(LX(116), LY(606), rh, 256);
-            float x = LX(116) + floorf(rh / 13.0f) * 8 + 12 * u;
-            x += draw_text(x, LY(606) + (rh - 14 * px) * 0.5f - px * 0.5f, px, t, 0xFF2E2416u, 256) + 12 * u;
+            float x;
+            if (g_dig_ok && g_rupee_w) x = LX(116) + price_draw(LX(116), LY(606) + rh * 0.5f, price_k(u), t, 0, 256) + 12 * u;
+            else {
+                rupee(LX(116), LY(606), rh, 256);
+                x = LX(116) + rupee_w(rh) + 12 * u;
+                x += draw_text(x, LY(606) + (rh - 14 * px) * 0.5f - px * 0.5f, px, t, 0xFF2E2416u, 256) + 12 * u;
+            }
             float sp = 19 * u / 14.0f;
             draw_text(x, LY(606) + (rh - 14 * sp) * 0.5f, sp, "in your wallet", 0xFF7A6648u, 256);
         }
@@ -3615,16 +4170,32 @@ static void place_ledger(const ShopView *v, int kept) {
             /* the ware itself on a plain tile */
             float ich = rowh - 22, icw = ich * 1.25f;
             fill(LX(rx + 8), LY(y + 6), icw * u, ich * u, focus ? 0xFFF3E6C2u : 0xFFE6D5ABu, a, 12 * u);
-            if (i < 16 && g_wicon[i].ok)
+            char mdl[16]; int hasm = ware_model(v, i, mdl);
+            if (g_game_ph && !hasm && i < 16 && g_wicon[i].ok)
                 draw_icon(&g_wicon[i], (int)(LX(rx + 8) + (icw * u - g_wicon[i].w) * 0.5f), (int)(LY(y + 6) + (ich * u - g_wicon[i].h) * 0.5f), a, (int)(3 * u));
-            const char *name = v->id[i] >= 0 && v->id[i] <= 22 ? k_ware_name[v->id[i]] : "?";
+            if (hasm && !(!v->picked && i == v->focus)) {   /* (the item's own model from the player's dump; the highlighted
+                                                            * one turns, drawn each frame below) */
+                float side = (ich < icw ? ich : icw) * u;
+                const u32 *px = itemicon_get(mdl, (int)ceilf(side), 0, 0.30f, 0, 0.86f);
+                if (px) { int n = itemicon_size_of(px); ROLE(R2D_NONE, blit(px, n, n, 0, 0, n, n, LX(rx + 8) + (icw * u - side) * 0.5f, LY(y + 6) + (ich * u - side) * 0.5f, side, side, a, 0, 0, 1)); }
+            }
+            const char *name = ware_name(v, i);
             float px = (h > 60 ? 27 : h * 0.45f) * u / 14.0f;
             draw_text(LX(rx + 8 + icw + 20), LY(y) + (h * u - 14 * px) * 0.5f - px * 0.5f, px, name, 0xFF2E2416u, a);
+            if (!sold && v->price[i] < 0 && !g_game_ph) {   /* (ST: a price comes from the game's own price call, made while the
+                                                          * shopkeeper speaks; right after a save state's load there is none
+                                                          * until he does, so a quiet "..." rather than no price) */
+                float tw = text_width("...", px);
+                draw_text(LX(rx + rw - 20) - tw, LY(y) + (h * u - 14 * px) * 0.5f - px * 0.5f, px, "...", 0xFF8A7A60u, a);
+            }
             if (!sold && v->price[i] > 0) {
                 char t[16]; snprintf(t, sizeof t, "%d", v->price[i]);
-                float tw = text_width(t, px), x = LX(rx + rw - 20) - tw;
-                draw_text(x, LY(y) + (h * u - 14 * px) * 0.5f - px * 0.5f, px, t, 0xFF2E7D32u, a);
-                rupee(x - 8 * floorf(26 * u / 13.0f) - 8 * u, LY(y) + (h * u - 26 * u) * 0.5f, 26 * u, a);
+                if (g_dig_ok && g_rupee_w) price_draw(LX(rx + rw - 20), LY(y) + h * u * 0.5f, price_k(u), t, 1, a);   /* (the game's own rupee and digits) */
+                else {
+                    float tw = text_width(t, px), x = LX(rx + rw - 20) - tw;
+                    draw_text(x, LY(y) + (h * u - 14 * px) * 0.5f - px * 0.5f, px, t, 0xFF2E7D32u, a);
+                    rupee(x - rupee_w(26 * u) - 8 * u, LY(y) + (h * u - 26 * u) * 0.5f, 26 * u, a);
+                }
             }
         }
     }
@@ -3633,7 +4204,7 @@ static void place_ledger(const ShopView *v, int kept) {
         float y = top + i * rowh, h = rowh - 10;
         if (!v->picked && v->id[i] > 1) hit(LX(rx), LY(y), rw * u, h * u, HUD_SHOP + i);
     }
-    if (box && v->talking) hit(LX(112), said_y, lw * u, said_h, HUD_SHOP + 102);   /* (a click turns the page) */
+    if ((box || st_say) && v->talking) hit(LX(112), said_y, lw * u, said_h, HUD_SHOP + 102);   /* (a click turns the page) */
     /* the buttons */
     float bth = 52 * u, by = LY(612), gap = 16 * u;
     if (v->talking) {
@@ -3671,6 +4242,90 @@ static void place_ledger(const ShopView *v, int kept) {
         blit(P->px, P->w, P->h, (P->w - cw) / 2, 0, cw, ch, LX(117), LY(87), fw, fh, 256, 13 * u, 0, 0);
     }
     if (box) ROLE(R2D_UI, blit(box, bw, bh, 0, 0, bw, bh, LX(112), said_y, bw * bs, said_h, 256, 0, 0, 1));
+    if (st_say) {   /* (Spirit Tracks: the words on a parchment card under the shopkeeper, in the game's font) */
+        bordered(LX(112), said_y, lw * u, said_h, 14 * u, 4 * u, 0xFF8A6A3Au, 0xFFFBF3DCu, 256);
+        int nl = 0; for (const char *q = say; *q; q++) nl += *q == '\n' && q[1] && q[1] != '\n';
+        nl++;
+        float lh = 33 * u; if (nl > 4) lh = (said_h - 28 * u) / nl;   /* (two pages of the game's: one card) */
+        float px = (lh < 33 * u ? lh / 33.0f * 25.0f : 25.0f) * u / 14.0f, ty = said_y + 14 * u;
+        char ln[256]; const char *q = say;
+        for (int l = 0; *q && l < 8; l++) {
+            int k = 0; while (*q && *q != '\n' && k < 255) ln[k++] = *q++;
+            ln[k] = 0; if (*q == '\n') q++;
+            if (!k) continue;   /* (a blank line: the game's next page; here the words simply go on) */
+            remark_seg(LX(130), ty, px, ln, 1); ty += lh;
+        }
+    }
+    /* Spirit Tracks: the highlighted ware turns in its row; a picked ware comes forward, enlarged and turning, over the list
+     * (2026-12-19: "I want the currently selected/hovered over item to spin ... when the player presses to select an
+     * item, it focuses the item, enlarging it"). Both turn together (one clock), so a ware keeps its angle as it grows. */
+    {
+        enum { STEPS = 72 };   /* (one turn in 144 frames: 2.4 s) */
+        int step = (int)((g_frames / 2) % STEPS);
+        static float zt; static int zrow = -1;   /* (0: in its row .. 1: enlarged; the ware it is) */
+        char mdl[16];
+        int want = (v->picked || v->going) && ware_model(v, v->pick, mdl) ? v->pick : -1;
+        if (want >= 0 && want != zrow) { zrow = want; if (zt > 0.5f) zt = 0.5f; }
+        static u64 zlast; float dt = g_frames > zlast && g_frames - zlast < 8 ? (float)(g_frames - zlast) : 1; zlast = g_frames;
+        zt += (want >= 0 ? 1 : -1) * dt / 12.0f; if (zt > 1) zt = 1;
+        if (zt <= 0) { zt = 0; if (want < 0) zrow = -1; }
+        float ich = rowh - 22, icw = ich * 1.25f, side0 = (ich < icw ? ich : icw) * u;
+        /* the highlighted ware, turning in its row */
+        int hov = !v->picked && ware_model(v, v->focus, mdl) && !(zrow == v->focus && zt > 0) ? v->focus : -1;
+        /* (the enlarged pictures: drawn at most 384 px and scaled, on the background thread, from the moment a ware is
+         * highlighted, so they are ready, or nearly, when it is picked) */
+        float area_h = bottom - top - 104, big = (rw < area_h ? rw : area_h) * u;
+        int bigpx = ceil_i(big) < 384 ? ceil_i(big) : 384;
+        { int pre = want >= 0 ? want : hov;
+          if (pre >= 0 && ware_model(v, pre, mdl)) itemicon_spin_prefetch(mdl, bigpx, STEPS, 0.30f, 0.86f, step + 3); }
+        if (hov >= 0 && ware_model(v, hov, mdl)) {
+            float x = LX(rx + 8) + (icw * u - side0) * 0.5f, y = LY(top + hov * rowh + 6) + (ich * u - side0) * 0.5f;
+            int n = 0; const u32 *px = itemicon_spin(mdl, ceil_i(side0), step, STEPS, 0.30f, 0.86f, &n);
+            if (!px) { px = itemicon_get(mdl, ceil_i(side0), 0, 0.30f, 0, 0.86f); n = px ? itemicon_size_of(px) : 0; }
+            if (px) ROLE(R2D_NONE, blit(px, n, n, 0, 0, n, n, x, y, side0, side0, 256, 0, 0, 1));
+        }
+        /* the picked ware, coming forward */
+        if (zrow >= 0 && zt > 0 && zrow < v->n && ware_model(v, zrow, mdl)) {
+            float e = zt * zt * (3 - 2 * zt);
+            float bx = LX(rx + rw * 0.5f) - big * 0.5f, byy = LY(top + 4) + (area_h * u - big) * 0.5f;
+            float sx0 = LX(rx + 8) + (icw * u - side0) * 0.5f, sy0 = LY(top + zrow * rowh + 6) + (ich * u - side0) * 0.5f;
+            float sd = side0 + (big - side0) * e, x = sx0 + (bx - sx0) * e, y = sy0 + (byy - sy0) * e;
+            /* the list behind it fades back */
+            fill(LX(rx - 8), LY(top - 8), (rw + 16) * u, (bottom - top + 8) * u, 0xFFF1E3C0u, (int)(250 * e), 18 * u);
+            fill(x + sd * 0.12f, y + sd * 0.12f, sd * 0.76f, sd * 0.76f, 0xFFFFF8E2u, (int)(200 * e), sd * 0.38f);   /* (a soft light behind it) */
+            /* (only sharp pictures here, never the row's enlarged (playtest 2026-12-19: "a low quality version of the
+             * item initially"): the clock's angle when it is drawn, else the next one along from the last shown, else the
+             * nearest drawn before the clock (PH: the background draws every 8th angle first), else the last shown again;
+             * the very first, drawn now if the background has none yet) */
+            static int bstep = -1; static char bmdl[8];
+            if (strcmp(bmdl, mdl)) { bstep = -1; snprintf(bmdl, sizeof bmdl, "%s", mdl); }
+            int n = 0; const u32 *px = itemicon_spin_ready(mdl, bigpx, step, STEPS, 0.30f, 0.86f, &n);
+            if (px) bstep = step;
+            else if (bstep >= 0 && (px = itemicon_spin_ready(mdl, bigpx, bstep + 1, STEPS, 0.30f, 0.86f, &n))) bstep = (bstep + 1) % STEPS;
+            else if ((px = itemicon_spin_near(mdl, bigpx, step, STEPS, 0.30f, 0.86f, &n))) {}
+            else if (bstep >= 0) px = itemicon_spin_ready(mdl, bigpx, bstep, STEPS, 0.30f, 0.86f, &n);
+            if (!px) { px = itemicon_spin_now(mdl, bigpx, step, STEPS, 0.30f, 0.86f, &n); if (px) bstep = step; }
+            if (!px) { px = itemicon_get(mdl, ceil_i(side0), 0, 0.30f, 0, 0.86f); n = px ? itemicon_size_of(px) : 0; }
+            if (px) ROLE(R2D_NONE, blit(px, n, n, 0, 0, n, n, x, y, sd, sd, 256, 0, 0, 1));
+            if (e > 0.6f) {   /* its name and price under it */
+                int a = (int)(256 * (e - 0.6f) / 0.4f);
+                const char *name = ware_name(v, zrow);
+                float tp = 34 * u / 14.0f, ty = byy + big + 8 * u;
+                float tw = text_width(name, tp);
+                draw_text(LX(rx + rw * 0.5f) - tw * 0.5f, ty, tp, name, 0xFF2E2416u, a);
+                if (v->price[zrow] > 0) {
+                    char t[16]; snprintf(t, sizeof t, "%d", v->price[zrow]);
+                    float pp = 30 * u / 14.0f, pw = text_width(t, pp), rh = 28 * u, rwid = rupee_w(rh);
+                    float px0 = LX(rx + rw * 0.5f) - (rwid + 8 * u + pw) * 0.5f, py = ty + 14 * tp + 10 * u;
+                    if (g_dig_ok && g_rupee_w) price_draw(LX(rx + rw * 0.5f), py + 14 * pp * 0.5f, price_k(u), t, 2, a);
+                    else {
+                        rupee(px0, py + (14 * pp - rh) * 0.5f, rh, a);
+                        draw_text(px0 + rwid + 8 * u, py, pp, t, 0xFF2E7D32u, a);
+                    }
+                }
+            }
+        }
+    }
 #undef LX
 #undef LY
 }
@@ -3682,8 +4337,8 @@ static int ledger_keep_ok(const ShopView *v, u32 *key_out) {
     const LedgerPic *P = &g_lpic[0];
     int portrait = P->px && g_frames - P->frame < 30;
     int bw = 0, bh = 0; const u32 *box = NULL;
-    for (int eng = 0; eng < 2 && !box; eng++) box = text_box_of(g_s2d[eng][0], &bw, &bh);
-    if (!box) bw = bh = 0;
+    if (g_game_ph) { for (int eng = 0; eng < 2 && !box; eng++) box = text_box_of(g_s2d[eng][0], &bw, &bh); if (!box) bw = bh = 0; }
+    else { static char say[1024]; if (st_shop_say(say, sizeof say)) { bw = (int)str_hash(say); bh = 1; } }
     return ledger_key(v, bw, bh, portrait) == g_lkeep.key;
 }
 /* MARKING A PICTURE (the torch painting on the Isle of Ember, assist.c): the DS
@@ -3873,6 +4528,7 @@ static void place_shipview(void) {
 }
 
 void single_compose(void) {
+    int seen_cine = 0;   /* (a cutscene's focus only while the field picture says so) */
     g_peek = g_peek_key && g_frames - g_peek_since >= 12;
     (void)tetra_vision();   /* (it follows the course every frame, whichever layout comes next: the opening's returns early) */
     if (!g_canvas) return;
@@ -3897,7 +4553,10 @@ void single_compose(void) {
     memcpy(g_s2d[1][a_top ? 1 : 0], g_job_b2d, sizeof g_s2d[0][0]);
     /* a shop (assist.c knows its wares): the ledger; kept from frame to frame while nothing on it changes */
     ShopView shop;
-    int ledger = capture && assist_shop_view(&shop) && shop.n > 0;
+    /* (Spirit Tracks: also while the game's camera is coming down onto the counter, before its shop screen is up and
+     * the screens are captured: assist_st.c, the counter coming) */
+    int ledger = g_game_ph ? capture && assist_shop_view(&shop) && shop.n > 0
+                           : assist_shop_view(&shop) && (shop.n > 0 || assist_st_shop_early()) && (capture || assist_st_shop_early());
     if (getenv("PH_LEDGERLOG") && !ledger && g_frames % 20 == 0) { ShopView t; int sv = assist_shop_view(&t); fprintf(stderr, "[ledger] f%llu none: capture %d shop %d n %d picked %d\n", (unsigned long long)g_frames, capture, sv, sv ? t.n : -1, sv ? t.picked : -1); }
     if (ledger) {
         /* steadied for the eye: the "waiting for a press" flag is read on alternate
@@ -3908,10 +4567,29 @@ void single_compose(void) {
         if (shop.still && !shop.picked) last_focus = shop.focus;
         else if (!shop.picked && last_focus >= 0 && last_focus < shop.n) { shop.focus = last_focus; shop.talking = 1; }
     }
+    /* a train board (Alfonzo's Arrange Cars, Linebeck's Purchase Car; trainboard.inc) */
+    {   /* (a board's screen being changed to or from while the game's own screens would show: the board stays: tb_where) */
+        extern int g_tb_hold; int from, to;
+        g_tb_hold = !g_game_ph && !capture && (touch == 1 || coll_sw) && game_mode() == 2 && gs_ui_change(&from, &to) &&
+                    (from == 14 || from == 19 || to == 14 || to == 19);
+    }
+    TrainView tv; int trainb = !g_game_ph && !getenv("PH_NOTRAINBOARD") && assist_train_view(&tv) && menuart_train_load();
+    if (trainb) ledger = 0;
+    g_train_board = trainb;
+    int train_kept = trainb && train_keep_ok(&tv);
+    if (!trainb) g_tkeep.valid = 0;
+    /* the shipyard board (the shipwright's Customize; shipboard.inc) */
+    YardView sv; int shipb = g_game_ph && !trainb && !getenv("PH_NOSHIPBOARD") && assist_yard_view(&sv) && menuart_ship_load();
+    if (shipb) ledger = 0;
+    g_yard_board = shipb;
+    int ship_kept = shipb && ship_keep_ok(&sv);
+    if (!shipb) g_skeep.valid = 0;
     int ledger_kept = ledger && ledger_keep_ok(&shop, NULL) && !getenv("PH_LEDGERFULL");
     { static int lg = -1; if (lg < 0) lg = getenv("PH_LEDGERLOG") != NULL;
       if (lg && ledger) fprintf(stderr, "[ledger] f%llu kept %d: n %d picked %d pick %d focus %d btn %d talking %d still %d\n", (unsigned long long)g_frames, ledger_kept, shop.n, shop.picked, shop.pick, shop.focus, shop.focus_btn, shop.talking, shop.still); }
-    if (ledger_kept) canvas_restore(g_lkeep.px);
+    if (train_kept) canvas_restore(g_tkeep.px);
+    else if (ship_kept) canvas_restore(g_skeep.px);
+    else if (ledger_kept) canvas_restore(g_lkeep.px);
     else canvas_begin(g_split_ok);   /* (transparent: the presentation puts black, or the main picture, under it) */
     if (cp_on()) g_cp[0] += host_seconds() - cpt0;
     /* the opening at sea before the title (course demo_title until the title's
@@ -3937,6 +4615,7 @@ void single_compose(void) {
      * screens (fights, some cutscenes) drawn as one picture from the lower screen's
      * camera, widened to take in what the upper screen showed (gpu3d.c g_3d_union);
      * PH_UNION="sx,sy,cy" overrides the framing */
+    /* a train board (Alfonzo's Arrange Cars, Linebeck's Purchase Car; trainboard.inc) */
     g_ledger_on = ledger; g_shop_ledger = ledger;
     if (!ledger) g_lkeep.valid = 0;
     int one_cam = 0;
@@ -3987,6 +4666,11 @@ void single_compose(void) {
             if (st_ctl_frame() > since + 30) began = 1;
             one_cam = !began && course_is("b_last23");
         }
+        /* Spirit Tracks' shop counter (UI 16; nightly 7): the two screens are two shots, the shopkeeper over a close-up
+         * of the wares on the counter, and the game takes a ware's tap where the close-up draws it. The seam camera's
+         * view of the lower list (scale 2) showed the counter at half the size, so a ware had to be clicked about twice
+         * as far from the screen's foot as it was drawn (the red potion halfway up the screen). The DS's two shots */
+        if (!g_game_ph && !st_title && game_mode() == 2 && game_ui_mode() == 16) one_cam = g_seam_cam = 0;
         {   /* halves that aren't one camera (the shop's portrait over its counter): the
              * DS's two halves, until the scene changes (a new course or map) */
             extern int g_union_good; static int bad, off, good_seen; static u32 scene;
@@ -4074,7 +4758,11 @@ void single_compose(void) {
     static u64 oc_seen; static int oc_pause, oc_fish;   /* (oc_fish: the scene was fishing's view, place_fish_view) */
     { int assist_paused(void); int p = g_game_ph && game_mode() == 2 && assist_paused();
       if (!p) oc_pause = 0; else if (!oc_pause && g_frames - oc_seen < 12) oc_pause = 1; }
-    if (oc_pause && g_s3d_frame[1] != ~0ull) {
+    if (trainb) {   /* Spirit Tracks' train boards (trainboard.inc): the whole window */
+        place_trainboard(&tv, train_kept);
+    } else if (shipb) {   /* the shipyard board (shipboard.inc): the whole window */
+        place_shipboard(&sv, ship_kept);
+    } else if (oc_pause && g_s3d_frame[1] != ~0ull) {
         g_oc_pause = 1; if (oc_fish) place_fish_view(touch); else place_one_camera(touch); g_oc_pause = 0;
         g_ctx_name = "one camera, paused";
         fill(0, 0, (float)g_cw, (float)g_ch, 0xFF000000u, 128, 0);   /* the field darkened, as behind the pause elsewhere */
@@ -4172,7 +4860,7 @@ void single_compose(void) {
         else if (story && g_game_ph) place_story(story_was ? (a_top ? g_job_a2d : g_job_b2d) : NULL);   /* (the words' layers are drawn from the frame after) */
         else if (story) place_story(story_was ? (a_top ? g_job_a2d : g_job_b2d) : NULL);   /* (the same: from the first letter) */
         else if (mark) place_mark(top, made, marking);
-        else { place_main(0); edge_cover(); st_bar_sides(); }
+        else { place_main(0); edge_cover(); st_bar_sides(); cinema_bars(); }
         story_was = story;
         if (mark || story || credits) {}
         else if (kind == TOP_TEXT) {
@@ -4194,6 +4882,7 @@ void single_compose(void) {
             int mf = (mb >> 14) & 3 ? (mb & 31) > 16 ? 16 : (mb & 31) : 0;
             u16 wv; memcpy(&wv, &g_io9[0x44], 2);
             int cine = (dc_a & 0x2000) && ((wv >> 8) > 8 || ((wv & 0xFF) < 184 && (wv & 0xFF) > (wv >> 8)));
+            { extern int g_cine_now; g_cine_now = cine; seen_cine = 1; }   /* (gl3d's cutscene focus) */
             int alpha = 256 * (16 - mf) / 16;
             /* fade the corner map while Link (or what the action prompt points at)
              * is under it, so it never hides him */
@@ -4244,13 +4933,16 @@ void single_compose(void) {
             if (g_peek) minimap(top, 1, alpha);
             else if ((course_is("sea") || (!halted && !cine && !g_iris)) && alpha > 0 && !g_mini_hidden && play) minimap(top, 0, (int)(alpha * g_mini_fade));
             if (!g_peek) top_remark(top);
+            if (!g_game_ph && !g_peek) top_look(top, alpha, cine);
             /* (at sea the DS keeps the chart up through talk and the spyglass view:
              * Ciela adding a newly found island to it, Linebeck's remarks; it stays
              * in the corner) */
         } else g_ctx_name = "field (no map)";
-    } else if (!capture && touch == 1 && a_has_3d && game_ui_mode() == 21 && !course_is("sea") && !getenv("PH_NOYARD")) {
+    } else if (!capture && touch == 1 && a_has_3d && game_ui_mode() == 21 && !course_is("sea") && a_2d_coverage() < 70 &&
+               !getenv("PH_NOYARD")) {
         /* (the shipyard's Customize: at sea the Collection is mode 21 too, with the sea's 3D on the upper screen, and
-         * was shown as the shipyard's board) */
+         * was shown as the shipyard's board; on land too where the field's 3D stays on under it. Customize's upper
+         * screen is mostly the ship (2D over 15% of it), the Collection's is its panel (all of it)) */
         place_shipyard(top);
     } else if (!capture && (touch == 1 || coll_sw) && (a_2d_coverage() > 70 || coll_sw) && g_want_menu &&
                job_width(g_job_mb[0]) && job_width(g_job_mb[1]) &&
@@ -4361,23 +5053,14 @@ void single_compose(void) {
         float s = (float)g_ch / 192.0f, mw = 256 * s;
         float colx = mw, colw = g_cw - mw;
         if (!g_game_ph && game_ui_mode() == 9) {
-            /* THE SPIRIT FLUTE: Link playing (the upper screen, with its row of pipes) is the picture;
-             * the pipes to slide with the pointer sit framed at the side; the buttons are the notes
-             * (the legend under the picture, assist_st.c) */
+            /* THE SPIRIT FLUTE: Link playing (the upper screen, with its row of pipes) is the picture; the
+             * buttons are the notes (the legend over the picture, single_draw_flute; assist_st.c plays them) */
+            /* (as a single-screen game shows it: the whole picture, Link playing in the wide view at the chosen resolution,
+             * the pipes at its foot. The upper screen here is engine A's picture, 3D and all, so it is placed as the field
+             * is: high resolution and wide. It was the DS's 256 x 192 picture, 4:3 and blocky: playtest) */
             g_ctx_name = "flute";
-            backdrop_blur(top, 256, 192, 150);
-            float tw = 256 * s, tx = (g_cw - tw) * 0.5f;
-            if (g_cw - tw > g_ch * 0.5f) tx = g_ch * 0.03f;
-            blit(top, 256, 192, 0, 0, 256, 192, tx, 0, tw, (float)g_ch, 256, 0, 0, 0);
-            g_touch_place = (Placed){tx, 0, s, 256, 192, 1, 0};   /* (the pointer slides the pipes on the picture) */
-            g_touch_ok = 1;
-            float pw = g_cw - (tx + tw) - g_ch * 0.06f, ph = pw * 192 / 256;
-            if (pw > g_ch * 0.2f) {
-                float px0 = tx + tw + g_ch * 0.03f, py0 = (g_ch - ph) * 0.35f;
-                ROLE(R2D_UI, framed(g_job_touch, 256, 192, 0, 0, 256, 192, px0, py0, pw, ph, 256));
-                g_touch_place = (Placed){px0, py0, pw / 256.0f, 256, 192, 1, 0};
-                g_touch_ok = 1;
-            }
+            (void)colx; (void)colw; (void)s;
+            place_flute(touch);
         } else {
         backdrop_blur(top, 256, 192, 150);   /* the game, blurred, behind everything */
         ROLE(R2D_UI, blit(g_job_touch, 256, 192, 0, 0, 256, 192, 0, 0, mw, (float)g_ch, 256, 0, 0, 0));
@@ -4391,17 +5074,41 @@ void single_compose(void) {
     } else if (ledger) {
         place_ledger(&shop, ledger_kept);
     } else if (capture && course_is("boss_pluck") && g_s3d_frame[0] != ~0ull && g_frames - g_s3d_frame[0] < 6) {
-        /* TWO VIEWS (Crayk): the arena is the picture; Crayk's eye view (the top
-         * screen) is a round bubble, the way the fight presents it: you watch Link
-         * through the invisible boss's eye. */
-        g_ctx_name = "pov";
-        int w = g_s3d_w[1];
+        /* TWO VIEWS (Crayk): the arena (the touch screen) is the picture; Crayk's eye view (the top
+         * screen) is a round bubble, the way the fight presents it: you watch Link through the
+         * invisible boss's eye. While the top screen tells his entrance (the intro camera, high over
+         * the arena, the name card) the top screen is the picture, whole: it was in the bubble,
+         * small. It ends when the top camera drops to his eye (the camera manager's +8 camera under
+         * 5 units up; the entrance camera is ~19 up, his eye ~1.5-1.8) or the player has Link
+         * (PlayerControl +0x7C); after that the bubble stays, except through a long loss of control
+         * with the top camera off his eye (the fight's end). Playtests 2026-12-21: the arena was
+         * the DS-sized picture (low resolution); "I want the camera to show Crayk when his title
+         * card is on screen" and his eye view in the bubble; and the fight ran slowly once the
+         * views were high resolution (read back from the graphics card and converted every frame:
+         * ~25 ms a frame at 8x). Now the main picture stays on the card (pov_card) and the bubble is
+         * the DS-sized eye view, scaled smoothly. */
+        static u64 ctl_at; static int ctl_room = -1;
+        int top_eye = 0;
+        {   u32 pc = rd32(0x027E0FB8u);
+            int ctl = pc >= 0x02000000u && pc < 0x02400000u && rd8(pc + 0x7C);
+            int room = (int)rd8(rd32(0x027E09A4u) + 0x0A);   /* (a new visit starts over) */
+            if (room != ctl_room || g_frames < ctl_at) { ctl_room = room; ctl_at = 0; }
+            if (ctl) ctl_at = g_frames;
+            u32 cm = rd32(0x027E0F64u), c8 = cm >= 0x02000000u && cm < 0x02400000u ? rd32(cm + 8) : 0;
+            if (c8 >= 0x02000000u && c8 < 0x02400000u) top_eye = (s32)rd32(c8 + 0x264) < 5 * 4096;
+        }
+        int eye = getenv("PH_POVEARLY") || top_eye || (ctl_at && g_frames - ctl_at < 240);
+        g_ctx_name = eye ? "pov" : "pov intro";
+        int main_k = eye ? 1 : 0, w = g_s3d_w[main_k];
         float s = (float)g_ch / 192.0f, dw = w * s;
-        blit(g_s3d[1], w, 192, 0, 0, w, 192, (g_cw - dw) * 0.5f, 0, dw, (float)g_ch, 256, 0, 0, 0);
+        if (main_k == 0 && dw < g_cw) { s = (float)g_cw / w; dw = (float)g_cw; }   /* (the entrance covers the canvas) */
+        if (!pov_card(main_k, (g_cw - dw) * 0.5f, (g_ch - 192 * s) * 0.5f, dw, 192 * s))
+            place_view_at(main_k, 1, (g_cw - dw) * 0.5f, (g_ch - 192 * s) * 0.5f, dw, 192 * s);
         g_touch_place = (Placed){(g_cw - w * s) * 0.5f, 0, s, w, 192, touch, 1};
-        g_touch_ok = 1;
+        g_touch_ok = eye;
         draw_hud(touch);
-        float d = g_ch * 0.42f, bx = g_cw - d - g_ch * 0.035f, by = g_ch * 0.17f;
+        if (!eye) goto pov_done;
+        float d = g_ch * 0.40f, bx = g_cw - d - g_ch * 0.035f, by = g_ch * 0.36f;   /* (under the item icon and its "Put Away") */
         int tw = g_s3d_w[0];
         float rim = g_ch * 0.012f;
         u32 ring[1] = {0xFF2A2018u};
@@ -4409,6 +5116,7 @@ void single_compose(void) {
         blit(ring, 1, 1, 0, 0, 1, 1, bx - rim, by - rim, d + 2 * rim, d + 2 * rim, 256, 0, 1, 0);                                             /* rim */
         /* the square middle of the eye view, filling the circle */
         blit(g_s3d[0], tw, 192, (tw - 192) / 2, 0, 192, 192, bx, by, d, d, 256, 0, 1, 0);
+        pov_done:;
     } else if (title_view && g_s3d_frame[0] != ~0ull && g_frames - g_s3d_frame[0] < 6) {
         g_ctx_name = "title";
         int w = g_s3d_w[0];
@@ -4525,6 +5233,12 @@ void single_compose(void) {
              * goes where they are, not on the view's own mapping of the touch screen. Spirit Tracks' Tower lobby, "Do you
              * want to go back to the entrance?": the ring sat on the message's words) */
             const Placed *p = g_hud_ok ? &g_hud_place : &g_touch_place;
+            /* (... unless nothing of the HUD is there: a target in the touch screen's 3D, the shop's wares on its counter
+             * (nightly 7), is where the scene draws that screen) */
+            if (g_hud_ok && g_touch_ok && g_hud_img) {
+                int cx = (x0 + x1) / 2 + (g_hud_place.wide ? dx : 0), cy = (y0 + y1) / 2;
+                if (cx >= 0 && cy >= 0 && cx < g_hud_place.w && cy < 192 && !(g_hud_img[cy * g_hud_place.w + cx] >> 24)) p = &g_touch_place;
+            }
             float X0 = p->x + (x0 + (p->wide ? dx : 0)) * p->s, Y0 = p->y + y0 * p->s, s = p->s;
             for (int i = 0; i < g_nmoved; i++) {   /* a piece drawn elsewhere (menu corner buttons) */
                 const Moved *m = &g_moved[i];
@@ -4538,10 +5252,12 @@ void single_compose(void) {
     if (game_mode() == 2) { draw_pen(); draw_surface_pen(); draw_aim(); }
     if (game_mode() == 2) { void single_draw_flute(void); single_draw_flute(); }
     if (game_mode() == 2) draw_map_icon(); else g_map_icon = 0;
-    { double t = cp_on() ? host_seconds() : 0; if (game_mode() == 2) draw_field_hud(); if (cp_on()) g_cp[4] += host_seconds() - t; }
+    { double t = cp_on() ? host_seconds() : 0; if (game_mode() == 2) draw_field_hud(); draw_rub(); if (cp_on()) g_cp[4] += host_seconds() - t; }
     if (game_mode() == 2) draw_prompt();   /* (over the HUD's own buttons: the corner map's Map / Hide covered "Speak" beside it) */
     if (game_mode() == 2) draw_rail_marks();
+    if (!seen_cine) { extern int g_cine_now; g_cine_now = 0; }
     draw_fold();
+    draw_inspector();
     draw_toast();
     g_want_fs = !capture && game_mode() == 3;
     if (!g_want_fs && g_fs_board) { free(g_fs_board); g_fs_board = NULL; }
@@ -4561,6 +5277,7 @@ void single_compose(void) {
             if (kind == TOP_TEXT) g_need |= a_top ? NEED_A2D : NEED_B2D; /* the message box */
             if (!strcmp(g_ctx_name, "storybook")) g_need |= a_top ? NEED_A2D : NEED_B2D;   /* (the narration, however short) */
             if (g_bar_linger && !a_top) g_need |= NEED_A2D;              /* Spirit Tracks' menu bar, carried to the edges */
+            if (!strcmp(g_ctx_name, "flute")) g_need |= NEED_FLUTE | NEED_A2D | NEED_B2D;   /* the flute's pipes over its own 3D; each screen's 2D (the touch screen's text box) */
             g_wide_touch_off = 0;
         }
     }
@@ -4674,10 +5391,296 @@ static float menu_hint(float x, float y, float h, int face, const char *keys, co
     return w + h * 0.3f + text_width(word, px) + h * 0.9f;
 }
 MenuBox g_menu_slider[MENU_MAX_ITEMS];   /* each row's slider track as last drawn (frontend_menu.inc: the mouse) */
+MenuBox g_menu_larrow[MENU_MAX_ITEMS];   /* each row's left arrow where the game's look draws one (w 0: the plain menu's rule) */
+/* ---- the settings menu in the game's own look (Settings > Game > Menu look; menuart.c reads the pieces from the
+ * player's ROM). One layout for both games, after Spirit Tracks' mockup of a board from its file screen's Options art
+ * (2026-12-20): a patterned backdrop; the pages as buttons stacked on the left (the open one in another colour, stuck
+ * out) with Back under them; a header bar with "Settings" over a board; each row a name and a value strip between
+ * arrows (the chosen row's arrows stronger), a pointer at the chosen row, a scroll bar at the board's right; the help
+ * on a plaque along the bottom. The pieces and colours are each game's (menuart.c); any piece missing: the plain menu. */
+#include "menuart.h"
+int g_menu_look = 1;   /* 0 the game's art (when found), 1 plain */
+/* a piece stretched to w x h: its borders kept (k screen pixels a piece pixel, less if the box is too small), the
+ * edges and the middle filled from its plain part (MenuPic) */
+static void art_nine(const MenuPic *p, float x, float y, float w, float h, float k, int a) {
+    float kx = k, ky = k;
+    if ((p->l + p->r) * kx > w) kx = w / (float)(p->l + p->r + 1);
+    if ((p->t + p->b) * ky > h) ky = h / (float)(p->t + p->b + 1);
+    float bl = p->l * kx, br = p->r * kx, bt = p->t * ky, bb = p->b * ky;
+    int mw = p->mx1 - p->mx0, mh = p->my1 - p->my0;
+    float xs[3] = {x, x + bl, x + w - br}, ws[3] = {bl, w - bl - br, br};
+    float ys[3] = {y, y + bt, y + h - bb}, hs[3] = {bt, h - bt - bb, bb};
+    int sx[3] = {0, p->mx0, p->w - p->r}, sw[3] = {p->l, mw, p->r};
+    int sy[3] = {0, p->my0, p->h - p->b}, sh[3] = {p->t, mh, p->b};
+    for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) {
+        if (ws[i] <= 0 || hs[j] <= 0 || sw[i] <= 0 || sh[j] <= 0) continue;
+        float ox = i == 1 ? 0.5f : 0, oy = j == 1 ? 0.5f : 0;   /* (the middle overlaps by half a pixel: no seams) */
+        blit(p->px, p->w, p->h, sx[i], sy[j], sw[i], sh[j], xs[i] - ox, ys[j] - oy, ws[i] + 2 * ox, hs[j] + 2 * oy, a, 0, 0, 1);
+    }
+}
+static void art_pic(const MenuPic *p, float x, float y, float h, int a) {
+    blit(p->px, p->w, p->h, 0, 0, p->w, p->h, x, y, h * p->w / p->h, h, a, 0, 0, 1);
+}
+/* the backdrop's pattern repeated at k whole screen pixels a pixel (one bigger sheet made once, so few blits);
+ * mirrored: every other copy flipped, so a pattern with a gradient meets itself without a seam */
+static void art_tile(const MenuPic *p, float x, float y, float w, float h, int k, int a, int mirror) {
+    static u32 *sheet; static int sw, shh; static const MenuPic *src;
+    if (src != p) {
+        free(sheet); src = p;
+        int nx = 128 / p->w > 1 ? 128 / p->w : 1, ny = 128 / p->h > 1 ? 128 / p->h : 1;
+        if (mirror) { nx += nx & 1; ny += ny & 1; }
+        sw = p->w * nx; shh = p->h * ny; sheet = malloc((size_t)sw * shh * 4);
+        if (!sheet) { src = NULL; return; }
+        for (int yy = 0; yy < shh; yy++) for (int xx = 0; xx < sw; xx++) {
+            int sx = xx % p->w, sy = yy % p->h;
+            if (mirror && (xx / p->w) & 1) sx = p->w - 1 - sx;
+            if (mirror && (yy / p->h) & 1) sy = p->h - 1 - sy;
+            sheet[yy * sw + xx] = p->px[sy * p->w + sx];
+        }
+    }
+    if (k < 1) k = 1;
+    float tw = (float)sw * k, th = (float)shh * k;
+    for (float ty = y; ty < y + h; ty += th) for (float tx = x; tx < x + w; tx += tw) {
+        float cw = tx + tw > x + w ? x + w - tx : tw, ch = ty + th > y + h ? y + h - ty : th;
+        int scw = (int)ceilf(cw / k), sch = (int)ceilf(ch / k);
+        blit(sheet, sw, shh, 0, 0, scw, sch, tx, ty, (float)scw * k, (float)sch * k, a, 0, 0, 1);
+    }
+}
+/* text with a dark rim, as the game's own labels */
+static float text_rim(float x, float y, float px, const char *t, u32 fg, u32 rim, int a) {
+    float o = px * 1.4f; if (o < 1) o = 1;
+    static const signed char d[8][2] = {{-1,0},{1,0},{0,-1},{0,1},{-1,-1},{1,-1},{-1,1},{1,1}};
+    for (int k = 0; k < 8; k++) draw_text(x + d[k][0] * o, y + d[k][1] * o, px, t, rim, a);
+    return draw_text(x, y, px, t, fg, a);
+}
+/* text centred (vertically) in a box of height h, shrunk to fit maxw */
+static void text_in(float x, float y, float maxw, float h, float px, const char *t, u32 fg, u32 rim, int centre, int a) {
+    float tw = text_width(t, px);
+    if (tw > maxw && tw > 0) { px *= maxw / tw; tw = text_width(t, px); }
+    float tx = centre ? x + (maxw - tw) * 0.5f : x, ty = y + (h - 14 * px) * 0.5f - px * 0.5f;
+    if (rim >> 24) {   /* (a thinner rim than text_rim's: these are on the game's own plain pieces) */
+        float o = px * 0.85f; if (o < 1) o = 1;
+        static const signed char d[8][2] = {{-1,0},{1,0},{0,-1},{0,1},{-1,-1},{1,-1},{-1,1},{1,1}};
+        for (int k = 0; k < 8; k++) draw_text(tx + d[k][0] * o, ty + d[k][1] * o, px, t, rim, a);
+    }
+    draw_text(tx, ty, px, t, fg, a);
+}
+/* the help text wrapped to width maxw: up to maxl lines */
+static int wrap_lines(const char *t, float px, float maxw, char ln[][200], int maxl) {
+    int nl = 0; const char *q = t;
+    while (*q && nl < maxl) {
+        int n = (int)strlen(q), best = n; char tmp[200];
+        snprintf(tmp, sizeof tmp, "%.*s", n, q);
+        if (n >= (int)sizeof tmp || text_width(tmp, px) > maxw) {
+            best = 0;
+            for (int k = 1; k < n && k < (int)sizeof tmp - 1; k++) {
+                if (q[k] != ' ') continue;
+                snprintf(tmp, sizeof tmp, "%.*s", k, q);
+                if (text_width(tmp, px) <= maxw) best = k; else break;
+            }
+            if (!best) { best = n < (int)sizeof tmp - 1 ? n : (int)sizeof tmp - 1; }
+        }
+        snprintf(ln[nl++], 200, "%.*s", best, q);
+        q += best; while (*q == ' ') q++;
+    }
+    return *q ? -nl : nl;   /* (negative: it didn't all fit) */
+}
+/* a key hint: a round button (the device's letter) or a key chip, then its word; returns its width */
+static float skin_hint(float x, float y, float h, int face, const char *keys, const char *word, int draw, int A) {
+    const MenuStyle *st = menuart_style();
+    float w; int sch = dialogue_scheme();
+    if (face >= 0 && sch != DLG_KBM) {
+        w = h;
+        if (draw) {
+            int b = face == 3 ? PS_B : PS_A, style = dlg_pad_style(sch);
+            fill(x, y, h, h, 0xFF2A1A0Au, A, h * 0.5f);
+            fill(x + h * 0.08f, y + h * 0.08f, h * 0.84f, h * 0.84f, 0xFF5C3A1Au, A, h * 0.42f);
+            const char *lab = padbind_button_name(b, style); float px = h * 0.6f / 16.0f;
+            draw_text(x + (h - text_width(lab, px)) * 0.5f, y + (h - 14 * px) * 0.5f - px, px, lab, 0xFFF8E6B0u, A);
+        }
+    } else w = menu_chip(x, y, h, keys, draw);
+    float px = h * 0.62f / 16.0f;
+    if (draw) text_rim(x + w + h * 0.3f, y + (h - 14 * px) * 0.5f - px, px, word, st->hint, st->hint_rim, A);
+    return w + h * 0.3f + text_width(word, px);
+}
+#include "trainboard.inc"
+#include "shipboard.inc"
+static int skin_draw(int w, int h_full, const u32 *backdrop, int bw, int bh, const MenuView *v,
+                     MenuBox *tab_boxes, MenuBox *row_boxes, MenuBox *close_box) {
+    (void)backdrop; (void)bw; (void)bh;
+    const MenuPic *pc[MA_N];
+    for (int i = 0; i < MA_N; i++) if (!(pc[i] = menuart(i))) return 0;
+    const MenuStyle *st = menuart_style();
+    float ap = v->appear < 0 ? 0 : v->appear > 1 ? 1 : v->appear;
+    int A = (int)(256 * ap);
+    /* the design is 640 x 360 units (one unit = one pixel of the game's art at 1280 x 720 / 2); fitted and centred */
+    float u = h_full / 360.0f; if (640 * u > w) u = w / 640.0f;
+    float X0 = (w - 640 * u) * 0.5f, Y0 = (h_full - 360 * u) * 0.5f + (1 - ap) * u * 8;
+#define UX(a) (X0 + (a) * u)
+#define UY(a) (Y0 + (a) * u)
+    int k = (int)floorf(u + 0.25f); if (k < 1) k = 1;   /* whole pixels for the pattern */
+    for (int i = 0; i < w * h_full; i++) g_canvas[i] = 0xFF101014u;
+    art_tile(pc[MA_BACKDROP], 0, 0, (float)w, (float)h_full, k, A, st->backdrop_mirror);
+    g_menu_board = (MenuBox){0, 0, (float)w, (float)h_full};   /* (the whole window: a click on the pattern doesn't close) */
+    /* the pages, stacked on the left; Back under them */
+    float tx = 12, tw = 158, th = v->ntabs > 5 ? 27 : 30, tstep = v->ntabs > 5 ? 32 : 37, ty0 = 26;   /* (six with Developer) */
+    for (int i = 0; i < v->ntabs; i++) {
+        int sel = i == v->tab;
+        float bx = UX(tx + (sel ? 7 : 0)), by = UY(ty0 + i * tstep);
+        art_nine(sel ? pc[MA_TAB_SEL] : pc[MA_TAB], bx, by, tw * u, th * u, u, A);
+        text_in(bx + u * 8, by - u * 1, (tw - 16) * u, th * u, u * 13.5f / 14.0f, v->tabs[i], sel ? st->tab_sel : st->tab,
+                sel ? st->tab_sel_rim : st->tab_rim, 1, A);
+        if (tab_boxes) tab_boxes[i] = (MenuBox){bx, by, tw * u, th * u};
+    }
+    {   float bx = UX(tx), by = UY(316), bww = tw * u, bh2 = 30 * u;
+        art_nine(pc[MA_BACKBAR], bx, by, bww, bh2, u, A);
+        /* "Back" with the key that does it */
+        float hh = 16 * u, ww = skin_hint(0, 0, hh, 3, "Esc", "Back", 0, A);
+        float hx = bx + (bww - ww) * 0.5f, hy = by + (bh2 - hh) * 0.5f - u;
+        int sch = dialogue_scheme();
+        if (sch != DLG_KBM) {
+            int b = PS_B, style = dlg_pad_style(sch);
+            fill(hx, hy, hh, hh, 0xFF1C1E52u, A, hh * 0.5f);
+            fill(hx + hh * 0.08f, hy + hh * 0.08f, hh * 0.84f, hh * 0.84f, 0xFF3A3E9Au, A, hh * 0.42f);
+            const char *lab = padbind_button_name(b, style); float px = hh * 0.6f / 16.0f;
+            draw_text(hx + (hh - text_width(lab, px)) * 0.5f, hy + (hh - 14 * px) * 0.5f - px, px, lab, 0xFFFFFFFFu, A);
+            hx += hh + hh * 0.3f;
+        } else hx += menu_chip(hx, hy, hh, "Esc", 1) + hh * 0.3f;
+        float px = u * 13.5f / 14.0f;
+        text_rim(hx, by + (bh2 - 14 * px) * 0.5f - px * 1.5f, px, "Back", st->back, st->back_rim, A);
+        if (close_box) *close_box = (MenuBox){bx, by, bww, bh2};
+    }
+    /* the left's free room: a save state's picture on the Game page, else the key hints */
+    if (v->pic_caption) {
+        float pw = tw - 8, ph2 = v->pic ? pw * v->ph / v->pw : pw * 9 / 16, px0 = UX(tx + 4), py0 = UY(ty0 + v->ntabs * tstep + 4);
+        float room = 312 - 18 - (ty0 + v->ntabs * tstep + 4), lim = room < 72 ? room : 72;   /* (clear of Back, caption under it) */
+        if (lim < 20) lim = 20;
+        if (ph2 > lim) { pw *= lim / ph2; ph2 = lim; px0 = UX(tx + (tw - pw) * 0.5f); }
+        fill(px0 - u * 2, py0 - u * 2, (pw + 4) * u, (ph2 + 4) * u, 0xFF3A2406u, A, u * 2);
+        if (v->pic) blit(v->pic, v->pw, v->ph, 0, 0, v->pw, v->ph, px0, py0, pw * u, ph2 * u, A, 0, 0, 0);
+        else {
+            fill(px0, py0, pw * u, ph2 * u, 0xFFE9C97Au, A, 0);
+            text_in(px0, py0, pw * u, ph2 * u, u * 11 / 14.0f, "Empty", 0xFF8A5A14u, 0, 1, A);
+        }
+        text_in(px0, py0 + ph2 * u + u * 2, pw * u, 14 * u, u * 10 / 14.0f, v->pic_caption, st->hint, st->hint_rim, 1, A);
+    } else {
+        int kbm = dialogue_scheme() == DLG_KBM, ps = dialogue_scheme() == DLG_PS;
+        const char *tabs = kbm ? "Q / E" : ps ? "L1 / R1" : dialogue_scheme() == DLG_NS ? "L / R" : "LB / RB";
+        float hh = 15 * u, hx = UX(tx + 6), hy = UY(ty0 + v->ntabs * tstep + 8);
+        skin_hint(hx, hy, hh, -1, kbm ? "Arrows" : "D-pad", "Choose", 1, A); hy += hh + 6 * u;
+        skin_hint(hx, hy, hh, -1, tabs, "Page", 1, A); hy += hh + 6 * u;
+        skin_hint(hx, hy, hh, 0, "Enter", "Select", 1, A);
+    }
+    /* the board and its header */
+    float BX = 188, BY = 24, BW = 438, BH = 260;
+    art_nine(pc[MA_BOARD], UX(BX), UY(BY), BW * u, BH * u, u, A);
+    {   float hw = 140, hh = 32, hx = BX + (BW - hw) * 0.5f, hy = 4;
+        art_nine(pc[MA_HEADER], UX(hx), UY(hy), hw * u, hh * u, u, A);
+        text_in(UX(hx + 16), UY(hy - 1), (hw - 32) * u, hh * u, u * 17 / 14.0f, "Settings", st->title, st->title_rim, 1, A);
+    }
+    /* the rows */
+    float rx = BX + 16, nw = 186, ax = rx + nw + 6, aw = 13, vx = ax + aw + 3, vw = 150, ax2 = vx + vw + 3, sx = ax2 + aw + 10;
+    float ry = BY + 22, rh = 22, rstep = 26, room = BH - 40;
+    int nshow = (int)((room + (rstep - rh)) / rstep), first = 0;
+    if (nshow > v->nrows) nshow = v->nrows;
+    {   static int s_first, s_tab = -1;
+        if (v->tab != s_tab) { s_tab = v->tab; s_first = 0; }
+        if (nshow < v->nrows) {
+            int c = v->cursor >= 0 && v->cursor < v->nrows ? v->cursor : s_first;
+            if (c < s_first) s_first = c;
+            if (c > s_first + nshow - 1) s_first = c - nshow + 1;
+            if (s_first > v->nrows - nshow) s_first = v->nrows - nshow;
+            if (s_first < 0) s_first = 0;
+            first = s_first;
+        } else s_first = 0;
+    }
+    float rp = u * 12.5f / 14.0f;
+    memset(g_menu_slider, 0, sizeof g_menu_slider);
+    if (row_boxes) for (int i = 0; i < v->nrows; i++) row_boxes[i] = (MenuBox){0, 0, 0, 0};
+    for (int i = first; i < first + nshow && i < v->nrows; i++) {
+        const MenuRow *row = &v->rows[i];
+        float y = ry + (i - first) * rstep;
+        int sel = i == v->cursor;
+        u32 band = sel ? st->band_sel : st->band;
+        if (band >> 24) fill(UX(rx - 4), UY(y - 2), (ax2 + aw - rx + 8) * u, (rh + 4) * u, band | 0xFF000000u, A * (int)(band >> 24) / 255, u * 3);
+        u32 lf = sel ? st->label_sel : st->label, lr = sel ? st->label_sel_rim : st->label_rim;
+        if (!row->value[0]) {   /* a button: one strip across */
+            art_nine(pc[MA_STRIP], UX(ax), UY(y), (ax2 + aw - ax) * u, rh * u, u * 0.8f, A);
+            text_in(UX(ax + 8), UY(y), (ax2 + aw - ax - 16) * u, rh * u, rp, row->label, st->value, st->value_rim, 1, A);
+        } else {
+            text_in(UX(rx + 6), UY(y), (nw - 8) * u, rh * u, rp, row->label, lf, lr, 0, A);
+            art_nine(pc[MA_STRIP], UX(vx), UY(y), vw * u, rh * u, u * 0.8f, A);
+            if (row->slider >= 0) {
+                float valw = 34, tx0 = vx + 10, tw2 = vw - valw - 24, cyy = y + rh * 0.5f, f = row->slider / 100.0f;
+                float th2 = 5, kr = 6;
+                fill(UX(tx0), UY(cyy - th2 * 0.5f), tw2 * u, th2 * u, 0xFF4A2A06u, A, th2 * u * 0.5f);
+                if (f > 0) fill(UX(tx0), UY(cyy - th2 * 0.5f), tw2 * f * u, th2 * u, 0xFF8FD03Cu, A, th2 * u * 0.5f);
+                float kx = tx0 + tw2 * f;
+                fill(UX(kx - kr), UY(cyy - kr), kr * 2 * u, kr * 2 * u, 0xFF3A2406u, A, kr * u);
+                fill(UX(kx - kr * 0.7f), UY(cyy - kr * 0.7f), kr * 1.4f * u, kr * 1.4f * u, 0xFFFFF070u, A, kr * 0.7f * u);
+                text_in(UX(vx + vw - valw - 6), UY(y), valw * u, rh * u, rp, row->value, st->value, st->value_rim, 1, A);
+                g_menu_slider[i] = (MenuBox){UX(tx0), UY(y), tw2 * u, rh * u};
+            } else text_in(UX(vx + 6), UY(y), (vw - 12) * u, rh * u, rp, row->value, st->value, st->value_rim, 1, A);
+            if (row->arrows || row->slider >= 0) {
+                const MenuPic *l = sel ? pc[MA_ARROW_LS] : pc[MA_ARROW_L], *r = sel ? pc[MA_ARROW_RS] : pc[MA_ARROW_R];
+                float ah = rh * 0.86f;
+                art_pic(l, UX(ax), UY(y + (rh - ah) * 0.5f), ah * u, A);
+                g_menu_larrow[i] = (MenuBox){UX(ax - 2), UY(y), (aw + 4) * u, rh * u};
+                art_pic(r, UX(ax2), UY(y + (rh - ah) * 0.5f), ah * u, A);
+            }
+        }
+        if (sel) {   /* the pointer, bobbing at the row's left */
+            const MenuPic *p = pc[MA_POINTER];
+            float ph = rh * st->pointer_h, pw = ph * p->w / p->h, bob = sinf((float)g_frames * 0.12f) * 1.5f;
+            art_pic(p, UX(rx - pw - 2 + bob), UY(y + (rh - ph) * 0.5f), ph * u, A);
+        }
+        if (row_boxes) row_boxes[i] = (MenuBox){UX(rx), UY(y), (ax2 + aw - rx) * u, rh * u};
+    }
+    /* the scroll bar */
+    {   float bt = ry, bb = ry + nshow * rstep - (rstep - rh), bsz = 15;
+        int can = nshow < v->nrows, Ag = can ? A : A * 2 / 5;
+        const MenuPic *up = pc[MA_SCROLL_UP], *dn = pc[MA_SCROLL_DN];
+        art_pic(up, UX(sx), UY(bt), bsz * u, Ag);
+        art_pic(dn, UX(sx), UY(bb - bsz), bsz * u, Ag);
+        float cx = sx + bsz * up->w / up->h * 0.5f, t0 = bt + bsz + 3, t1 = bb - bsz - 3;
+        fill(UX(cx - 1), UY(t0), 2 * u, (t1 - t0) * u, st->track, Ag, u);
+        if (t1 - t0 > 10) {
+            float frac = can ? (float)nshow / v->nrows : 1, tl = (t1 - t0) * frac; if (tl < 12) tl = 12;
+            float pos = can ? (float)first / (v->nrows - nshow) : 0, tyy = t0 + (t1 - t0 - tl) * pos;
+            art_nine(pc[MA_THUMB], UX(cx - 6), UY(tyy), 12 * u, tl * u, u * 0.6f, Ag);
+        }
+    }
+    /* the help plaque along the bottom */
+    {   float hx = 186, hy = 292, hw = 442, hh = 62;
+        art_nine(pc[MA_HELP], UX(hx), UY(hy), hw * u, hh * u, u, A);
+        const MenuPic *ic = pc[MA_HELPICON];
+        float ih = 18, iw = ih * ic->w / ic->h, bob = sinf((float)g_frames * 0.08f) * 1.2f;
+        art_pic(ic, UX(hx + 12), UY(hy + 8 + bob), ih * u, A);
+        if (v->cursor >= 0 && v->cursor < v->nrows) {
+            const MenuRow *row = &v->rows[v->cursor];
+            float tx2 = hx + 12 + iw + 10, maxw = (hx + hw - 12 - tx2) * u, np = u * 12 / 14.0f, hp = u * 10.5f / 14.0f;
+            text_in(UX(tx2), UY(hy + 5), maxw, 16 * u, np, row->label, st->help_title, 0, 0, A);
+            if (row->help) {
+                char ln[4][200]; int nl = 0;
+                for (int pass = 0; pass < 6; pass++) { nl = wrap_lines(tr(row->help), hp, maxw, ln, 2); if (nl > 0) break; hp *= 0.9f; }
+                if (nl < 0) nl = -nl;
+                for (int q = 0; q < nl; q++) draw_text(UX(tx2), UY(hy + 22) + q * hp * 14 * 1.35f, hp, ln[q], st->help, A);
+            }
+        }
+    }
+#undef UX
+#undef UY
+    return 1;
+}
 void single_menu_draw(u32 *buf, int w, int h_full, const u32 *backdrop, int bw, int bh, const MenuView *v,
                       MenuBox *tab_boxes, MenuBox *row_boxes, MenuBox *close_box) {
     u32 *sc = g_canvas; int sw = g_cw, sh = g_ch;
     g_canvas = buf; g_cw = w; g_ch = h_full;
+    memset(g_menu_larrow, 0, sizeof g_menu_larrow);
+    {   static int env = -2; if (env == -2) { const char *e = getenv("PH_MENULOOK"); env = e ? atoi(e) : -1; }   /* (tests: 0 game, 1 plain) */
+        if (env >= 0) g_menu_look = env;
+        if (!g_menu_look && !v->peek && menuart_load() && skin_draw(w, h_full, backdrop, bw, bh, v, tab_boxes, row_boxes, close_box)) {
+            g_canvas = sc; g_cw = sw; g_ch = sh; return; } }
     float ap = v->appear < 0 ? 0 : v->appear > 1 ? 1 : v->appear;
     /* PREVIEW (v->peek: the corner map's size is being chosen): the board shrinks to the left
      * and the picture behind it is shown sharp, with the corner map where and as big as it
@@ -4752,26 +5755,44 @@ void single_menu_draw(u32 *buf, int w, int h_full, const u32 *backdrop, int bw, 
         float cp = h * 0.026f / 14.0f;
         draw_text(px + (pw - text_width(v->pic_caption, cp)) * 0.5f, py + ph + h * 0.018f, cp, v->pic_caption, 0xFF6E5638u, A);
     }
-    /* many rows: a little smaller, so they end above the help line; more than ten: ten at a time, the list follows the cursor */
-    enum { MENU_SHOWN = 10 };
-    static int top; int shown = v->nrows < MENU_SHOWN ? v->nrows : MENU_SHOWN;
-    float room = (Y + H - h * 0.19f) - ry;
-    if (shown > 0 && shown * (rh + rgap) > room) rh = room / shown - rgap;
-    if (v->cursor < top) top = v->cursor;
-    if (v->cursor >= top + shown) top = v->cursor - shown + 1;
-    if (top > v->nrows - shown) top = v->nrows - shown;
-    if (top < 0) top = 0;
-    if (shown < v->nrows) {   /* where in the list: a bar at the right */
-        float bx = rx + rw + W * 0.018f, bh_ = shown * (rh + rgap) - rgap, bw_ = h * 0.007f;
-        fill(bx, ry, bw_, bh_, 0xFFDCC893u, A, bw_ * 0.5f);
-        fill(bx, ry + bh_ * top / v->nrows, bw_, bh_ * shown / v->nrows, 0xFF8E5C34u, A, bw_ * 0.5f);
+    /* many rows: smaller, so they end above the help line, but not below a size that reads on a TV at 720p; past that the
+     * list scrolls (with the selection, the arrows or the mouse wheel), with marks above and below where more rows are.
+     * (The Display page shrank to text a few pixels high: 2026-12-19) */
+    int first = 0, nshow = v->nrows;
+    {   static int s_first, s_tab = -1;
+        float room = (Y + H - h * 0.19f) - ry, rmin = h * 0.044f;   /* (eight rows fit: the Controls page doesn't scroll) */
+        if (v->nrows > 0 && v->nrows * (rh + rgap) > room) {
+            rh = room / v->nrows - rgap;
+            if (rh < rmin) {
+                rh = rmin; nshow = (int)((room + rgap) / (rh + rgap)); if (nshow < 3) nshow = 3;
+                if (v->tab != s_tab) { s_tab = v->tab; s_first = 0; }
+                int c = v->cursor >= 0 && v->cursor < v->nrows ? v->cursor : s_first;
+                if (c < s_first) s_first = c;                    /* (just enough to show the selection: a mouse resting on */
+                if (c > s_first + nshow - 1) s_first = c - nshow + 1;   /* the last row shown mustn't keep the list moving) */
+                if (s_first > v->nrows - nshow) s_first = v->nrows - nshow;
+                if (s_first < 0) s_first = 0;
+                first = s_first;
+            }
+        }
     }
     float rp = (rh < h * 0.068f ? h * 0.068f * 0.52f + (rh - h * 0.068f) * 0.4f : rh * 0.52f) / 14.0f;
     memset(g_menu_slider, 0, sizeof g_menu_slider);
-    for (int i = 0; i < v->nrows; i++) {
+    if (row_boxes) for (int i = 0; i < v->nrows; i++) row_boxes[i] = (MenuBox){0, 0, 0, 0};   /* (rows scrolled away: no box) */
+    if (nshow < v->nrows) {   /* the marks: a small arrow above and below where the list goes on */
+        float aw = rh * 0.22f, cx = rx + rw * 0.5f;
+        for (int up = 0; up < 2; up++) {
+            int more = up ? first > 0 : first + nshow < v->nrows;
+            if (!more) continue;
+            float yy = up ? ry - rgap - aw * 0.9f : ry + nshow * (rh + rgap) + aw * 0.15f;
+            for (int k = 0; k < 4; k++) {   /* a triangle from four bars */
+                float bw = aw * (up ? 0.5f + k : 4 - k) * 0.5f, by = yy + k * aw * 0.22f;
+                fill(cx - bw * 0.5f, by, bw, aw * 0.22f, 0xFF7A5230u, A, 0);
+            }
+        }
+    }
+    for (int i = first; i < first + nshow && i < v->nrows; i++) {
         const MenuRow *row = &v->rows[i];
-        if (i < top || i >= top + shown) { if (row_boxes) row_boxes[i] = (MenuBox){0}; continue; }
-        float y = ry + (i - top) * (rh + rgap);
+        float y = ry + (i - first) * (rh + rgap);
         int sel = i == v->cursor;
         if (sel) { fill(rx, y, rw, rh, 0xFFE6CF96u, A, rh * 0.25f); focus_ring(rx, y, rw, rh, h * 0.004f); }
         else if (i & 1) fill(rx, y, rw, rh, 0xFFEADAB2u, A / 2, rh * 0.25f);

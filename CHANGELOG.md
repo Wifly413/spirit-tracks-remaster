@@ -1,5 +1,275 @@
 # Changelog
 
+## v0.9.7: train customization on one screen, smoother menus, a better train cannon and fixes
+
+Save states made by 0.9.6 still load.
+
+**Train boards: Alfonzo's Arrange Cars and Linebeck's Purchase Car on one screen.** On the DS these split the train,
+the speaker and the choices across both screens, a page at a time. Each is now one board built from the game's own
+pieces (read from your game file) and the cars' own 3D models:
+- **Arrange Cars (Alfonzo, Aboda):** your whole train on the Collection's parchment with the chosen kind of car glowing,
+  a card with the car's name and description, the four kinds in a row and every style of that kind on a tray (cars you
+  don't have yet as silhouettes). Choosing a style puts it on the train at once, as the game does; OK asks "Is this
+  good?", Back puts everything back.
+- **Purchase Car (Linebeck's Trading Post):** the chosen car turning in the window (a silhouette until you own it),
+  Linebeck's words, the price in the game's treasure panel with how many of each you have and need, Buy (only when you
+  have the treasures) and Quit, and the kinds as tabs over the list with its scroll bar. After buying, "Later / Yes"
+  asks whether to fit it now.
+- Keys: the stick or arrows choose, Action is OK / Buy, Roll is Back, and the item bar's and item's buttons (Q / E,
+  LB / RB) change the kind. Everything takes a click too.
+- The game still does the buying and swapping: the board works the game's own screens underneath, so your save is
+  changed exactly as on the DS.
+- On Alfonzo's tray the chosen car (the one turning) keeps its gold ring and takes a click, and turns at the same size
+  as the cars beside it.
+
+**Shops: a price not yet known shows "..."**. The board gets each ware's price from the game's own price calculation,
+which runs while the shopkeeper speaks; right after loading a save state at the counter (in a new session) the prices
+were blank until he next said something. They now show "..." until then (choosing a ware makes him speak).
+
+**Train boards: the green check marks the car on the train** (the grey swirl is gone), on Alfonzo's tray and on the
+card ("On your train"). Cars you own already show in colour.
+
+**Train boards: no glimpse of the DS screens.** Opening a board showed the game's own two screens for about 13 frames,
+and closing it for about 30, while the game changed screens. The board now stays up through those frames (its keys wait
+until the game has finished changing).
+
+**Choosing a station on the rail map:** the route is drawn from the little train icon, which was looked for at one place
+in sprite memory only; it is now also found by its picture. Each Action, look and Route press on the train and its rail
+map is noted in st-native.log (up to 150 a session), to track down presses that seem to do nothing.
+
+**Menus no longer lag with the text font on.** The Collection and its letters ran at 5-15 frames a second with Settings >
+Display > Text font on RocknRoll One: the font looked for each set of the game's letters in every picture on screen and,
+with 16 sets over 4 pictures and room to remember only 32 places, searched most pictures again every frame. It now
+remembers every place, and doesn't search again where nothing has changed. The pictures are the same as before, frame
+for frame.
+
+**Train boards: smoother.** Choosing another kind of car, a car in Linebeck's list, or opening a board froze the game for
+0.1-0.3 s: each car's picture was drawn while the game waited (8 of them for a new kind), the turning car's first picture
+too, and the text font searched the boards' own art for the game's letters. Car pictures are now drawn in the
+background ahead of time (every kind's, as soon as a board opens), the board waits for one without drawing itself again
+every frame, and the text font leaves the boards' art alone. A whole board is drawn 3-4 times faster (Linebeck's window
+light is worked out once). Also fixed: the strips in Linebeck's list read past the end of their picture, which could
+draw stray dots along their lower edges.
+
+**Starting from a launcher.** A game file handed over at start, `--game=PATH` or the variables RECOMP_GAME /
+RECOMP_BIOS7 / RECOMP_BIOS9 that RecompLauncher sets, is used before the usual places (settings.ini, the folders near
+the program). When RecompLauncher starts the game (RECOMPLAUNCHER=1), the game doesn't check for or install updates
+itself, and Settings says the launcher keeps it up to date. (The release files RecompLauncher reads come later.)
+
+**Tears of Light and keys under the hearts:** the map screen's own copies are hidden while the row is drawn. They are
+now checked again right before each picture is drawn, so when the game moves its sprites to other slots that frame the
+copy is still the one hidden, not whatever sprite took its slot.
+
+**Building on Linux from a download or clone:** GitHub keeps the build scripts without the "executable" mark, so
+`./BUILD-LINUX.sh` said "Permission denied" (and `bash player_build.sh` stopped at its own call of `build.sh`). The
+scripts now run each other through `bash`, and the instructions say `bash BUILD-LINUX.sh`.
+
+**The train no longer sticks in reverse.** While the right stick was held to look round (as when backing up), or
+even tilted a little, moving the lever did nothing: the lever's stroke carried on from the look's drag, which the
+game took as more looking. The pen now comes up first, for the lever, the track switch and the whistle, and the look
+picks up again after. **Left-handed**, the lever couldn't be moved out of reverse at all: there the game draws the
+reversed handle further in than a mirror of the right-handed one, so the port lost sight of it and ignored every push
+(D-pad and stick). The handle is now found anywhere in the gear box. Each lever push is also noted in st-native.log
+(`[train-lever]`, up to 200 a session).
+
+**The train's cannon hits more.** The ball flies to where the tap's line meets the ground, and the port tapped a
+creature 0.6 above its feet, so shots went over the boars. Creatures are now tapped just above their feet, as Phantom
+Hourglass's sea cannon does (the Target Range's signs, boards and balloons keep the old spot). On the same Forest
+Realm ride the train now ends with every heart; before, with three of eight. Near creatures are preferred over far
+ones near the middle of the view, and a press while a ball is still flying is kept and fired as soon as the cannon is
+ready (it was lost).
+
+**A lighter file screen.** Its wooden board is drawn once and kept, not rebuilt from dozens of scaled strips every
+frame: about 40% less drawing time there.
+
+**Pictures stuck for seconds with the text font and the xBR / HQ 2D filter (both games).** With Settings > Display >
+Text font on and the 2D filter's style xBR 4x or HQ4x, a picture with letters in it was only redrawn when its letters
+moved: on the file screen Adventure and Battle took seconds to appear after Start, the sword stopped mid-swing and
+Erase stayed half off the bottom. The enlarged picture is now redrawn whenever anything in it changes.
+
+**The file screen's frieze wraps round** as on the DS: it is two layers, and the second (the part that has come round)
+was left out, so one piece slid off into the ornament behind it.
+
+**Fixes from the release review.** A rare crash on Alfonzo's board when the window's size changed while a new train
+was being drawn (the old picture was freed while still on screen); a cannon press kept on the train could fire much
+later, after a station or the rail map; the tears and keys under the hearts (and Phantom Hourglass's item counts) could
+show for a frame when the game moved its sprites; the train board drew itself whole on every tap the port made for you;
+after loading an older save state, the text font could leave some messages in the DS's letters for minutes; a car
+picture that couldn't be drawn no longer keeps the board redrawing.
+
+**Sun shadows reach 60 units from the camera** (40 on the train): what is near casts and takes shadows, the sky and far
+scenery don't. The sky in this game is real geometry, and it took the long shadows of near things as dark wedges across
+it (seen in the opening and on the title screen); on the train the shadow map, fitted out to the horizon, was coarse.
+Towns and rooms lie well within the reach (Aboda's whole view is within 40).
+
+## v0.9.6: the settings menu in the game's own look, languages, left-handed play and steadier shadows
+
+**Save states made by 0.9.5 won't load in this version** (a change in the 3D engine's core, for the shadows
+below). Your game's own save carries over as always.
+
+**The settings menu in the game's own look.** The menu is now built from Spirit Tracks' own Options and file screen:
+the wood Options board with its yellow arrows (orange on the chosen setting), the file screen's bars as the pages, the
+sword pointing at what is chosen, the Collection's scroll bar, a file's parchment plaque for each setting's help, and
+the file screen's green pattern behind. The pieces are read from your own game file when the menu first opens; nothing
+of the game ships with the program. Settings > Game > Menu look switches back to the plain menu. A click on a setting's
+left arrow steps it back. A changed or damaged game file can't crash the menu: any piece that doesn't read right
+gives the plain menu.
+
+**Sun shadows** (Settings > Display, off by default)
+- **No more shadows jumping at the picture's edges.** Things just off the picture (a house's roof above the top, a wall
+  past the side) cast no shadow, because the 3D engine drops whatever is wholly outside the view, and the game itself
+  stops drawing people and objects past the sides. As the camera moved, their parts came and went, so shadows near the
+  edges changed shape (seen walking around Castle Town). They are now kept for the shadows only, and with shadows on the
+  game draws things a little past each side too.
+- **The shadow map changes size less often.** It used to resize whenever what was in view grew or shrank a little,
+  moving every shadow edge slightly; now it grows when needed and shrinks only after a few seconds.
+
+**Shops**
+- **"Continue" shows while the shopkeeper hands over what you bought.** In Whittleton's and Papuchia's shops the board
+  showed Buy / Put back under "You got 10 prize postcards!" (pressing Action only moved the talk on, so nothing was
+  bought twice). The game's page arrow is found the same way in every shop now. Whittleton's and Papuchia's shops were
+  checked by buttons: the board, the list, a purchase, a refused one ("You can't carry any more") and leaving.
+- **The shop board shows the game's own rupee** for your wallet and the prices, instead of a drawn one.
+
+**Speed**
+- **The file screen runs faster.** The gold selection ring round a file was the slowest thing on that screen (it worked
+  out every pixel of the panel five times a frame); it now skips the flat inside. The new text font also looks for the
+  game's letters less often while they keep changing.
+- **Very slow frames are written to st-native.log** (any frame over half a second, with where its time went, how much of
+  it the port was actually working, and how many times the PC had to read memory back from disk), so a freeze can be
+  tracked down from the log.
+
+**Left-handed play**
+- **The train works with a left-handed save.** The game moves the train's lever, whistle cord and buttons to the other
+  side when you choose Left Hand in its Options; the port's train keys and buttons now follow them there (before, the
+  lever and whistle did nothing and Route opened the menu bar), and the corner map moves to the right side.
+
+**Languages** (Settings > Game > Language)
+- **Play in English, French or Spanish.** The North American cartridge holds all three; the port used to always pick
+  English. "Automatic" follows your computer's language. Choose one and press Enter: the game restarts at the title in
+  that language (your saves are the same in every language). A language chosen but not taken with Enter is forgotten
+  when the menu closes (from the Phantom Hourglass port).
+- **The game's text about the touch screen and stylus is rewritten in French and Spanish too**, with your keys and
+  buttons named in that language. The port's own menus are still in English.
+
+**Controls**
+- **Train keys and buttons** (Settings > Controls > Train keys / Train buttons): give the train its own keys and pad
+  buttons for speed up, slow down, left, right, whistle, cannon and the route map. Unset ones work as on foot, as before.
+- **Item button: Hold or Toggle** (Settings > Gameplay): with Toggle, one press takes out the held item's aim and the next
+  press puts it away, instead of holding the button down.
+- **Dizziness: As on the DS or Off** (Settings > Gameplay, from the Phantom Hourglass port): about seven rolls or spin
+  attacks in a row leave Link dazed with stars for a few seconds. Off lets him roll and spin as long as you like.
+- **Aim speed: Slow, Normal or Fast** (Settings > Gameplay) for the aiming reticle of the boomerang, bow, whip and others.
+- **Answers can't be chosen by accident.** When the game asks a question, the answer button now has to be let go for a
+  moment first, so pressing through a conversation no longer picks an answer you didn't read.
+
+**Display**
+- **Long settings pages scroll** instead of shrinking their text (the Display page's text had become a few pixels high
+  at 720p). A scroll bar shows where you are; the arrows, the stick and the mouse wheel move through it.
+- **The Display page's last settings are back.** A page could hold only 16 settings, so the Display page's last ones
+  (texture pack, saving textures, the frame counter, two-screen scenes, V-sync) never showed; v0.9.5 already missed
+  most of them. All 21 show now.
+- **Cutscene focus** (Settings > Display, off by default): in cutscenes, things far behind the nearest people blur a
+  little, like a camera's focus.
+
+**Reporting a problem**
+- **Settings > Game > Report a bug** saves a report file with the port's version, your game's version, your settings and
+  the end of the log (with your folder names and your user name taken out, also on other drives), opens its folder, and
+  opens the bug form on GitHub with the version and computer filled in. Attach the file to the form. On Linux the folder
+  opens even when its name has an apostrophe in it.
+
+**For developers**
+- **Developer > Inspector** shows where you are (scene, room, entrance), Link's position, hearts, rupees, held item, keys,
+  and which story flags changed since entering the area.
+- **Developer > Go to any scene** lists every area by name.
+- **tools/ci_check.sh** builds the port without the game (to catch build errors) and checks the Python tools and
+  dialogue rules; `dot-github/workflows/checks.yml` runs it on GitHub for every push.
+- **tools/dialogue/dlgtool.py --no-rom** checks the dialogue rules' syntax without a ROM.
+
+## v0.9.5: a shop board, Phantom Zelda's talk and switches, the Spirit Flute and steadier shadows
+
+Save states from 0.9.4 still load (only the port's own button and picture code changed).
+
+**The Spirit Flute**
+- **Notes land on the middle of each pipe.** The mouthpiece's line stood on the edge between two pipes, so a held note
+  could slip to the pipe next to it. The pen now goes where the chosen pipe sits right under the line, measured from
+  the game's own picture, and the note is blown only once the pipe has stopped there.
+- **The flute screen is widescreen and at your resolution.** It showed the DS's 4:3 picture at the DS's size. Link
+  playing is now drawn like the rest of the game: wide, with the 3D at the resolution you chose.
+- **"Put away" shows on the flute screen** with your Menu button, beside the notes.
+- **The notes' legend goes away with the flute.** It stayed on screen after the flute was put away.
+
+**Phantom Zelda**
+- **Zelda talks to other Phantoms.** While she has the stick, a "Talk" prompt shows over a Phantom near her, and Action
+  makes her walk over and talk to it, as drawing her line to it does on the DS (she distracts them, and some give hints).
+  A Wrecker Phantom can't talk, as on the DS. It also works right after loading a save state.
+- **"Hit" shows by crystal switches after loading a save state.** With Zelda in a Phantom whose kind the floor no longer
+  knew (after a save state's load or a stair), Action had nothing to offer by a crystal switch. It now shows "Hit", and
+  she walks over and strikes it.
+
+**Text font**
+- **RocknRoll One shows while the text is still typing.** The game's DS letters showed until a page had finished
+  typing, then turned into the new font.
+- **No DS letters on a page's first frames.** As a page began, its first letters could show in the DS font for a frame
+  or two before the new font took their place.
+
+**The top screen in conversations**
+- **When a character points you to the top screen, it is shown.** Some lines ("Look, my dear. The closest one is
+  here...", "South of the Forest Temple is a sanctuary...") show a picture on the DS's top screen, such as the realm
+  map with an arrow. The picture now appears framed at the top right while those lines are up, and fades when the
+  conversation moves on.
+
+**The rail map**
+- **The rail map's first lesson can be read before you plan a route.** The lesson's pages showed over a map that already
+  took your input, so the pages couldn't be turned with buttons. The map now waits until the lesson is over, and its
+  key legend stays hidden meanwhile.
+
+**Shops: a shop board of the port's own**
+- **The shop is now a board, as in the Phantom Hourglass port, built from the game's own data:** the shopkeeper,
+  what they say (the game's words, with the price filled in, in the game's font or the text font you chose), and a
+  list of the wares, each with its own 3D model from your game files, its name in the game's words and its price
+  as the game works it out. Your wallet is at the bottom. Up and down go through the list, Action picks a ware
+  and then buys it, B puts it back or leaves, and the mouse can click any of it. Purchases go through the game's
+  own shop as before.
+- **The highlighted ware turns, and a picked ware comes forward.** The ware under the cursor turns slowly in its row;
+  picking it brings it forward over the list, enlarged and still turning, with its name and price under it, and
+  putting it back sends it home (the cursor stays on it). The enlarged pictures are drawn in the background while a
+  ware is highlighted, so the game doesn't stutter.
+- **The board opens straight away.** For about a third of a second after talking to the shopkeeper, the game's own
+  view of the counter from above showed before the board. The board now shows from the first frame, its list filling
+  in as the wares appear.
+- **A picked ware is sharp from its first frame.** The enlarged ware could show a blurry, enlarged copy of its small
+  picture the first time it was picked. Only full-size pictures are shown now.
+- **The Ruto Crown's model is no longer flattened.** Some joints of the game's models were turned the wrong way when
+  their pictures were drawn, which squashed the crown.
+- **Item pictures draw about nine times faster at large sizes** (their dark outline). They look exactly the same.
+- **Wares could only be chosen with the mouse, and only by clicking well above where they were drawn.** Fixed by the
+  board; where the board isn't used, the counter is now shown at the DS's framing, so clicks land on the wares,
+  and the wares are focus targets for the D-pad.
+
+**The Lokomo duets**
+- **The flute lesson is shown and can be read with buttons.** Before a duet the Lokomo teaches you the Spirit Flute in
+  a text box on the touch screen, which the flute's view left out, and the pen held on the pipes kept the page from
+  turning: the lesson couldn't be read or passed without the mouse. The box now shows at the foot of the picture and
+  Action (or B) turns its page.
+- **The key row no longer covers the song's notes.** In a duet the row of pipe keys moves below the staff.
+- **Notes play sooner after their key, and always after the same delay.** A key press now takes the pipe straight
+  to the mouthpiece, so the note sounds about a sixth of a second after the press whichever pipe it is (it took up to a
+  third of a second for far pipes before). This matters for keeping time in a duet.
+
+**Sun shadows** (Settings > Display; off by default)
+- **Steadier shadow edges.** The shadow map was fitted afresh every frame to whatever was in view, so its size and
+  grid changed with every camera step and object that came or went, and shadow edges could crawl and flicker (seen
+  by the train in the Tower of Spirits). The map now keeps its size until the scene needs another, moves in whole
+  steps of its own grid, holds its depth range steady, and is offset so surfaces don't shadow themselves.
+- **Things at the picture's edge cast their whole shadow.** A thing partly out of view used to cast only the shadow
+  of its visible part, so the shadow changed shape as the camera moved.
+- **Shadows stay put when the camera turns.** The sun shone from a fixed direction on the screen, so wherever the camera
+  turns (the Tower of Spirits' hall, as you walk round the train) every shadow swung round with it. The sun now keeps
+  its direction in the world; with the usual camera the shadows look exactly as before.
+- **Lights and see-through things take no shadow.** Glows, light beams and see-through surfaces were darkened too, so
+  the glowing light below the Tower's rim had shadows across it.
+
 ## v0.9.4: remastered looks, a new text font, train speed and a wider view
 
 **Save states made by 0.9.3 won't load in this version** (the new Text font needs a hook in the game's own code).

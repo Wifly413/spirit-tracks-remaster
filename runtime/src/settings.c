@@ -42,8 +42,9 @@ void settings_load(void) {
     extern int g_control;
     if (g_loaded) return;
     g_loaded = 1;
-    if (g_control) return;
-    snprintf(g_path, sizeof g_path, "%ssettings.ini", exe_dir());
+    if (g_control && !getenv("PH_CONTROL_SETTINGS")) return;   /* (tests: PH_CONTROL_SETTINGS=FILE reads a player's settings, read only) */
+    if (g_control) snprintf(g_path, sizeof g_path, "%s", getenv("PH_CONTROL_SETTINGS"));
+    else snprintf(g_path, sizeof g_path, "%ssettings.ini", exe_dir());
     FILE *f = fopen(g_path, "r");
     if (!f) return;
     char line[700];
@@ -88,6 +89,64 @@ void setting_set(const char *key, const char *val) {
 }
 void setting_set_int(const char *key, int v) { char b[16]; snprintf(b, sizeof b, "%d", v); setting_set(key, b); }
 
+/* The language the game starts in: the DS's own language setting (user settings at 027FFC80 +0x64, bits 0-2), by which
+ * the cartridge picks its text: 1 English, 2 French, 3 German, 4 Italian, 5 Spanish. (The European cartridges carry the
+ * five; the USA ones English, French and Spanish.) Settings > Gameplay > Language, "language" in settings.ini (auto, en,
+ * fr, de, it, es; also the English names); 0 automatic: the computer's own language. It takes effect the next time the
+ * game starts. ST_LANG or PH_LANGUAGE for test runs. */
+int g_language_boot = -1;   /* 0 Automatic, 1..5 as the DS numbers them: the one this run started with */
+static const char k_lang_keys[6][5] = {"auto", "en", "fr", "de", "it", "es"};
+const char *language_setting_name(int i) { return k_lang_keys[i < 0 || i > 5 ? 0 : i]; }
+static int language_parse(const char *v) {
+    static const char full[6][10] = {"Automatic", "English", "French", "German", "Italian", "Spanish"};
+    if (!v || !*v) return -1;
+    if (*v >= '0' && *v <= '5' && !v[1]) return *v - '0';
+    for (int i = 0; i < 6; i++) if (!strcmp(v, full[i]) || !strncmp(v, k_lang_keys[i], i ? 2 : 4)) return i;
+    return -1;
+}
+int language_choice(void) {
+    extern int g_control;
+    int v = language_parse(getenv("ST_LANG"));
+    if (v < 0) v = language_parse(getenv("PH_LANGUAGE"));
+    if (v < 0) v = language_parse(setting_get("language", ""));
+    return v < 0 ? g_control != 0 : v;   /* (tests: English unless told) */
+}
+int os_language(void) {   /* the computer's language, as the DS numbers it (English when the game hasn't it) */
+#ifdef _WIN32
+    switch (GetUserDefaultUILanguage() & 0x3FF) {
+    case LANG_FRENCH: return 2;
+    case LANG_GERMAN: return 3;
+    case LANG_ITALIAN: return 4;
+    case LANG_SPANISH: return 5;
+    }
+#else
+    const char *k[] = {"LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"};
+    for (int i = 0; i < 4; i++) {
+        const char *v = getenv(k[i]);
+        if (!v || !*v || !strcmp(v, "C") || !strcmp(v, "POSIX")) continue;
+        for (int l = 1; l < 6; l++) if (!strncmp(v, k_lang_keys[l], 2)) return l;
+        return 1;
+    }
+#endif
+    return 1;
+}
+int language_ds(void) {   /* the DS's language number for the boot (and the menu's "after restart") */
+    if (g_language_boot < 0) g_language_boot = language_choice();
+    return g_language_boot ? g_language_boot : os_language();
+}
+int settings_language(void) { return language_ds(); }
+const char *language_dir(void) {   /* the folder of the cartridge with that language's messages and menus */
+    static const char *const k[] = {"English", "French", "German", "Italian", "Spanish"};
+    return k[language_ds() - 1];
+}
+
+/* Spirit Tracks' item button (Settings > Gameplay): hold to aim (0) or a press to ready it and the next to use it
+ * (1, Toggle); the aimed reticle's speed with the stick (0 slow, 1 normal, 2 fast) */
+int g_item_toggle, g_aim_speed = 1;
+/* the shops' counter and the train cars' screens: 0 the game's own, as on the DS (this remaster's default: the same game,
+ * sharper); 1 the port's boards, all on one screen */
+int g_boards;
+
 /* starting the program again (a new save profile): the same command line */
 int g_saved_argc; char **g_saved_argv;
 /* Spirit Tracks' Music / Sound effects volumes, 0..100 (st_sound.c; kept here, outside the save states) */
@@ -107,25 +166,3 @@ void program_restart(void) {
 #endif
 }
 
-/* the DS's language, as its firmware numbers them (the game picks its text by it): the "language" setting, else the
- * system's. Test runs (--control) stay in English unless ST_LANG says otherwise, so they don't depend on the PC. */
-int settings_language(void) {
-    static const char *const k[] = {"en", "fr", "de", "it", "es"};
-    extern int g_control;
-    const char *s = getenv("ST_LANG");
-    if (!s) s = setting_get("language", "");
-    for (int i = 0; i < 5; i++) if (!strncmp(s, k[i], 2)) return i + 1;
-    if (g_control) return 1;
-#ifdef _WIN32
-    switch (GetUserDefaultUILanguage() & 0x3FF) {
-    case LANG_FRENCH: return 2;
-    case LANG_GERMAN: return 3;
-    case LANG_ITALIAN: return 4;
-    case LANG_SPANISH: return 5;
-    }
-#else
-    s = getenv("LANG");
-    if (s) for (int i = 0; i < 5; i++) if (!strncmp(s, k[i], 2)) return i + 1;
-#endif
-    return 1;
-}

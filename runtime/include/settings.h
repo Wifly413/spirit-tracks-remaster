@@ -6,12 +6,13 @@ const char *exe_dir(void);                 /* with a trailing separator */
 void settings_load(void);
 void settings_save(void);
 const char *setting_get(const char *key, const char *dflt);
+const char *language_dir(void);   /* "Spanish": the cartridge's folder of the game's language */
 int setting_int(const char *key, int dflt);
 void setting_set(const char *key, const char *val);
 void setting_set_int(const char *key, int v);
 
 /* the settings menu (runtime/src/menu.c, drawn by single.c) */
-#define MENU_MAX_ITEMS 32
+#define MENU_MAX_ITEMS 32   /* (Spirit Tracks' Display page has 21 rows, Phantom Hourglass' more: 16 dropped the last ones) */
 typedef struct {
     const char *label;
     char value[48];      /* "" for buttons */

@@ -22,7 +22,7 @@ Está hecho sobre [ST-PC-Recomp](https://github.com/LinkFarore/ST-PC-Recomp), de
 - Los escenarios del modo multijugador se han mirado uno a uno, pero no se ha jugado ninguna partida.
 - Nadie ha jugado esta versión de principio a fin. Si ves algo raro, [cuéntalo aquí](https://github.com/Wifly413/spirit-tracks-remaster/issues/new/choose).
 - Solo funciona con la ROM europea (Rev 1) y en Windows.
-- Parte de la versión 0.9.4 de ST-PC-Recomp; lo que ha llegado después aún no está incorporado.
+- Parte de la versión 0.9.7 de ST-PC-Recomp.
 - Crearlo solo se ha probado en el PC de desarrollo.
 
 ## Cómo crearlo en tu PC
