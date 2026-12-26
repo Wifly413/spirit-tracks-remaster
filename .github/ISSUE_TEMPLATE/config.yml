@@ -1,8 +1,11 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Controls
+    url: https://github.com/Wifly413/spirit-tracks-remaster/blob/remaster/docs/CONTROLS.txt
+    about: Every key and button. Written for the original port, so skip the first section.
   - name: Controles
     url: https://github.com/Wifly413/spirit-tracks-remaster/blob/remaster/docs/CONTROLES.txt
     about: Todas las teclas y botones.
-  - name: Proyecto original (ST-PC-Recomp)
+  - name: Original project / Proyecto original (ST-PC-Recomp)
     url: https://github.com/LinkFarore/ST-PC-Recomp
-    about: La versión para PC sobre la que está hecho este remaster.
+    about: The PC version this remaster is built on. La versión para PC sobre la que está hecho este remaster.

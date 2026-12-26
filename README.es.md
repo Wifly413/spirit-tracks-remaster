@@ -4,7 +4,7 @@
 
 **El mismo juego de Nintendo DS, con el mismo dibujo y los mismos colores, en alta resolución y en tu PC.**
 
-![En desarrollo](https://img.shields.io/badge/estado-en_desarrollo-e0a030?style=flat-square)
+[![Descargar la beta 1](https://img.shields.io/badge/descargar-beta_1-e0a030?style=flat-square)](https://github.com/Wifly413/spirit-tracks-remaster/releases/latest)
 ![Windows 10 y 11](https://img.shields.io/badge/Windows-10_y_11-2f7fd1?style=flat-square)
 ![ROM europea Rev 1](https://img.shields.io/badge/ROM-Europa_Rev_1-5a6472?style=flat-square)
 [![Licencia GPL-2.0-or-later](https://img.shields.io/badge/licencia-GPL--2.0--or--later-23714a?style=flat-square)](LICENSE)
@@ -16,7 +16,7 @@
 </div>
 
 > [!IMPORTANT]
-> **Está sin terminar y necesitas tu propia copia del juego.** Se puede jugar, pero nadie lo ha probado de principio a fin. Aquí no hay una descarga lista para jugar: un programa crea el remaster en tu PC a partir de tu ROM.
+> **Está sin terminar y necesitas tu propia copia del juego.** Se puede jugar, pero nadie lo ha probado de principio a fin. La descarga no trae el juego: un programa crea el remaster en tu PC a partir de tu ROM.
 
 ## Antes y después
 
@@ -59,7 +59,7 @@ La regla del proyecto es **que se note mejor, no distinto**. Si algo cambia la f
 
 ## Cómo crearlo en tu PC
 
-1. **Descarga** el proyecto (botón **Code**, **Download ZIP**) y descomprímelo entero.
+1. **[Descarga Spirit-Tracks-Remaster.zip](https://github.com/Wifly413/spirit-tracks-remaster/releases/latest/download/Spirit-Tracks-Remaster.zip)** y descomprímelo entero.
 2. Haz doble clic en **`CREAR-REMASTER.bat`**.
 3. **Elige tu juego** y pulsa **Crear remaster**. Al terminar, pulsa **Jugar**.
 
@@ -83,7 +83,7 @@ Todo ocurre en tu PC y tu ROM no se envía a ningún sitio. En el de pruebas tar
 | **Sistema** | Windows 10 u 11 de 64 bits |
 | **Gráfica** | Compatible con Vulkan |
 | **Juego** | Tu propia ROM europea (Rev 1), sin modificar |
-| **Internet** | La primera vez, unos 280 MB contando este proyecto, y unos 110 MB más si no tienes PowerShell 7 |
+| **Internet** | La primera vez, unos 280 MB contando la descarga, y unos 110 MB más si no tienes PowerShell 7 |
 | **Disco** | 7 GB libres en el disco de Windows mientras se crea. El juego terminado ocupa 1,7 GB |
 
 El juego queda en `dist\remaster\st-remaster.exe`, o en la carpeta que elijas. **No lo compartas:** lleva código e imágenes de tu copia.

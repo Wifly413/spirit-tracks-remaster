@@ -16,6 +16,7 @@ ROMS['dcb221a89acb894503a461c2c7d4cfdad9a06b68'] = 'Europa, Rev 1'
 MEZCLA = (('realesrgan-x4plus-anime', .65), ('realesr-animevideov3', .35)); SUAVE = (('realesr-animevideov3', 1),)   # suave: donde el primer modelo inventaba trazos
 PRADO = 'cde56b1bd1b0e686'; TERRENO = 2516; SUELTAS = 490; VIA = '70fd1d0a0e140df2'; ANDEN = 'a73ab235b4b648dc'
 sys.path.insert(0, str(REMASTER)); from hilos import cuantos, libre, tarjeta
+from idioma import cuenta as recuento, tr
 HILOS = cuantos(8, .4)
 
 
@@ -24,7 +25,7 @@ VIVOS = set()   # lo que esta en marcha: si algo falla, se para todo
 
 def manda(*a, **k):
     p = subprocess.Popen([str(x) for x in a], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', **k); VIVOS.add(p); o = p.communicate()[0]; VIVOS.discard(p)
-    if p.returncode: sys.exit(f'Ha fallado {Path(str(a[1] if a[0] == sys.executable else a[0])).name}:\n{o[-1500:]}')
+    if p.returncode: sys.exit(tr('Ha fallado', 'Failed:') + f' {Path(str(a[1] if a[0] == sys.executable else a[0])).name}:\n{o[-1500:]}')
     return o
 
 
@@ -51,20 +52,20 @@ def en_partes(orden):
     P = [subprocess.Popen([str(x) for x in orden], env=e, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) for e in env]
     for p in P:
         err = p.communicate()[1]
-        if p.returncode: sys.exit('Ha fallado un paso:\n' + err[-1500:])
+        if p.returncode: sys.exit(tr('Ha fallado un paso:\n', 'A step failed:\n') + err[-1500:])
 
 
 def rom(a):
     h = hashlib.sha1()
     with open(a.rom, 'rb') as f:
         while b := f.read(1 << 20): h.update(b)
-    if h.hexdigest() not in ROMS: sys.exit('Esta ROM no es una de las probadas: ' + ', '.join(ROMS.values()) + '.')
+    if h.hexdigest() not in ROMS: sys.exit(tr('Esta ROM no es una de las probadas: ', 'This ROM is not one of the tested ones: ') + ', '.join(ROMS.values()) + '.')
     manda(a.herramientas / 'dl/dsd.exe', 'rom', 'extract', '--rom', a.rom, '--output-path', a.trabajo / 'rom')
 
 
 def originales(a):
-    print(manda(sys.executable, AQUI / 'extraer.py', a.trabajo / 'rom/files', a.trabajo / 'tex').strip().splitlines()[-1])
-    print(manda(sys.executable, AQUI / 'sueltas.py', 'saca', a.trabajo / 'rom/files', a.trabajo / 'sueltas').strip().splitlines()[-1])
+    print(recuento(manda(sys.executable, AQUI / 'extraer.py', a.trabajo / 'rom/files', a.trabajo / 'tex').strip().splitlines()[-1]))
+    print(recuento(manda(sys.executable, AQUI / 'sueltas.py', 'saca', a.trabajo / 'rom/files', a.trabajo / 'sueltas').strip().splitlines()[-1]))
 
 
 def agranda(a, de, a_donde, tandas=1):
@@ -81,7 +82,7 @@ def agranda(a, de, a_donde, tandas=1):
             with tarjeta(): manda(x / 'realesrgan-ncnn-vulkan.exe', '-i', d, '-o', a_donde / m, '-n', m, '-s', '4', '-m', x / 'models')
             if tandas > 1: time.sleep(.3)
         n = len(list((a_donde / m).glob('*.png')))
-        if n != pide: sys.exit(f'El agrandado {m} ha dejado {n} de {pide} imagenes (hace falta una tarjeta grafica con Vulkan).')
+        if n != pide: sys.exit(tr(f'El agrandado {m} ha dejado {n} de {pide} imagenes (hace falta una tarjeta grafica con Vulkan).', f'Enlarging with {m} left {n} of {pide} images (a graphics card with Vulkan is needed).'))
 
 
 def borra(a, *que):
@@ -112,14 +113,14 @@ def base(a):
     manda(sys.executable, REMASTER / 'orillas.py', sal, tex / 'orig', t / 'sin_mapa.json', '--escribe')
     manda(sys.executable, REMASTER / 'orillas_mapa.py', sal, tex / 'orig', tex / 'indice.json', t / 'repite.json', t / 'orillas')
     for f in (t / 'orillas').glob('*.png'): shutil.copyfile(f, sal / f.name)
-    borra(a, 'esc', 'orillas'); print(len(list(sal.glob('*.png'))), 'texturas en', sal)
+    borra(a, 'esc', 'orillas'); print(recuento(len(list(sal.glob('*.png'))), 'texturas en', sal))
 
 
 def nucleo(a):
     """las cuentas mas pesadas, en C; sin gcc se hacen en Python, varias veces mas despacio"""
     gcc = a.herramientas / 'gcc/mingw64/bin/gcc.exe'; d = a.trabajo / 'nucleo.dll'
     if d.exists(): return [d]
-    if not gcc.exists(): print('      sin gcc: va a tardar mucho mas'); return []
+    if not gcc.exists(): print(tr('      sin gcc: va a tardar mucho mas', '      no gcc: this will take much longer')); return []
     # -march=native: solo se usa en este PC. Sin sumas y productos en uno, para que salga igual en todos; y gcc en Windows no alinea la pila para los datos de 32 bytes
     manda(gcc, '-O3', '-march=native', '-ffp-contract=off', '-Wa,-muse-unaligned-vector-move', '-fno-math-errno', '-fno-trapping-math', '-shared', '-static', '-o', d, AQUI / 'nucleo.c', env=dict(os.environ, PATH=f"{gcc.parent}{os.pathsep}{os.environ['PATH']}")); return [d]
 
@@ -127,13 +128,13 @@ def nucleo(a):
 def escenario(a):
     t = a.trabajo; B = t / 'textures'; sal = B / 'terreno'; D = AQUI / 'datos'; py = lambda p, *r: manda(sys.executable, p, *r)
     py(AQUI / 'terreno.py', B, a.materiales, sal); py(AQUI / 'vias.py', sal, t / f'tex/orig/{ANDEN}.png', t / f'sueltas/orig/{VIA}.png'); py(REMASTER / 'camino.py', sal); py(AQUI / 'escenario_c.py', B, sal, *nucleo(a))
-    py(AQUI / 'laminas.py', B, t / 'repite.json', D / 'laminas.json', a.materiales, sal); py(AQUI / 'vecinas.py', B, t / 'tex', sal); print(len(list(sal.glob('*.png'))), 'texturas en', sal)
+    py(AQUI / 'laminas.py', B, t / 'repite.json', D / 'laminas.json', a.materiales, sal); py(AQUI / 'vecinas.py', B, t / 'tex', sal); print(recuento(len(list(sal.glob('*.png'))), 'texturas en', sal))
 
 
 def personajes(a):
     t = a.trabajo; B = t / 'textures'; sal = B / 'terreno'; D = AQUI / 'datos'; esr = a.herramientas / 'esrgan/x'; py = lambda p, *r, **k: manda(sys.executable, p, *r, **k)
     py(AQUI / 'figuras.py', t / 'tex', t / 'repite.json', D / 'figuras.json', esr, t / 'figuras', sal); py(AQUI / 'a_mano.py', t / 'tex', t / 'repite.json', esr, t / 'a_mano', sal)
-    py(REMASTER / 'personajes.py', B, sal, D / 'principales.txt', env=dict(os.environ, ST_ORIGINALES=str(t / 'tex/orig'))); print(len(list(sal.glob('*.png'))), 'texturas en', sal)
+    py(REMASTER / 'personajes.py', B, sal, D / 'principales.txt', env=dict(os.environ, ST_ORIGINALES=str(t / 'tex/orig'))); print(recuento(len(list(sal.glob('*.png'))), 'texturas en', sal))
 
 
 def detalle(a):
@@ -141,8 +142,8 @@ def detalle(a):
     for lista, donde in (('detalle.json', sal), ('calcos.json', t / 'calcos')): manda(sys.executable, AQUI / 'detalle.py', B, t / 'tex', t / 'repite.json', D / lista, donde, *extra)
     manda(sys.executable, AQUI / 'retoques.py', B, t / 'tex', t / 'repite.json', D, sal, t / 'calcos')
     manda(sys.executable, REMASTER / 'bordes.py', sal); manda(sys.executable, AQUI / 'halos.py', t / 'tex', t / 'repite.json', D / 'halos.json', sal); manda(sys.executable, AQUI / 'objetos.py', t / 'tex', D / 'objetos.json', sal); n = len(list(sal.glob('*.png')))
-    if n != TERRENO: sys.exit(f'Han salido {n} texturas de {TERRENO}.')
-    print(n, 'texturas en', sal)
+    if n != TERRENO: sys.exit(tr(f'Han salido {n} texturas de {TERRENO}.', f'Got {n} textures out of {TERRENO}.'))
+    print(recuento(n, 'texturas en', sal))
 
 
 def sueltas(a):
@@ -150,11 +151,11 @@ def sueltas(a):
     cuatro(a, S, S / 'esc', S / 'x4'); py(AQUI / 'detalle.py', S / 'x4', S, S / 'repite.json', S / 'detalle.json', hd, *(['--nucleo', *n] if n else [])); py(REMASTER / 'bordes.py', hd)
     py(AQUI / 'figuras.py', S, S / 'repite.json', S / 'figuras.json', a.herramientas / 'esrgan/x', S / 'figuras', hd); py(AQUI / 'sueltas.py', 'remata', S, hd, T / f'{VIA}.png', hd)
     L = list((S / 'x4').glob('*.png')); H = list(hd.glob('*.png'))
-    if len(L) != SUELTAS: sys.exit(f'Han salido {len(L)} texturas sueltas de {SUELTAS}.')
+    if len(L) != SUELTAS: sys.exit(tr(f'Han salido {len(L)} texturas sueltas de {SUELTAS}.', f'Got {len(L)} loose textures out of {SUELTAS}.'))
     for f in L:
         if not (B / f.name).exists(): shutil.copyfile(f, B / f.name)
     for f in H: shutil.copyfile(f, T / f.name)
-    borra(a, 'sueltas', 'figuras', 'a_mano', 'calcos'); print(len(L), 'texturas sueltas,', len(H), 'de ellas repasadas')
+    borra(a, 'sueltas', 'figuras', 'a_mano', 'calcos'); print(recuento(len(L), 'texturas sueltas,', len(H), 'de ellas repasadas'))
 
 
 def modelos(a):
@@ -180,22 +181,22 @@ def pantallas(a, parte=1.):
 
 
 def menus(a):
-    print('\n'.join(a.pantallas.resultado() if a.pantallas else pantallas(a))); borra(a, 'tex', 'rom')
+    print(recuento('\n'.join(a.pantallas.resultado() if a.pantallas else pantallas(a)))); borra(a, 'tex', 'rom')
 
 
-PASOS = (('Extraer la ROM', rom), ('Sacar las texturas de la DS', originales), ('Primera version 4x', base), ('Pueblos, campo y vias', escenario), ('Personajes y tren', personajes), ('Mazmorras, interiores, objetos y enemigos', detalle), ('Rupias, corazones, vias, humo y vidrieras', sueltas), ('Modelos suavizados y efectos', efectos), ('Menus, mapas e iconos', menus))
+PASOS = ((tr('Extraer la ROM', 'Extract the ROM'), rom), (tr('Sacar las texturas de la DS', 'Extract the DS textures'), originales), (tr('Primera version 4x', 'First 4x version'), base), (tr('Pueblos, campo y vias', 'Towns, countryside and tracks'), escenario), (tr('Personajes y tren', 'Characters and train'), personajes), (tr('Mazmorras, interiores, objetos y enemigos', 'Dungeons, interiors, objects and enemies'), detalle), (tr('Rupias, corazones, vias, humo y vidrieras', 'Rupees, hearts, tracks, smoke and stained glass'), sueltas), (tr('Modelos suavizados y efectos', 'Rounded models and effects'), efectos), (tr('Menus, mapas e iconos', 'Menus, maps and icons'), menus))
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0]); p.add_argument('--rom', type=Path, required=True); p.add_argument('--trabajo', type=Path, required=True); p.add_argument('--herramientas', type=Path, required=True); p.add_argument('--materiales', type=Path, required=True)
     p.add_argument('--conserva', action='store_true', help='no borra los archivos intermedios')
     a = p.parse_args(); a.trabajo = a.trabajo.resolve(); a.herramientas = a.herramientas.resolve(); a.materiales = a.materiales.resolve()
-    if a.trabajo.exists() and any(a.trabajo.iterdir()): sys.exit('La carpeta de trabajo tiene que estar vacia.')
+    if a.trabajo.exists() and any(a.trabajo.iterdir()): sys.exit(tr('La carpeta de trabajo tiene que estar vacia.', 'The working folder has to be empty.'))
     a.trabajo.mkdir(parents=True, exist_ok=True)
     a.pantallas = a.modelos = None; a.tarjeta = threading.Event(); holgado = lambda: (libre() or 0) >= 8   # con memoria de sobra se hacen dos cosas a la vez
     try:
         for i, (n, f) in enumerate(PASOS, 1):
             t = time.time(); print(f'[{i}/{len(PASOS)}] {n}', flush=True)
             if a.pantallas and not a.pantallas.is_alive(): os.environ.pop('ST_PARTE', None)
-            if i == 3 and not holgado(): print('      con poca memoria: los menus, al final', flush=True)      # la ventana lo lee para calcular lo que falta
+            if i == 3 and not holgado(): print(tr('      con poca memoria: los menus, al final', '      low on memory: menus go last'), flush=True)      # la ventana lo lee para calcular lo que falta
             elif i == 3: a.modelos = Aparte(modelos, a); a.pantallas = Aparte(pantallas, a, .5); os.environ['ST_PARTE'] = '.5'      # el paso 3 casi todo es tarjeta grafica: el procesador adelanta otras cosas
             if i == 4: a.tarjeta.set()                                   # y desde aqui la usan tambien las pantallas
             f(a); print(f'      {time.time() - t:.0f} s', flush=True)

@@ -478,14 +478,16 @@ int bug_report(char *msg, size_t n) {
     fclose(f);
     {   const char *b0 = strrchr(path, '/'), *b1 = strrchr(path, '\\'); if (b1 > b0) b0 = b1;   /* (the name only: the log */
         fprintf(stderr, "[report] a bug report: %s (next to the save)\n", b0 ? b0 + 1 : path); }   /* goes into reports) */
-    /* GitHub's bug form (.github/ISSUE_TEMPLATE/bug_report.yml), its fields filled in by name (blank issues are off
-     * there, so the form's own link); the file holds the rest */
-    char url[2400] = "https://github.com/" REPORT_REPO "/issues/new?template=bug_report.yml&title=", fld[600];
-    url_add(url, sizeof url, "Fallo: (qué ha pasado)");
+    /* GitHub's bug form (.github/ISSUE_TEMPLATE: bug_report.yml in Spanish, 1-bug.yml in English), its fields filled in
+     * by name (blank issues are off there, so the form's own link); the file holds the rest */
+    int es = !strcmp(language_dir(), "Spanish");
+    char url[2400], fld[600];
+    snprintf(url, sizeof url, "https://github.com/" REPORT_REPO "/issues/new?template=%s&title=", es ? "bug_report.yml" : "1-bug.yml");
+    url_add(url, sizeof url, es ? "Fallo: (qué ha pasado)" : "Bug: (what happened)");
     snprintf(fld, sizeof fld, "%s, %s (%s, %.4s Rev %d)", os, gl3d_info(), ph_version(), code, rev);
-    { size_t k = strlen(url); snprintf(url + k, sizeof url - k, "&equipo="); } url_add(url, sizeof url, fld);
-    snprintf(fld, sizeof fld, "Arrastra aquí bug-report-%s.txt: está en la carpeta que se acaba de abrir.", whenf);
-    { size_t k = strlen(url); snprintf(url + k, sizeof url - k, "&capturas="); } url_add(url, sizeof url, fld);
+    { size_t k = strlen(url); snprintf(url + k, sizeof url - k, es ? "&equipo=" : "&pc="); } url_add(url, sizeof url, fld);
+    snprintf(fld, sizeof fld, es ? "Arrastra aquí bug-report-%s.txt: está en la carpeta que se acaba de abrir." : "Drag bug-report-%s.txt here: it is in the folder that just opened.", whenf);
+    { size_t k = strlen(url); snprintf(url + k, sizeof url - k, es ? "&capturas=" : "&screenshots="); } url_add(url, sizeof url, fld);
     fprintf(stderr, "[report] the bug form: %s\n", url);
 #ifdef _WIN32
     {   char sel[1300]; snprintf(sel, sizeof sel, "/select,\"%s\"", path);

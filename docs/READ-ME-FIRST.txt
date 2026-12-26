@@ -1,0 +1,22 @@
+﻿SPIRIT TRACKS REMASTER
+======================
+
+ENGLISH
+1. Extract the whole ZIP.
+2. Double-click CREAR-REMASTER.bat. If Windows warns you, it is because the file isn't signed.
+3. Choose your own copy of the game (.nds, Europe, Rev 1, unmodified) and click Build remaster.
+4. When it finishes, click Play. Controls: docs\CONTROLS.txt
+
+You need 64-bit Windows 10 or 11, a graphics card with Vulkan and 7 GB free while it builds.
+The finished game is only for you: it contains code and images from your copy. Don't share it.
+
+ESPAÑOL
+1. Descomprime el ZIP entero.
+2. Haz doble clic en CREAR-REMASTER.bat. Si Windows te avisa, es porque el archivo no está firmado.
+3. Elige tu propia copia del juego (.nds, Europa, Rev 1, sin modificar) y pulsa Crear remaster.
+4. Al terminar, pulsa Jugar. Controles: docs\CONTROLES.txt
+
+Hacen falta Windows 10 u 11 de 64 bits, una tarjeta gráfica con Vulkan y 7 GB libres mientras se crea.
+El juego creado es solo para ti: lleva código e imágenes de tu copia. No lo compartas.
+
+https://github.com/Wifly413/spirit-tracks-remaster

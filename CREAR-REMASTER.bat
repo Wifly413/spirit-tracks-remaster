@@ -13,6 +13,7 @@ exit /b 0
 set "D=%SystemDrive%\STRemaster\pwsh"
 if exist "%D%\pwsh.exe" goto abrir
 set "Z=%SystemDrive%\STRemaster\pwsh.zip"
+echo Getting ready: 110 MB, first time only...
 echo Preparando el programa: 110 MB, solo la primera vez...
 if not exist "%SystemDrive%\STRemaster" mkdir "%SystemDrive%\STRemaster"
 "%SystemRoot%\System32\curl.exe" -L --fail --progress-bar -o "%Z%" https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-x64.zip
@@ -32,12 +33,14 @@ exit /b 0
 
 :fallo
 echo.
+echo The download failed. Check your internet connection and try again.
 echo No se ha podido descargar. Comprueba la conexion a internet y vuelve a intentarlo.
 if exist "%Z%" del "%Z%"
 pause
 exit /b 1
 
 :incompleto
+echo The remaster folder is missing. Unzip the whole project before opening this file.
 echo Falta la carpeta remaster. Descomprime todo el proyecto antes de abrir este archivo.
 pause
 exit /b 1

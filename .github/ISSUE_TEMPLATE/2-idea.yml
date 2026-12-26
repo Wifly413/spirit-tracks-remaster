@@ -1,0 +1,14 @@
+name: Idea
+description: Something the remaster could do better
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: The remaster aims to look like the DS game, only better. The drawings, colours and style don't change.
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+      description: What you would like, and in which part of the game.
+    validations:
+      required: true

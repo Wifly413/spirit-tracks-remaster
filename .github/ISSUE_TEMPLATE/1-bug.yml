@@ -1,0 +1,41 @@
+name: Something looks or works wrong
+description: A problem in the game, in the textures or while building the remaster
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting it. **Never attach the ROM, saves, save states or the finished game**: they contain material from the game.
+  - type: dropdown
+    id: where
+    attributes:
+      label: What went wrong
+      options: [Building the remaster, Something looks wrong, Something doesn't work while playing, It runs slowly, Something else]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Where you were in the game (town, temple, floor of the Tower), what you did and what you expected to see.
+    validations:
+      required: true
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots
+      description: F12 takes a screenshot and saves it in the screenshots folder. If something looks wrong, press F3 and take another one with the original graphics. If the build failed, copy the details from the window here and remove your user name from the paths.
+  - type: input
+    id: pc
+    attributes:
+      label: Your PC
+      placeholder: "Windows 11, RTX 3060, 16 GB of memory, Xbox controller"
+    validations:
+      required: true
+  - type: checkboxes
+    id: copy
+    attributes:
+      label: Your copy
+      options:
+        - label: I use my own European copy (Rev 1) of the game.
+          required: true

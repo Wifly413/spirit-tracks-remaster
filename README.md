@@ -4,7 +4,7 @@
 
 **The Nintendo DS game on Windows, with the same artwork and the same colors, now in HD.**
 
-![Status: in development](https://img.shields.io/badge/status-in_development-e0a030?style=flat-square)
+[![Download: Beta 1](https://img.shields.io/badge/download-Beta_1-e0a030?style=flat-square)](https://github.com/Wifly413/spirit-tracks-remaster/releases/latest)
 ![Windows 10 and 11](https://img.shields.io/badge/Windows-10_and_11-2f7fd1?style=flat-square)
 ![ROM: Europe, Rev 1](https://img.shields.io/badge/ROM-Europe_Rev_1-5a6472?style=flat-square)
 [![License: GPL-2.0-or-later](https://img.shields.io/badge/license-GPL--2.0--or--later-23714a?style=flat-square)](LICENSE)
@@ -18,7 +18,7 @@
 This remaster builds on **[ST-PC-Recomp](https://github.com/LinkFarore/ST-PC-Recomp)**, LinkFarore's PC port of *The Legend of Zelda: Spirit Tracks*.
 
 > [!IMPORTANT]
-> **The remaster is playable but unfinished.** No one has tested a full playthrough yet. There's no ready-to-play download. You'll need your own unmodified European Rev 1 ROM to build it on your PC.
+> **The remaster is playable but unfinished.** No one has tested a full playthrough yet. The download doesn't include the game. You'll need your own unmodified European Rev 1 ROM to build it on your PC.
 
 ## Before and after
 
@@ -67,17 +67,19 @@ The rule is **better, not different**. The shapes, colors and style of the DS ar
 | **System** | 64-bit Windows 10 or 11 |
 | **Graphics card** | With Vulkan support |
 | **Disk** | 7 GB free on your Windows drive while it builds. The finished game takes 1.7 GB |
-| **Internet** | About 280 MB the first time, this project included. Another 110 MB if you don't have PowerShell 7 |
+| **Internet** | About 280 MB the first time, the download included. Another 110 MB if you don't have PowerShell 7 |
 
 ### Steps
 
-1. **Download** this project (**Code** → **Download ZIP**) and extract all of it.
-2. Double-click **`CREAR-REMASTER.bat`**. The build tool is in Spanish, so here is what each button does:
+1. **[Download Spirit-Tracks-Remaster.zip](https://github.com/Wifly413/spirit-tracks-remaster/releases/latest/download/Spirit-Tracks-Remaster.zip)** and extract all of it.
+2. Double-click **`CREAR-REMASTER.bat`**. This window opens:
 
-   <img src="docs/images/remaster/creator.png" width="100%" alt="The build window. 1: Elegir, pick your .nds file. 2: Cambiar, choose where the game goes, optional. 3: Crear remaster, start the build">
+   <img src="docs/images/remaster/creator.png" width="100%" alt="The build window. 1: Browse, pick your .nds file. 2: Change, choose where the game goes, optional. 3: Build remaster, start the build">
 
-3. Click **Elegir…** (Browse) and select your `.nds` file. To save the game somewhere else, click **Cambiar…** (Change).
-4. Click **Crear remaster** (Build remaster) and let it work. When it finishes, click **Jugar** (Play).
+3. Click **Browse…** and select your `.nds` file. To save the game somewhere else, click **Change…**.
+4. Click **Build remaster** and let it work. When it finishes, click **Play**.
+
+The window is in Spanish if your Windows is, and in English otherwise.
 
 It took about **15 minutes** on the PC it was tested on, and about 25 with little free memory. Everything happens on your PC and your ROM is never sent anywhere.
 
@@ -137,7 +139,7 @@ pwsh remaster\crear.ps1 -Rom "C:\path\to\game.nds"
 - [ ] Test the build on PCs other than the development machine
 - [ ] Test a multiplayer match. So far, only the individual maps have been checked.
 
-**Spotted something odd? [Tell me about it](https://github.com/Wifly413/spirit-tracks-remaster/issues/new/choose).** The forms are in Spanish, but English is fine. A screenshot and where you were in the game help a lot.
+**Spotted something odd? [Tell me about it](https://github.com/Wifly413/spirit-tracks-remaster/issues/new/choose).** A screenshot and where you were in the game help a lot.
 
 ## Credits and license
 
