@@ -41,7 +41,7 @@ Cada imagen es un solo instante del juego: a la izquierda, el original; a la der
 
 <img src="docs/images/remaster/lupa.webp" width="100%" alt="Seis detalles ampliados, arriba el original y abajo el remaster: la cara de Link, el casco de un espectro, un jefe, un personaje, el botón Menú y la palanca del tren">
 
-<sub>«Original» son los gráficos de la DS en este mismo programa, a la resolución del PC. En la consola se ven con bastante menos resolución. Mientras juegas, <kbd>F3</kbd> cambia entre las dos versiones.</sub>
+> «Original» son los gráficos de la DS en este mismo programa, a la resolución del PC. En la consola se ven con bastante menos resolución. Mientras juegas, <kbd>F3</kbd> cambia entre las dos versiones.
 
 ## Qué mejora
 
