@@ -31,13 +31,14 @@ Está hecho sobre [ST-PC-Recomp](https://github.com/LinkFarore/ST-PC-Recomp), de
 2. Haz doble clic en `CREAR-REMASTER.bat`.
 3. Elige tu juego y pulsa **Crear remaster**. Al terminar, pulsa **Jugar**.
 
-En el PC de pruebas tardó unos 25 minutos. El juego queda en `dist\remaster\st-remaster.exe`, o en la carpeta que elijas. Lleva código e imágenes de tu copia: es solo para ti, no lo compartas.
+En el PC de pruebas tardó unos 25 minutos; con poca memoria tarda más. El juego queda en `dist\remaster\st-remaster.exe`, o en la carpeta que elijas. Lleva código e imágenes de tu copia: es solo para ti, no lo compartas.
 
 Hace falta:
 
 - Windows 10 u 11 de 64 bits y una tarjeta gráfica con Vulkan.
 - Tu propia ROM europea (Rev 1), sin modificar.
-- Internet la primera vez y 8 GB libres en el disco de Windows. Las herramientas y los archivos intermedios van a `C:\STRemaster`; al terminar puedes borrar esa carpeta. No se instala nada.
+- Internet la primera vez: se descargan unos 280 MB, contando este proyecto (unos 110 MB más si no tienes PowerShell 7). Las texturas no se descargan: se crean en tu PC.
+- 7 GB libres en el disco de Windows mientras se crea. Las herramientas y los archivos intermedios van a `C:\STRemaster`; al terminar puedes borrar esa carpeta y solo queda el juego, 1,7 GB. No se instala nada.
 
 Si se corta, vuelve a lanzarlo: las herramientas no se descargan otra vez. Si Windows avisa de que el archivo viene de internet, es porque no está firmado.
 

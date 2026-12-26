@@ -73,7 +73,7 @@ function Set-Fase([string]$F) {
         'elegir' {
             $U.Principal.Content = if ($hecho) { 'Volver a crear' } else { 'Crear remaster' }; $U.Principal.IsEnabled = [bool]$E.Rom
             $U.Segundo.Content = 'Jugar'; if (-not $hecho) { $U.Segundo.Visibility = 'Collapsed' }
-            $U.Nota.Text = if ($hecho) { 'El remaster ya está creado en esa carpeta.' } else { "Hace falta internet la primera vez, 8 GB libres en $([IO.Path]::GetPathRoot($Work).TrimEnd('\')) y una tarjeta gráfica con Vulkan. En el PC de pruebas tardó unos 25 minutos." }
+            $U.Nota.Text = if ($hecho) { 'El remaster ya está creado en esa carpeta.' } else { "La primera vez descarga unos 260 MB. Hacen falta 7 GB libres en $([IO.Path]::GetPathRoot($Work).TrimEnd('\')) mientras se crea; el juego terminado ocupa 1,7 GB. También una tarjeta gráfica con Vulkan. En el PC de pruebas tardó unos 25 minutos." }
         }
         'marcha' { $U.Segundo.Content = 'Cancelar' }
         'listo' { $U.Principal.Content = 'Jugar'; $U.Segundo.Content = 'Abrir carpeta' }
@@ -136,7 +136,7 @@ function Update-Marcha {
         Stop-Crear; $min = [Math]::Max(1, [Math]::Round(((Get-Date) - $E.Inicio).TotalMinutes))
         if ($c -eq 0) {
             $U.Barra.Value = 1000; $U.Paso.Text = 'El remaster está listo'
-            $U.Tiempo.Text = "Ha tardado $min min. La carpeta de trabajo, $Work, ya no hace falta: puedes borrarla.`n`nEl juego creado es solo para ti: lleva código e imágenes de tu copia."; Set-Fase 'listo'
+            $U.Tiempo.Text = "Ha tardado $min min. El juego ocupa 1,7 GB. La carpeta de trabajo, $Work, ya no hace falta: puedes borrarla.`n`nEl juego creado es solo para ti: lleva código e imágenes de tu copia."; Set-Fase 'listo'
         } else {
             $U.Paso.Text = 'No se ha podido crear el remaster'; $U.Tiempo.Text = if ($E.Error) { $E.Error } else { "Ha fallado un paso (código $c). Mira los detalles." }
             if (-not $E.Error) { $U.Detalles.IsExpanded = $true }; Set-Fase 'error'

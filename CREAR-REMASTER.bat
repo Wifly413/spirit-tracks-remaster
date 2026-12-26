@@ -13,7 +13,7 @@ exit /b 0
 set "D=%SystemDrive%\STRemaster\pwsh"
 if exist "%D%\pwsh.exe" goto abrir
 set "Z=%SystemDrive%\STRemaster\pwsh.zip"
-echo Preparando el programa. Solo se hace la primera vez (110 MB)...
+echo Preparando el programa: 110 MB, solo la primera vez...
 if not exist "%SystemDrive%\STRemaster" mkdir "%SystemDrive%\STRemaster"
 "%SystemRoot%\System32\curl.exe" -L --fail --progress-bar -o "%Z%" https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-x64.zip
 if errorlevel 1 goto fallo

@@ -55,7 +55,7 @@ if (-not (Test-Path -LiteralPath "$env:SystemRoot\System32\vulkan-1.dll")) { thr
 if ((Test-Path -LiteralPath "$Salida\textures") -and -not (Test-Path -LiteralPath "$Salida\st-remaster.exe")) { throw "En $Salida ya hay una carpeta textures que no es del remaster. Elige otra carpeta." }
 New-Item -ItemType Directory -Force $Work, "$Work\dl" | Out-Null
 $libre = (Get-Item -LiteralPath $Work).PSDrive.Free
-if ($libre -lt 8GB) { throw "Hacen falta 8 GB libres en $Work y hay $([Math]::Round($libre / 1GB, 1))." }
+if ($libre -lt 7GB) { throw "Hacen falta 7 GB libres en $Work y hay $([Math]::Round($libre / 1GB, 1))." }
 New-Item -ItemType Directory -Force $Salida | Out-Null
 $libre = (Get-Item -LiteralPath $Salida).PSDrive.Free
 if ($libre -lt 2GB) { throw "Hacen falta 2 GB libres en $Salida y hay $([Math]::Round($libre / 1GB, 1))." }
