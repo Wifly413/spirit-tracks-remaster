@@ -469,6 +469,34 @@ static void hd2d_classic(const u32 *copy, int cw, int ch, int style, u32 *big) {
         big[i] = ((u32)(q[3] * 255 / 31) << 24) | ((u32)(q[0] * 255 / 31) << 16) | ((u32)(q[1] * 255 / 31) << 8) | (u32)(q[2] * 255 / 31);
     }
 }
+/* Letters on a see-through sheet (the message box): the sheet is laid over the 3D with a share per DS pixel (gl3d.c, g_wt),
+ * and under a DS letter that share is whole, so the sheet painted there came out as white steps round the new letter.
+ * Round the letters each pixel's share (the sheet's, where a DS letter was) goes into the enlarged picture itself, and the
+ * new letters are drawn over that, whole. */
+u32 *g_tf_wt; int g_tf_wtw;   /* the shares, while gl3d.c asks for the picture they go with; NULL: none */
+static u8 g_share[192 * WIDE_WMAX];   /* 0: far from any letter */
+static u32 share_find(int w, int h) {
+    extern const u8 *g_tf_mask; const u8 *m = g_tf_mask; u32 sig = 2166136261u;
+    memset(g_share, 0, (size_t)w * h);
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        if (!m[y * w + x]) continue;
+        int a = x - 1, b = x; while (b < w && m[y * w + b]) b++;
+        u8 l = a >= 0 ? (u8)g_tf_wt[y * w + a] : 255, r = b < w ? (u8)g_tf_wt[y * w + b] : 255, s = l < r ? l : r;
+        for (int q = x; q < b; q++) if ((u8)g_tf_wt[y * w + q] == 255) for (int j = -2; j < 3; j++) for (int i = -2; i < 3; i++) {   /* (a sign's letters let the 3D through as their sheet does: those are left to its share) */
+            int X = q + i, Y = y + j; if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
+            if (!m[Y * w + X]) g_share[Y * w + X] = (u8)g_tf_wt[Y * w + X]; else if (!i && !j) g_share[Y * w + X] = s;
+        }
+        x = b;
+    }
+    for (int i = 0; i < w * h; i++) if (g_share[i]) { sig = (sig ^ (u32)i ^ (u32)g_share[i] << 20) * 16777619u; g_tf_wt[i] = 0xFFFFFFFFu; }
+    return sig;
+}
+static void share_put(u32 *d, int k, int w, int h) {
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        u32 s = g_share[y * w + x]; if (!s || s == 255) continue;
+        for (int v = 0; v < k; v++) { u32 *o = &d[(y * k + v) * w * k + x * k]; for (int u = 0; u < k; u++) o[u] = (o[u] & 0xFFFFFF) | ((o[u] >> 24) * s + 127) / 255 << 24; }
+    }
+}
 /* filt: the 2D filter covers this picture (else only the text font enlarges it, the DS's pixels kept: "style" 4) */
 static int hd2d_get(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch, int k, int filt) {
     /* the text font: the DS's letters painted out of the picture first, the new font's drawn after */
@@ -543,14 +571,15 @@ static int hd2d_get(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch
     u32 msig = 0; int mn = filt ? frame_find(e->copy, *cw, *ch, &msig) : 0;   /* the message box */
     if (tn || un || mn) {   /* the HD sprites, and the new font's letters over the enlarged picture (a copy, redone when either changed) */
         u32 sig = 2166136261u ^ usig ^ msig * 31;
+        int share = tn && g_tf_wt && *cw == g_tf_wtw && *cw * *ch <= (int)sizeof g_share; if (share) sig ^= share_find(*cw, *ch) * 7;
         for (int i = 0; i < tn; i++) { const u32 *w = (const u32 *)&tp[i]; for (size_t q = 0; q < sizeof tp[i] / 4; q++) sig = (sig ^ w[q]) * 16777619u; }
         if (!e->out) e->out = malloc((size_t)*cw * *ch * k * k * 4), e->tfsig = 0;
         if (!sig) sig = 1;
         if (e->out && sig != e->tfsig) {
             memcpy(e->out, e->big, (size_t)*cw * *ch * k * k * 4);
-            if (mn) frame_draw(e->out, k, e->copy, *cw, *ch);
             g_ui2d_clean = tn ? e->copy : NULL;
-            if (un) ui2d_draw(e->out, k);
+            if (un) ui2d_draw(e->out, k, mn ? e->copy : NULL); else if (mn) frame_draw(e->out, k, e->copy, *cw, *ch);
+            if (share) share_put(e->out, k, *cw, *ch);
             if (tn) tf_draw(e->out, *cw * k, *ch * k, *cw * k, (float)k, tp, tn);
             e->tfsig = sig; g_hd2d_version++;
         }

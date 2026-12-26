@@ -3097,7 +3097,8 @@ static void hd2d_overlay(const u32 *lo, const u8 *mk, int W, int S) {
         if (src) {
             for (int i = 0; i < W * 192; i++) src[i] = mk[i * 4] ? 0 : (lo[i] | 0xFF000000u);
             int see = g_hd2d && !g_compare_ds && !(g_hd2d == 2 && gs_mode() == 2) ? ui2d_see_through(src, lo, W, g_wt) : 0;
-            ov = single_hd2d(src, W, 192, S, gs_mode() == 2, &k, &ver);
+            extern u32 *g_tf_wt; extern int g_tf_wtw; g_tf_wt = see ? g_wt : NULL; g_tf_wtw = W;
+            ov = single_hd2d(src, W, 192, S, gs_mode() == 2, &k, &ver); g_tf_wt = NULL;
             g_wton = g_wtnew = see && ov;
         }
     }

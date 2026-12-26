@@ -296,6 +296,7 @@ u32 tf_change(void) { return g_tf_change; }
 static TfPlaced g_pl[TF_MAX];
 typedef struct { const u32 *pic; int cx, cy, cw, ch; u32 *buf; u8 *mask; u64 used; } Clean;
 static Clean g_clean[8];
+const u8 *g_tf_mask;   /* the last tf_prepare's painted-out pixels (its crop, pitch cw) */
 int tf_prepare(const u32 *s, int sw, int cx, int cy, int cw, int ch, const u32 **clean, const TfPlaced **out) {
     *clean = NULL; *out = NULL;
     if (!tf_active() || cw <= 0 || ch <= 0) return 0;
@@ -385,7 +386,7 @@ int tf_prepare(const u32 *s, int sw, int cx, int cy, int cw, int ch, const u32 *
             x = b;
         }
     }
-    *clean = cl->buf; *out = g_pl;
+    *clean = cl->buf; *out = g_pl; g_tf_mask = cl->mask;
     return np;
 }
 

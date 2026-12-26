@@ -189,6 +189,16 @@ int ui2d_see_through(u32 *src, const u32 *lo, int W, u32 *wt) {
     #undef T15
     return ok;
 }
+/* q, a sprite as the game has it now, becomes the piece it is like (ds), except for a colour that is another, near one, in
+ * every place it has: that is its palette, not something written on it (the message box's arrow has its black in grey) */
+static void recoloured(u16 *q, const u16 *ds, int n) {
+    for (int i = 0; i < n; i++) {
+        u16 a = ds[i], b = q[i]; if (a == b || (a & 0x8000) || (b & 0x8000)) { q[i] = a; continue; }
+        int near = 1, many = 0; for (int s = 0; s < 15; s += 5) near &= abs((a >> s & 31) - (b >> s & 31)) < 8;
+        for (int j = 0; j < n && near; j++) if (ds[j] == a) { near = q[j] == b; many++; }
+        if (!near || many < 4) q[i] = a;
+    }
+}
 static const Pic *pic_of(u64 key, int e, int i) {
     u32 k = (u32)(key >> 20) & (NPIC - 1);
     while (g_pic[k].key && g_pic[k].key != key) k = (k + 1) & (NPIC - 1);
@@ -201,7 +211,7 @@ static const Pic *pic_of(u64 key, int e, int i) {
     for (int j = 0; j < w * h * 2; j++) { hh ^= b[j]; hh *= 0x100000001B3ull; }
     *c = (Pic){key, piece(hh, w, h), NULL, 0, 1, 0}; g_npic++;
     if (!c->p && (c->p = written(q, w, h))) {
-        if (piece_load(c->p)) { memcpy(q, c->p->ds, (size_t)w * h * 2); c->base = 1; } else c->p = NULL;
+        if (piece_load(c->p)) { recoloured(q, c->p->ds, w * h); c->base = 1; } else c->p = NULL;
     }
     if (c->p && (c->px = malloc((size_t)w * h * 2))) { memcpy(c->px, q, (size_t)w * h * 2); for (int j = 0; j < w * h; j++) if (!(q[j] & 0x8000)) { static u16 first; if (!c->solid++) first = q[j]; else if (q[j] != first) c->plain = 0; } }
     if (!c->px) c->p = NULL;
@@ -443,7 +453,21 @@ static void behind(u32 *dst, int k) {
     }
     #undef SRC
 }
-void ui2d_draw(u32 *dst, int k) {
+typedef struct { int x0, y0, x1, y1, r; u32 c0, c1; } Frame;   /* x1, y1 past the end */
+static Frame g_fr[4]; static int g_nfr;
+/* the sprites a message box's own cells are, the first ones drawn: how many, up to the last of them (its arrow and buttons are of livelier colours) */
+static int box_cells(void) {
+    int last = 0;
+    for (int n = 0; n < g_nf; n++) {
+        const Spr *s = g_found[n].s; int all = 0, vivid = 0; if (s->affine || !g_found[n].px) continue;
+        int on = 0; for (int i = 0; i < g_nfr; i++) on |= g_found[n].x < g_fr[i].x1 && g_found[n].x + s->w > g_fr[i].x0 && g_found[n].y < g_fr[i].y1 && g_found[n].y + s->h > g_fr[i].y0;
+        if (!on) continue;
+        for (int i = 0; i < s->w * s->h; i++) { u16 c = g_found[n].px[i]; if (c & 0x8000) continue; int r = c & 31, b = c >> 10 & 31; all++; vivid += r - b > 8 || b - r > 8; }
+        if (all && vivid * 20 < all) last = n + 1;
+    }
+    return last;
+}
+void ui2d_draw(u32 *dst, int k, const u32 *box) {   /* box: the picture, when a message box's frame goes in it too */
     int W = g_cw * k; size_t N = (size_t)g_cw * g_ch;
     if (N > g_owncap) { free(g_own); free(g_done); g_own = malloc(N * 2); g_done = malloc(N); g_owncap = g_own && g_done ? N : 0; if (!g_owncap) return; }
     memset(g_own, 0, N * 2); memset(g_done, 0, N);
@@ -454,7 +478,9 @@ void ui2d_draw(u32 *dst, int k) {
     }
     if (g_bg) bg2d_draw(dst, k, g_own, g_done);   /* (the backgrounds first: also behind the sprites) */
     behind(dst, k);
+    int cells = box ? box_cells() : 0; if (box && !cells) frame_draw(dst, k, box, g_cw, g_ch);
     for (int n = 0; n < g_nf; n++) {
+        if (box && cells == n && n) frame_draw(dst, k, box, g_cw, g_ch);   /* (over the box's own cells, under its arrow) */
         const Found *f = &g_found[n]; const Spr *s = f->s;
         const u32 *hd = s->affine ? s->p->px : piece_at(s->p, k);
         if (!hd) continue;
@@ -507,6 +533,7 @@ void ui2d_draw(u32 *dst, int k) {
         }
         #undef SEEN
     }
+    if (box && cells == g_nf && cells) frame_draw(dst, k, box, g_cw, g_ch);
 }
 /* for the tests: the sprites drawn in the last picture, and (PATH.bin) every sprite and layer on show with its colours */
 void ui2d_dump(FILE *o) {
@@ -537,8 +564,6 @@ static void log_found(void) {
  * DS pixel wide around it. Enlarged by the 2D filter its line keeps the corners' steps. Where a picture shows such a
  * box, its line and the lighter one inside are drawn again at the window's size, as a true rounded rectangle in the
  * box's own colours; what isn't the box's (the arrow at its foot, a button over it) stays as it was. */
-typedef struct { int x0, y0, x1, y1, r; u32 c0, c1; } Frame;   /* x1, y1 past the end */
-static Frame g_fr[4]; static int g_nfr;
 static inline int grey_line(u32 c) {
     int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
     return c >> 24 == 255 && r >= 0x42 && r <= 0x7C && abs(r - g) < 25 && g >= b - 10 && g - b < 28;
