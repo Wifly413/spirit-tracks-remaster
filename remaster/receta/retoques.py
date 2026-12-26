@@ -6,6 +6,7 @@ rectas.json     dibujos de lineas rectas: los puntos de la DS, sin redondear
 esferas.json    un degradado limpio en vez de los escalones que inventaba la 4x
 redondas.json   bolas: los interruptores; aros {huella: [x, y]}: el centro de lo que tiene que acabar en un circulo; lisos {huella: s}: bordes que seguian los escalones de la DS; arena: los pozos y sus lados que se tocan
 dibujos.json    ojos e interruptores {huella: [suavidad (una, o una por figura), contorno, parte, ...]} en puntos de la DS: cada figura es [cx, cy, rx, ry], una curva por [x, y] ([x, y, 1] es una esquina) o {y: [figuras juntas], c: color, si es de uno solo}
+flecos.json     {huella: [izquierda, arriba, derecha, abajo]}: los flecos de una alfombra, y cuantos puntos de la DS ocupan en cada lado (0: no hay)
 torre.json      {huella: [lados]} (0 izquierda, 1 abajo, 2 derecha, 3 arriba): la roca de la Torre llega al borde sin la raya del agrandado"""
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -177,6 +178,23 @@ def recuadro(orig, sal, calcos, h, x0, y0, x1, y1, b):
     guarda(sal / f'{h}.png', a * (1 - m) + r * m)
 
 
+def fleco(orig, sal, h, lados):
+    """hebras finas con los pardos de la DS, donde la 4x saco garabatos negros"""
+    o = lee(orig / f'{h}.png'); s = lee(sal / f'{h}.png'); k = s.shape[1] // o.shape[1]; r = np.random.RandomState(7)
+    def alisa(p, n, a): g = np.exp(-.5 * ((p[:, None] - np.arange(n) - .5) / a) ** 2); return g / g.sum(1, keepdims=True)
+    for i, n in enumerate(lados):
+        if not n: continue
+        A, S = (v.transpose(1, 0, 2) if i % 2 else v for v in (o, s)); A, S = (v[:, ::-1] if i > 1 else v for v in (A, S)); L = A.shape[0]; m = n + 2     # S es una vista: se pinta en s
+        y, x = (np.arange(L * k) + .5) / k, (np.arange(m * k) + .5) / k; j = np.floor(y / .8).astype(int); g = abs(y / .8 - j - .5) * 2
+        luz = (1 + r.uniform(-.13, .13, 2 * L)[j]) * (1.02 - .34 * np.clip((g - .3) / .7, 0, 1) ** 1.4)
+        t = np.einsum('ya,abc,xb->yxc', alisa(y, L, 1.3), A[:, :m, :3], alisa(x, m, .38)) * (1 + (luz[:, None] - 1) * np.clip((x - .8) / .5, 0, 1))[..., None]
+        fin = (n - .8 + r.uniform(-.7, .45, 2 * L)[j] - .5 * g ** 2)[:, None]; al = np.clip((fin - x) * k * .55 + .5, 0, 1)[..., None]       # cada hebra acaba en punta redonda sobre la cinta
+        cinta = np.median(A[8:-8, n, :3], 0) * (1 - .12 * np.exp(-np.clip(x - fin, 0, 9) / .35))[..., None]
+        a, b = (lados[(i + 1) % 2], lados[(i + 1) % 2 + 2]); esq = np.minimum(y if a else 99, L - y if b else 99)[:, None] - x                          # las esquinas, en inglete
+        w = (np.clip((m - x) * k / 4, 0, 1) * np.clip(esq * k / 3 + .5, 0, 1))[..., None]; S[:, :m * k, :3] = (t * al + cinta * (1 - al)) * w + S[:, :m * k, :3] * (1 - w)
+    guarda(sal / f'{h}.png', s)
+
+
 if __name__ == '__main__':
     base, tex, _, datos, sal, calcos = map(Path, sys.argv[1:7]); orig = tex / 'orig'; J = lambda n: json.loads((datos / n).read_text())
     juntas(orig, sal, J('juntas.json'))
@@ -184,6 +202,7 @@ if __name__ == '__main__':
     for h in J('rectas.json'): recta(orig, sal, h)
     for h in J('esferas.json'): esfera(orig, sal, h)
     for h, v in J('torre.json').items(): orilla_torre(sal, h, v)
+    for h, v in J('flecos.json').items(): fleco(orig, sal, h, v)
     haz(base, sal, '603335296f19a0a1')
     velo(orig, sal, '335228448446ca90')
     for h in ('f35e8be83883b0f6', '09417a713931bb45', '346fe65d0efb72d1'): jarron(orig, sal, h)

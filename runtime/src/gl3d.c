@@ -1134,7 +1134,7 @@ static void round_load(void) {
 /* one polygon's curve, for a picture being drawn. The DS leaves out the polygons turned away from the camera, but once
  * curved a strip of them can show past the outline and at a bent joint: those whose corners are all known from the
  * polygons drawn are added beside one of their neighbours (host), and of them only what faces the camera is drawn. */
-typedef struct { int host, next; const Round *m; Vtx v[3]; float d[RP][3], rgb[10][3]; u8 back, line; } Bend;   /* d: in the view; rgb: its light, a cubic; line: the sides along which it goes straight */
+typedef struct { int host, next; const Round *m; Vtx v[3]; float d[RP][3], rgb[10][3]; u8 back, line, met; } Bend;   /* d: in the view; rgb: its light, a cubic; line: the sides along which it goes straight; met: the ones it shares with another */
 static const Round g_rnone = { .side = {1, 1, 1}, .model = 0xFFFF, .flat = 1 };   /* (half of a polygon of four corners whose other half is a curve) */
 static Bend *g_bend; static int g_nbend, g_bendcap;
 static int *g_bendof;                                /* per polygon: its first Bend, or -1 */
@@ -1157,7 +1157,7 @@ static float round_shape(const Vtx *v, const float *L, float o[3][3], float *len
 static Bend *round_add(int host, const Round *m, const Vtx *v, const float *L, int back) {
     if (g_nbend == g_bendcap) { int c = g_bendcap ? g_bendcap * 2 : 1024; Bend *b = realloc(g_bend, (size_t)c * sizeof *b); if (!b) return NULL; g_bend = b; g_bendcap = c; }
     float o[3][3], len[3], size = round_shape(v, L, o, len) / (m->side[0] + m->side[1] + m->side[2]);
-    Bend *b = &g_bend[g_nbend]; b->host = host; b->next = g_bendof[host]; g_bendof[host] = g_nbend++; b->m = m; b->back = (u8)back; b->line = 0;
+    Bend *b = &g_bend[g_nbend]; b->host = host; b->next = g_bendof[host]; g_bendof[host] = g_nbend++; b->m = m; b->back = (u8)back; b->line = b->met = 0;
     memcpy(b->v, v, sizeof b->v);
     float x[3], y[3], z[3], e[3]; for (int k = 0; k < 3; k++) { x[k] = o[1][k] - o[0][k]; e[k] = o[2][k] - o[0][k]; }
     cross3(x, e, z); unit3(x); unit3(z); cross3(z, x, y);
@@ -1442,16 +1442,22 @@ static void round_find(const Poly *const *order, int n, const GlFrame *f) {
         Bend *b = &g_bend[i];
         for (int s = 0; s < 3; s++) {
             const Vtx *A = &b->v[s], *B = &b->v[(s + 1) % 3];
+            Side *other = NULL;   /* (one of another piece: two sheets one over the other, Malladus's seal, have the same sides) */
             for (u32 h = side_key(A, B);; h++) {
                 Side *e = &g_side[h & (cap - 1)];
-                if (e->bend < 0) { *e = (Side){{A->x, A->y, A->z, A->w}, {B->x, B->y, B->z, B->w}, i, s}; break; }
+                if (e->bend < 0) {
+                    if (!other) { *e = (Side){{A->x, A->y, A->z, A->w}, {B->x, B->y, B->z, B->w}, i, s}; break; }
+                    e = other;
+                } else
                 if (e->a[0] != B->x || e->a[1] != B->y || e->a[3] != B->w || e->b[0] != A->x || e->b[1] != A->y || e->b[3] != A->w) continue;
                 Bend *o = &g_bend[e->bend];
+                if (e != other && (o->m->model != b->m->model || o->m->mat != b->m->mat)) { if (!other && !(o->met >> e->side & 1)) other = e; continue; }
                 float half = b->m == &g_rnone || o->m == &g_rnone ? 0.0f : 0.5f;
                 for (int k = 1; k < RN; k++) {
                     float *u = b->d[edge[s][k]], *w = o->d[edge[e->side][RN - k]];
                     for (int c = 0; c < 3; c++) u[c] = w[c] = (u[c] + w[c]) * half;
                 }
+                b->met |= (u8)(1u << s); o->met |= (u8)(1u << e->side);
                 break;
             }
         }
@@ -1561,6 +1567,18 @@ static float *round_put(const Bend *b, const Poly *p, const float *L, float *q) 
         o[7] = MIX3(s); o[8] = MIX3(t);
         o[9] = x / 4096.0f; o[10] = y / 4096.0f; o[11] = w / 4096.0f;
         #undef MIX3
+    }
+    /* a straight side with a polygon drawn whole beyond it (the train's beam, cut by the edge of the picture): the points along it
+     * don't fall exactly on that one's side, and dots of what is behind showed. They go a hair past it. */
+    int fmt = p->tex >> 26 & 7, clear = fmt == 1 || fmt == 6 || (p->attr >> 16 & 31) != 31;   /* (only see-through ones: a solid outline stays put) */
+    for (int s = 0; clear && s < 3; s++) if (!(b->met >> s & 1)) {
+        const float *A = pt[g_rcorner[s]], *B = pt[g_rcorner[(s + 1) % 3]], *C = pt[g_rcorner[(s + 2) % 3]];
+        float nx = B[1] - A[1], ny = A[0] - B[0], l = sqrtf(nx * nx + ny * ny); if (l < 1) continue;
+        if (nx * (C[0] - A[0]) + ny * (C[1] - A[1]) > 0) l = -l;
+        for (int k = 1; k < RN; k++) {
+            int j = round_side(s, k); const float *d = b->d[j]; if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > 1e-10f) continue;
+            float far_ = k == RN / 2 ? 0.1f : 0.2f; pt[j][0] += nx / l * far_; pt[j][1] += ny / l * far_;   /* (in pixels of the DS) */
+        }
     }
     /* (of one turned away, the pieces that face the camera: counter-clockwise on the screen, whose y goes down) */
     #define TURN(A, B, C) (((B)[0] - (A)[0]) * ((C)[1] - (A)[1]) - ((C)[0] - (A)[0]) * ((B)[1] - (A)[1]))

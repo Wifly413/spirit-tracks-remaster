@@ -22,7 +22,7 @@ HINCHA = 'hincha'                                                         # el j
 OBJETO = 62                                                               # en lo fabricado: un tubo de seis lados es redondo; una caja, no
 
 # (archivo, modelo, materiales que se dejan planos: los ojos van pegados delante de la cara)
-# con ~ delante: láminas enteras pegadas sobre el cuerpo (brillos); siguen la curva de lo que tapan, o quedarían medio enterradas
+# con ~ delante: láminas enteras pegadas sobre el cuerpo (brillos); siguen la curva de lo que tapan, o quedarían medio enterradas; con =, lo que tapan se queda plano: un dibujo que no admite ni un pliegue
 MODELOS = [('Player/link/loco.bin', 'link_L_model', ('eye', 'mayu', 'sheath')),
            ('Player/link/green.bin', 'link_model', ('eye', 'mayu', 'sheath')),
            ('Player/link/battle.bin', None, ('eye', 'mayu', 'sheath')),
@@ -156,6 +156,9 @@ MODELOS += [(f'MapObj/{a}.narc', n, (), OBJETO) for a, _, n in (x.partition(':')
 MODELOS += [(f'Player/get/{n}.nsbmd', None, (), OBJETO) for n in """apdL apdM arst beee bmbL bmbM bmrn bmst bomb bowA bowl cloA cloB crwn gdpf hrtu jade keyB keyN makA mons
     mrrn pflt prlA prlB ptmL rbnt revP ring shdA shdB srod stlb swdA swdB szku trnd whip zola""".split()]
 MODELOS += [('Player/link/solo.bin', n, (), OBJETO) for n in ('rev_bin', 'whiptop_open', 'whiptop', 'SrodB', 'bowA')]
+# dibujos pegados que el cuerpo curvado tapaba: el sello de la espalda de Mallard (donde hay que golpear), barbas, rótulos y adornos
+PEGADAS = {'MRDO': ('=seal',), 'yuki': ('~hige',), 'mount_door': ('~ft_sign',), 'gd_revP': ('~binP4',)}
+MODELOS = [(a, n, (*f, *PEGADAS.get(n, PEGADAS.get('gd_' + a[11:-6], ()) if a.startswith('Player/get') else ())), *c) for a, n, f, *c in MODELOS]
 
 
 def uni(v): return v / (np.linalg.norm(v) + 1e-12)
@@ -164,14 +167,14 @@ def uni(v): return v / (np.linalg.norm(v) + 1e-12)
 def malla(caras, mats, fijos, corte=ARISTA):  # corte: a partir de cuántos grados un canto se deja como canto
     """[(uv, esquinas, puntos 15 x 3, fijo, números de las esquinas, material)] por triángulo"""
     ids = {}; pos = []; T = []
-    def sigue(m): return any(k[0] == '~' and k[1:] in mats[m] for k in fijos)
+    def sigue(m, c='~'): return any(k[0] == c and k[1:] in mats[m] for k in fijos)
     for c in caras:
         f = []
         for v in c.p:
             k = tuple(np.round(v * 4096 / 3).astype(int))
             if k not in ids: ids[k] = len(pos); pos.append(v)
             f.append(ids[k])
-        fijo = any(k.lstrip('~') in mats[c.mat] for k in fijos) if fijos else False
+        fijo = any(k.lstrip('~=') in mats[c.mat] for k in fijos) if fijos else False
         for t in ([(0, 1, 2)] if len(f) == 3 else [(0, 1, 2), (0, 2, 3)]):
             T.append(([f[i] for i in t], [c.uv[i] for i in t], fijo, c.mat, len(f) == 4))   # (una cara de cuatro lados es de algo fabricado: un palo no se hincha)
     pos = np.array(pos); tri = [t[0] for t in T]
@@ -194,8 +197,9 @@ def malla(caras, mats, fijos, corte=ARISTA):  # corte: a partir de cuántos grad
                     if nb not in vis: vis.add(nb); q.append(nb)
         for u in comp: csz[u] = len(comp)
     for i in range(len(T)):
-        if csz[i] > 8 or sigue(T[i][3]): continue
-        Pi = pos[tri[i]]; pts_i = (Pi[0], Pi[1], Pi[2], Pi.mean(0)); si = set(tri[i])
+        liso = sigue(T[i][3], '=')
+        if csz[i] > 8 and not liso or sigue(T[i][3]): continue
+        Pi = pos[tri[i]]; pts_i = np.array(REJILLA) / N @ Pi if liso else (Pi[0], Pi[1], Pi[2], Pi.mean(0)); si = set(tri[i])
         for j in range(len(T)):
             if T[j][2] or i == j or csz[j] <= 8 or not si.isdisjoint(tri[j]) or nor[i] @ nor[j] < 0.6: continue
             a, b, c = pos[tri[j]]; v0, v1 = b - a, c - a
@@ -287,6 +291,7 @@ def pega(sal, sigue):
     d00, d01, d11 = (e1 * e1).sum(1), (e1 * e2).sum(1), (e2 * e2).sum(1); den = np.maximum(d00 * d11 - d01**2, 1e-14)
     for i in lam:
         uv, L, _, fijo, t, mat = sal[i]; n = uni(np.cross(L[1] - L[0], L[2] - L[0])); pts = np.array(REJILLA) / N @ L; nue = []
+        alza = n * .015 * np.linalg.norm(L[1] - L[0])                      # una pizca más fuera que el cuerpo, o asoma por las juntas
         for p in pts:
             w = p - a; d20, d21 = (w * e1).sum(1), (w * e2).sum(1); v = (d11 * d20 - d01 * d21) / den; u = (d00 * d21 - d01 * d20) / den
             B = np.clip(np.stack([1 - u - v, v, u], 1), 0, None); B /= B.sum(1)[:, None]      # pesos de las esquinas 0, 1, 2
@@ -295,7 +300,7 @@ def pega(sal, sigue):
             if k <= 0: q = Q[j][num[tuple(ent)]]
             elif k == 1: q = sum(fr[c] * Q[j][num[tuple(ent + np.eye(3, dtype=int)[c])]] for c in range(3))
             else: q = sum((1 - fr[c]) * Q[j][num[tuple(ent + 1 - np.eye(3, dtype=int)[c])]] for c in range(3))
-            nue.append(p + (q - B[j] @ P[j] if dis[j] < 1e8 else 0))
+            nue.append(p + (q - B[j] @ P[j] if dis[j] < 1e8 else 0) + alza * (np.linalg.norm(L - p, axis=1).min() > 1e-6))
         sal[i] = (uv, L, np.array(nue), fijo, t, mat)
     return sal
 
