@@ -142,10 +142,10 @@ def letras(im):     # donde hay letras: blanco y negro juntos, sin color. Ahi ma
     gris=ven(np.where(al,q.max(2)-q.min(2),0),np.maximum,1)<44; l=q.mean(2)
     m=gris&(ven(np.where(al,l,0),np.maximum,2)>215)&(ven(np.where(al,l,255),np.minimum,2)<60)
     g=Image.fromarray((m*255).astype(np.uint8)).filter(ImageFilter.MaxFilter(3)).resize((m.shape[1]*4,m.shape[0]*4),Image.BILINEAR); return np.array(g)/255.
-def dos(s): f=lambda t:[np.array(Image.open(f'{U}{m}/{t}{s:03d}.png').convert('RGB')).astype(np.float32) for m in('realesrgan-x4plus-anime','realesr-animevideov3')]; return f(''),f('m')
+def dos(s): f=lambda t:[np.array(Image.open(f'{U}{m}/{t}{s:03d}.png').convert('RGB')) for m in('realesrgan-x4plus-anime','realesr-animevideov3')]; return f(''),f('m')
 def une(im,X,M,x,y):
-    h,w=im.shape[0]+2*PAD,im.shape[1]+2*PAD; c=(slice(y*4,(y+h)*4),slice(x*4,(x+w)*4)); v=.35+.65*letras(im)[...,None]
-    return ampliar(im,((1-v)*X[0][c]+v*X[1][c]).astype(float),m=((1-v)*M[0][c]+v*M[1][c]).mean(2))
+    h,w=im.shape[0]+2*PAD,im.shape[1]+2*PAD; c=(slice(y*4,(y+h)*4),slice(x*4,(x+w)*4)); X,M=([z[c].astype(np.float32) for z in Z] for Z in (X,M)); v=.35+.65*letras(im)[...,None]
+    return ampliar(im,((1-v)*X[0]+v*X[1]).astype(float),m=((1-v)*M[0]+v*M[1]).mean(2))
 def hoja_out(a):
     s,L=a; R=[]; X,M=dos(s)
     for im,x,y,P in L:

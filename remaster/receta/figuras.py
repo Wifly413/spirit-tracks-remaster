@@ -14,7 +14,7 @@ from multiprocessing import Pool
 import numpy as np
 from PIL import Image
 import bordes, orillas
-from hilos import cuantos
+from hilos import cuantos, tarjeta
 
 MODELO = {'v': 'realesr-animevideov3', 'x': 'realesrgan-x4plus', 'a': 'realesrgan-x4plus-anime'}; P = 8
 lee = lambda p, m='RGBA': np.asarray(Image.open(p).convert(m)).astype(np.float32)
@@ -123,7 +123,7 @@ if __name__ == '__main__':
     with Pool(a.hilos, arranca, (a,)) as T:
         T.map(prepara, L, chunksize=8)
         for m in M:
-            r = subprocess.run([a.esrgan / 'realesrgan-ncnn-vulkan.exe', '-i', a.temporal / f'in_{m}', '-o', a.temporal / m, '-n', MODELO[m], '-s', '4', '-f', 'png', '-m', a.esrgan / 'models'], capture_output=True, text=True, errors='replace')
+            with tarjeta(): r = subprocess.run([a.esrgan / 'realesrgan-ncnn-vulkan.exe', '-i', a.temporal / f'in_{m}', '-o', a.temporal / m, '-n', MODELO[m], '-s', '4', '-f', 'png', '-m', a.esrgan / 'models'], capture_output=True, text=True, errors='replace')
             if r.returncode or len(list((a.temporal / m).glob('*.png'))) < sum(d['m'] == m for d in L.values()): sys.exit(f'El agrandado {MODELO[m]} ha fallado:\n{r.stderr[-800:]}')
         n = len(T.map(hace, L, chunksize=2))
     print(n, 'texturas en', a.salida)

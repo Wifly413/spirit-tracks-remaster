@@ -5,9 +5,11 @@ bajar poco a poco alrededor del borde: si salta de 0 a 255, se ven los escalones
 el color de los pixeles transparentes junto al borde, para que no asome un halo. Las vias se tratan aparte: el borde
 de arena, que tenia dientes de los pixeles de la DS, queda ondulado. Se puede repetir: lo ya suavizado no se toca."""
 import sys, shutil
+from multiprocessing import Pool
 from pathlib import Path
 import numpy as np
 from PIL import Image
+from hilos import cuantos
 
 ESCALONES = {'139bf5eaad220e0d': 5.0}   # dibujos con los escalones de la DS: se redondean mas
 VIAS = {'70fd1d0a0e140df2', 'a73ab235b4b648dc'}
@@ -41,24 +43,25 @@ def via(a):
     return np.clip(np.minimum(y - ar, ab - y) / 4 + .5, 0, 1) * 255
 
 
+def una(x):
+    f, copia = x; im = Image.open(f)
+    if im.mode != 'RGBA': return
+    q = np.asarray(im); es_via = f.stem in VIAS; hay = (np.bincount(q[..., 3].ravel(), minlength=256) > 0); n = hay.sum()
+    if not es_via and n > 2 or not hay[:128].any(): return
+    if es_via and n > 60: return
+    p = q.astype(np.float32); a = p[..., 3]; s = ESCALONES.get(f.stem, min(a.shape) / 170)
+    b = via(a) if es_via else gauss(gauss(a, s, 0, 'edge'), s, 1, 'edge')
+    rgb = rellena(p[..., :3], a >= 128, 40 if es_via else 12)
+    if copia:
+        copia.mkdir(parents=True, exist_ok=True)
+        if not (copia / f.name).exists(): shutil.copyfile(f, copia / f.name)
+    Image.fromarray(np.clip(np.dstack([rgb, b]) + .5, 0, 255).astype('uint8')).save(f); return f"{f.stem} {'via' if es_via else ''}"
+
+
 def main():
     car = Path(sys.argv[1]); copia = Path(sys.argv[sys.argv.index('--copia') + 1]) if '--copia' in sys.argv else None
-    n = 0
-    for f in sorted(car.glob('*.png')):
-        im = Image.open(f)
-        if im.mode != 'RGBA': continue
-        p = np.asarray(im).astype(np.float32); a = p[..., 3]
-        es_via = f.stem in VIAS
-        if not es_via and len(np.unique(a)) > 2 or (a < 128).sum() == 0: continue
-        if es_via and len(np.unique(a)) > 60: continue
-        s = ESCALONES.get(f.stem, min(a.shape) / 170)
-        b = via(a) if es_via else gauss(gauss(a, s, 0, 'edge'), s, 1, 'edge')
-        rgb = rellena(p[..., :3], a >= 128, 40 if es_via else 12)
-        if copia:
-            copia.mkdir(parents=True, exist_ok=True)
-            if not (copia / f.name).exists(): shutil.copyfile(f, copia / f.name)
-        Image.fromarray(np.clip(np.dstack([rgb, b]) + .5, 0, 255).astype('uint8')).save(f); n += 1; print(f.stem, 'via' if es_via else '')
-    print(n, 'suavizadas')
+    with Pool(cuantos(10, .5)) as P: L = [r for r in P.imap(una, [(f, copia) for f in sorted(car.glob('*.png'))], 8) if r]
+    print(*L, f'{len(L)} suavizadas', sep='\n')
 
 
 if __name__ == '__main__': main()

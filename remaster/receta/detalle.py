@@ -17,21 +17,35 @@ from hilos import cuantos
 LARGO = .30                                                              # el alisado largo redondea las esquinas de las piedras
 _largo = E.a_lo_largo
 def nucleo(dll):
-    """toma y a_lo_largo de escenario.py, en C: las mismas cuentas"""
-    D = ctypes.CDLL(str(dll)); F = ctypes.POINTER(ctypes.c_float); I = ctypes.c_int; p = lambda v: v.ctypes.data_as(F); c = lambda v: np.ascontiguousarray(v, np.float32)
-    D.toma.argtypes = [F, I, I, I, F, F, I, F]; D.toma.restype = None; D.largo.argtypes = [F, I, I, I, F, ctypes.c_float, I, F, ctypes.c_float, F]; D.largo.restype = None
+    """las cuentas pesadas de escenario.py, en C: las mismas"""
+    from functools import lru_cache
+    D = ctypes.CDLL(str(dll)); P = ctypes.c_void_p; I = ctypes.c_int; R = ctypes.c_float; p = lambda v: v.ctypes.data; c = lambda v, t=np.float32: np.ascontiguousarray(v, t); py = {n: getattr(E, n) for n in ('g', 'ruido')}
+    for n, sale, v in (('toma', None, [P, I, I, I, P, P, I, P]), ('largo', I, [P, P, P, I, I, I, P, R, I, P, R, P]), ('gauss', I, [P, I, I, I, P, I, P]), ('tensor', None, [P, I, I, I, P, P, P]), ('rumbo', None, [P, P, P, ctypes.c_int64]),
+                       ('traves', None, [P, P, I, I, I, P, P, R, R, R, P]), ('amplia', I, [P, I, I, I, I, P])): f = getattr(D, n); f.argtypes = v; f.restype = sale
+    def cabe(r):
+        if not r: raise MemoryError('nucleo.c')
     def toma(a, y, x):
         a, y, x = c(a), c(y), c(x); n = a.size // (a.shape[0] * a.shape[1]); o = np.empty(y.shape + (n,), np.float32); D.toma(p(a), a.shape[0], a.shape[1], n, p(y), p(x), y.size, p(o)); return o
-    def f(a, tx, ty, coh, largo, n=7):
-        j = c(np.dstack([a, tx, ty])); h, w, k = a.shape; o = np.empty((h, w, k), np.float32); v = np.exp(-2. * (np.arange(1, n + 1) / n) ** 2); q = c(np.broadcast_to(coh, (h, w)))
-        D.largo(p(j), h, w, k, p(q), largo / n, n, p(c(v)), 1 + 2 * v.sum(), p(o)); return o
-    return toma, f
+    def a_lo_largo(a, tx, ty, coh, largo, n=7):
+        h, w, k = a.shape; o = np.empty((h, w, k), np.float32); v = np.exp(-2. * (np.arange(1, n + 1) / n) ** 2); q = c(np.broadcast_to(coh, (h, w))); a, tx, ty, u = c(a), c(tx), c(ty), c(v)
+        cabe(D.largo(p(a), p(tx), p(ty), h, w, k, p(q), largo / n, n, p(u), 1 + 2 * v.sum(), p(o))); return o
+    def g(a, s):
+        if a.dtype != np.float32 or s <= 0: return py['g'](a, s)
+        r = int(4 * s + .5); f = np.exp(-.5 / (s * s) * np.arange(-r, r + 1) ** 2); f = c((f / f.sum())[r:], np.float64); a = c(a); o = np.empty_like(a); cabe(D.gauss(p(a), a.shape[0], a.shape[1], a[0, 0].size, p(f), r, p(o))); return o
+    def direccion(a, s):
+        a = c(a); h, w, k = a.shape; v = [np.empty((h, w), np.float32) for _ in range(3)]; D.tensor(p(a), h, w, k, *map(p, v)); v = [g(x, s) for x in v]; D.rumbo(*map(p, v), h * w); return v
+    def a_traves(a, tx, ty, s, paso, umbral):
+        a, tx, ty = c(a), c(tx), c(ty); h, w, k = a.shape; l = g(c(a @ E.LUM[:k] + (a[..., 3] * .8 if k > 3 else 0)), s); o = np.empty_like(a); D.traves(p(a), p(l), h, w, k, p(tx), p(ty), s, paso, umbral, p(o)); return o
+    def ampliar(a, k):
+        h, w, n = a.shape; q = c(np.stack([nd.spline_filter(np.pad(a[..., i], 12, mode='edge'), 3, np.float64, mode='nearest') for i in range(n)], -1), np.float64); o = np.empty((h * k, w * k, n), np.float32); cabe(D.amplia(p(q), h, w, n, k, p(o))); return o
+    E.toma, E.a_lo_largo, E.g, E.direccion, E.a_traves, E.ampliar = toma, a_lo_largo, g, direccion, a_traves, ampliar
+    E.ruido = lru_cache(8)(py['ruido'])                                  # las del mismo tamano llevan el mismo ruido
 
 
 def prepara(a):
     """en cada proceso: el nucleo en C si esta compilado, y el alisado mas corto"""
     global A; A = a; f = _largo
-    if a.nucleo: E.toma, f = nucleo(a.nucleo)
+    if a.nucleo: nucleo(a.nucleo); f = E.a_lo_largo
     E.a_lo_largo = lambda a, tx, ty, coh, largo, n=7: f(a, tx, ty, np.clip(coh - .12, 0, 1), largo * LARGO, n)
 
 

@@ -9,7 +9,7 @@ from hilos import cuantos
 
 
 def arranca(dll):
-    if dll: E.toma, E.a_lo_largo = detalle.nucleo(dll)
+    if dll: detalle.nucleo(dll)
 
 
 if __name__ == '__main__':

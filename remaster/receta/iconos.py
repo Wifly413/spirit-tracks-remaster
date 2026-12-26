@@ -1,4 +1,5 @@
-"""iconos.py <celdas.pkl> <ui2d.pak ampliado> <salida ui2d.pak>: las piezas de los menús que se hacen aparte.
+"""iconos.py <celdas.pkl> <ui2d.pak ampliado> <salida ui2d.pak> [piezas.pkl]: las piezas de los menús que se hacen aparte.
+iconos.py <piezas.pkl>: dibuja por adelantado las de menus.py, que no necesitan nada.
 
 Letras, botones y corazones (menus.py), mandos del tren y botón Menú (mandos.py), cartel de los lugares e iconos pequeños (tonos.py)."""
 import io, json, os, pickle, struct, sys
@@ -60,8 +61,10 @@ def escribe(b,d,R,sal):
         struct.pack_into('<II',cab,24+20*i,len(cab)+len(dat),len(z)); dat.extend(z)
     Path(sal).write_bytes(cab+dat)
 if __name__=='__main__':
-    C=pickle.load(open(sys.argv[1],'rb')); import menus, mandos
-    tmp=Path(sys.argv[3]).with_suffix('.menus'); menus.patch_ui2d_pak(Path(sys.argv[2]),tmp,menus.build_all_pieces()); b,d=abre(tmp); R=dict(mandos.pinta(C,(b,d))); R.update(cartel(b,d))
+    import menus, mandos
+    if len(sys.argv)==2: Path(sys.argv[1]).write_bytes(pickle.dumps(menus.build_all_pieces())); sys.exit()
+    C=pickle.load(open(sys.argv[1],'rb')); piezas=pickle.loads(Path(sys.argv[4]).read_bytes()) if len(sys.argv)>4 else menus.build_all_pieces()
+    tmp=Path(sys.argv[3]).with_suffix('.menus'); menus.patch_ui2d_pak(Path(sys.argv[2]),tmp,piezas); b,d=abre(tmp); R=dict(mandos.pinta(C,(b,d))); R.update(cartel(b,d))
     L=json.loads(Path(__file__).with_name('datos').joinpath('iconos.json').read_text()); q={int(h,16):n for n in L for h in L[n]}; v={}
     for _,P in C:
         for x,y,w,h,hf,vf,px,H in P:

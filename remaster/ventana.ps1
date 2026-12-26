@@ -10,9 +10,9 @@ $ROMS = @{ 'dcb221a89acb894503a461c2c7d4cfdad9a06b68' = 'Europa, Rev 1' }
 
 # lo que tardo cada parte en el PC de pruebas, en segundos: solo sirve para repartir la barra
 $PASOS = @(
-    @('1/5', 'Preparando las herramientas', 60), @('2/5', 'Compilando el juego', 120), @('1/9', 'Leyendo tu juego', 2), @('2/9', 'Sacando las texturas originales', 15),
-    @('3/9', 'Ampliando las texturas', 105), @('4/9', 'Pueblos, campo y vías', 75), @('5/9', 'Personajes y tren', 48), @('6/9', 'Mazmorras, casas y enemigos', 617),
-    @('7/9', 'Rupias, corazones y efectos', 45), @('8/9', 'Suavizando los modelos', 23), @('9/9', 'Menús, mapas e iconos', 512), @('4/5', 'Juntándolo todo', 15), @('5/5', 'Últimas comprobaciones', 2))
+    @('1/5', 'Preparando las herramientas', 60), @('2/5', 'Compilando el juego', 80), @('1/9', 'Leyendo tu juego', 2), @('2/9', 'Sacando las texturas originales', 12),
+    @('3/9', 'Ampliando las texturas', 117), @('4/9', 'Pueblos, campo y vías', 60), @('5/9', 'Personajes y tren', 81), @('6/9', 'Mazmorras, casas y enemigos', 295),
+    @('7/9', 'Rupias, corazones y efectos', 49), @('8/9', 'Suavizando los modelos', 74), @('9/9', 'Menús, mapas e iconos', 20), @('4/5', 'Juntándolo todo', 15), @('5/5', 'Últimas comprobaciones', 2))
 $TOTAL = ($PASOS | ForEach-Object { $_[2] } | Measure-Object -Sum).Sum
 
 [xml]$X = @'
@@ -121,6 +121,7 @@ function Read-Log {
     $U.Registro.AppendText($t); $U.Registro.ScrollToEnd()
     foreach ($l in $t.Split("`n")) {
         if ($l -match '^ERROR: (.+)') { $E.Error = $Matches[1] }
+        if ($l -match 'con poca memoria') { ($PASOS | Where-Object { $_[0] -eq '9/9' })[2] = 400; $script:TOTAL = ($PASOS | ForEach-Object { $_[2] } | Measure-Object -Sum).Sum }   # crear.py los hace de uno en uno
         if ($l -notmatch '^\[(\d/\d)\] ') { continue }
         $i = [Array]::FindIndex($PASOS, [Predicate[object]] { param($p) $p[0] -eq $Matches[1] }.GetNewClosure()); if ($i -lt 0) { continue }
         $ahora = Get-Date
