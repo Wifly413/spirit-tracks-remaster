@@ -35,6 +35,7 @@
 #include <time.h>
 #include "rt.h"
 #include "threads.h"
+#include "settings.h"
 #include "arena.h"
 
 extern char snap_data_begin[], snap_data_end[], snap_bss_begin[], snap_bss_end[];
@@ -126,8 +127,11 @@ static int check(void) {
     g_total = 0;
     for (int i = 0; i < g_npiece; i++) g_total += g_piece[i].n;
     /* a file is only good for the build that wrote it: where things are, and how big */
-    snprintf(g_build, sizeof g_build, "%llx %llx %llx %llx %zx %zx %llx", (unsigned long long)(uintptr_t)snap_data_begin,
-             (unsigned long long)(uintptr_t)snap_bss_end, (unsigned long long)(uintptr_t)&rt_call, (unsigned long long)(uintptr_t)&capture,
+    /* (state_movable_text_begin comes right after this file: the saving thread's stack returns through state_save and
+     * state_service, so a build that changed their size must refuse the state, not crash in it. After an edit here
+     * that could keep the size, raise FILE_VERSION.) */
+    snprintf(g_build, sizeof g_build, "%llx %llx %llx %llx %llx %zx %zx %llx", (unsigned long long)(uintptr_t)snap_data_begin,
+             (unsigned long long)(uintptr_t)snap_bss_end, (unsigned long long)(uintptr_t)&rt_call, (unsigned long long)(uintptr_t)&capture, (unsigned long long)(uintptr_t)&state_movable_text_begin,
              g_total, sizeof(Fiber), (unsigned long long)arena_lo());
 #ifndef _WIN32
     {   /* (Linux: the core's merged constants, strings and floats, sit in one block that the button layer's own once
@@ -316,9 +320,8 @@ static int write_file(int k) {
         ok = fwrite(w, sizeof w, 1, f) == 1 && fwrite(&x->copy, sizeof x->copy, 1, f) == 1 && (!x->n || put_rle(f, x->bytes, x->n));
     }
     if (ok && a7n) ok = fwrite(a7d, 1, a7n, f) == a7n;
-    if (fclose(f) != 0) ok = 0;
-    if (ok) { remove(path); ok = rename(tmp, path) == 0; }
-    if (!ok) { remove(tmp); LOG(0, "states: couldn't write %s\n", path); }
+    ok = file_commit(f, tmp, path, ok, 0);
+    if (!ok) { LOG(0, "states: couldn't write %s\n", path); }
     return ok;
 }
 /* reads slot k's file into memory; 0 none, -1 another build, -2 broken */
@@ -388,7 +391,9 @@ int state_count(void) { return NSLOTS; }
 int state_info(int k, char *buf, int n) {
     Slot *s = (k >= 0 && k <= RESUME) ? slot_ready(k) : NULL;
     if (!s) { if (n) buf[0] = 0; return 0; }
-    time_t w = (time_t)s->when; struct tm tm = *localtime(&w);
+    time_t w = (time_t)s->when; struct tm *lt = localtime(&w), tm;
+    if (!lt) { snprintf(buf, (size_t)n, "?"); return 1; }   /* (a damaged file's date) */
+    tm = *lt;
     long ago = (long)(time(NULL) - w);
     static const char *days[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
     if (ago < 60) snprintf(buf, (size_t)n, "%02d:%02d, just now", tm.tm_hour, tm.tm_min);
@@ -429,7 +434,8 @@ int state_save(int k, const char **err) {
     }
     memcpy(s->thumb, thumb, sizeof thumb);
     s->checked_disk = 1;
-    write_file(k);
+    extern int g_control;
+    if (!write_file(k) && (!g_control || getenv("PH_STATEFILES"))) *err = "disk";   /* (in memory only: whoever asked says so) */
     return 0;
 }
 /* does not return when it works; reply: the harness waits for an answer */
@@ -480,7 +486,7 @@ void state_service(void) {
     const char *err; char msg[96];
     if (op == 1) {
         g_from_frame = 1; int r = state_save(k, &err); g_from_frame = 0;
-        if (r == 0) { snprintf(msg, sizeof msg, "State %d saved", k + 1); single_toast(msg); }
+        if (r == 0) { snprintf(msg, sizeof msg, *err ? "State %d not written to the disk: it is lost when you close the game" : "State %d saved", k + 1); single_toast(msg); }
         else if (r < 0) { snprintf(msg, sizeof msg, "State %d not saved: %s", k + 1, err); single_toast(msg); }
     } else if (op == 2 || op == 4) {
         if (load(op == 4 ? RESUME : k, &err, 0) < 0) {

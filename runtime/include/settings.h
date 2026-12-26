@@ -4,7 +4,11 @@
 
 const char *exe_dir(void);                 /* with a trailing separator */
 void settings_load(void);
-void settings_save(void);
+int settings_save(void);   /* 0: it could not be written (the file from before stays) */
+/* Writing over a player's file so that a full disk, a crash or a power cut never leaves it half written: everything
+ * goes to PATH.tmp, and only a whole one takes the file's place. 1 when done; 0 leaves the old file as it was. */
+int file_write_safe(const char *path, const void *data, size_t n);
+int file_commit(FILE *f, const char *tmp, const char *path, int ok, int sync);   /* the same for a file written in pieces: closes f */
 const char *setting_get(const char *key, const char *dflt);
 const char *language_dir(void);   /* "Spanish": the cartridge's folder of the game's language */
 int setting_int(const char *key, int dflt);

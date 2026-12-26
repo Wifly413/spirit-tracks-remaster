@@ -195,6 +195,29 @@ static void say(const char *msg) {
 }
 #endif
 
+/* the save's last chance, at the exit and before a restart: while it can't be written, the player can free the disk or
+ * close what holds the file, and try again */
+void save_flush_last(void) {
+    void save_flush(void); extern int g_save_dirty, g_control;
+    for (;;) {
+        save_flush();
+        if (!g_save_dirty || g_control) return;
+#ifdef _WIN32
+        if (MessageBoxA(NULL, tr("Your progress couldn't be saved: the disk is full, or the game's folder can't be written.\n\nFix it and press Retry. If you cancel, "
+                                 "what you did since the last save is lost."), GAME_NAME, MB_RETRYCANCEL | MB_ICONWARNING) != IDRETRY) return;
+#else
+        return;
+#endif
+    }
+}
+void launcher_save_locked(const char *path) {
+    extern int g_control; static char b[1500];
+    snprintf(b, sizeof b, tr("Your save can't be read, another program is using it:\n%s\n\nClose that program and start the game again. Nothing has been changed."), path);
+    fprintf(stderr, "%s\n", b);
+    if (!g_control) say(b);
+    _exit(1);
+}
+
 /* a save file to import (Settings > Game); 0 if none was chosen */
 int launcher_pick_save(char *out, size_t n) {
 #ifdef _WIN32

@@ -60,6 +60,8 @@ New-Item -ItemType Directory -Force $Salida | Out-Null
 $libre = (Get-Item -LiteralPath $Salida).PSDrive.Free
 if ($libre -lt 2GB) { throw "Hacen falta 2 GB libres en $Salida y hay $([Math]::Round($libre / 1GB, 1))." }
 Write-Host "ROM: $($ROMS[$sha])"
+# dos a la vez en la misma carpeta de trabajo se borrarian lo hecho una a la otra (Windows lo suelta solo al terminar)
+try { $Cerrojo = [IO.File]::Open("$Work\en-uso", 'OpenOrCreate', 'ReadWrite', 'None') } catch { throw "Ya se esta creando el remaster en $Work. Espera a que termine esa ventana." }
 
 Paso 1 'Herramientas'
 $gh = 'https://github.com'; $py = 'https://files.pythonhosted.org/packages'
@@ -105,7 +107,7 @@ $todo = @(Get-ChildItem -Recurse -File -LiteralPath $PSScriptRoot -Include *.py,
 $suma = ($todo | Sort-Object FullName | ForEach-Object { (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash }) -join ''
 $marca = "$sha " + [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::ASCII.GetBytes($suma))).Replace('-', '')
 $T = "$Work\trabajo"; $Lista = "$Work\texturas-hechas.txt"
-if (-not ((Test-Path -LiteralPath $Lista) -and (Get-Content -LiteralPath $Lista -Raw).Trim() -eq $marca -and (Test-Path -LiteralPath "$T\textures\ui2d.pak"))) {
+if (-not ((Test-Path -LiteralPath $Lista) -and "$(Get-Content -LiteralPath $Lista -Raw)".Trim() -eq $marca -and (Test-Path -LiteralPath "$T\textures\ui2d.pak"))) {
     if (Test-Path -LiteralPath $Lista) { Remove-Item -LiteralPath $Lista }
     if (Test-Path -LiteralPath $T) { Remove-Item -Recurse -Force -LiteralPath $T }
     & $Python -u "$PSScriptRoot\receta\crear.py" --rom $Rom --trabajo $T --herramientas $Work --materiales $Materiales
@@ -117,8 +119,18 @@ Paso 4 'Juntarlo todo'
 New-Item -ItemType Directory -Force $Salida | Out-Null
 robocopy "$Work\juego" $Salida /E /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "No se ha podido copiar el juego ($LASTEXITCODE)" }
-robocopy "$T\textures" "$Salida\textures" /MIR /MT:8 /NFL /NDL /NJH /NJS /NP | Out-Null
+robocopy "$T\textures" "$Salida\textures" /E /MT:8 /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "No se han podido copiar las texturas ($LASTEXITCODE)" }
+# de una version anterior se quita solo lo que puso ella: lo que alguien haya anadido a textures se queda
+$Puestas = "$Salida\texturas-del-remaster.txt"; $raiz = (Resolve-Path -LiteralPath "$T\textures").ProviderPath.TrimEnd('\').Length + 1
+$ahora = @(Get-ChildItem -Recurse -File -LiteralPath "$T\textures" | ForEach-Object { $_.FullName.Substring($raiz) })
+if (Test-Path -LiteralPath $Puestas) {
+    $quedan = New-Object 'Collections.Generic.HashSet[string]' ([string[]]$ahora, [StringComparer]::OrdinalIgnoreCase)
+    foreach ($r in Get-Content -LiteralPath $Puestas -Encoding UTF8) {
+        if ($r -and $r -notmatch '\.\.|:|^\\' -and -not $quedan.Contains($r) -and (Test-Path -LiteralPath "$Salida\textures\$r" -PathType Leaf)) { Remove-Item -LiteralPath "$Salida\textures\$r" }
+    }
+}
+Set-Content -LiteralPath $Puestas $ahora -Encoding UTF8
 $global:LASTEXITCODE = 0
 
 Paso 5 'Comprobar'

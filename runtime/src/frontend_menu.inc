@@ -62,6 +62,9 @@ static int g_profile_now = 1, g_profile_pick = 1;   /* the save profile in use /
  * CRC-16) and the copy in memory. Changing it restarts the game. The port's PC wording of messages follows in French
  * and Spanish (dialogue.txt), and the port's own menus in Spanish (tr.c). */
 static const char k_lang_names[6][12] = {"Automatic", "English", "Français", "Deutsch", "Italiano", "Español"};
+/* a message about the row just used, shown in place of its description (the game's own messages are under the menu) */
+static char g_menu_said[200]; static u32 g_menu_said_at;
+static void menu_say(const char *m) { snprintf(g_menu_said, sizeof g_menu_said, "%s", m); g_menu_said_at = SDL_GetTicks(); single_toast(m); }
 static int g_lang_pick, g_lang_confirmed;   /* the Language row's choice; set once Enter takes it (only then is it saved) */
 static void language_apply(void) {
     int language_ds(void); int code = language_ds();
@@ -148,7 +151,7 @@ static void settings_apply(void) {
     { int save_profile(void); g_profile_now = g_profile_pick = save_profile(); }
 }
 /* the running game -> settings.ini (when the menu closes) */
-static void settings_store(void) {
+static int settings_store(void) {
     setting_set("layout", k_layouts[g_layout & 3]);
     setting_set("widescreen", g_wide_modes[wide_index()].name);
     setting_set_int("fullscreen", is_fullscreen());
@@ -210,7 +213,7 @@ static void settings_store(void) {
     setting_set_int("check_for_updates", g_auto_update);
     keybind_store();
     padbind_store();
-    settings_save();
+    return settings_save();
 }
 
 /* ---- the keyboard keys (keybind.c): three pages under Controls ---- */
@@ -599,7 +602,7 @@ static void menu_rows(MenuView *v) {
             snprintf(au, sizeof au, now ? "Automatic (%s)" : "Auto (%s)", k_lang_names[os_language()]);
             if (g_lang_pick == 0) nm = au;
             if (now) snprintf(lv, sizeof lv, "%s", nm);
-            else snprintf(lv, sizeof lv, "%s - Enter", nm);   /* (short: the Game page's rows share the width with the slot picture) */
+            else snprintf(lv, sizeof lv, "%s - %s", nm, tr("Enter"));   /* (short: the Game page's rows share the width with the slot picture) */
             ROW(R_LANGUAGE, "Language", "The language of the game's text. Automatic follows your computer's language. Choose one and press Enter to switch: the game restarts at the title; your saves are the same in every language. These menus are in English or Spanish.", 1, "%s", lv);
         }
         { extern int g_menu_look; int menuart_load(void);
@@ -768,12 +771,15 @@ static int menu_change(MenuView *v, int dir) {
     case R_LOADSTATE: if (!dir) { state_request(2, state_slot()); return ACT_RESUME; } return ACT_NONE;
     case R_PROFILE:   /* left / right choose, Enter switches */
         if (dir) { g_profile_pick = (g_profile_pick - 1 + dir + 3) % 3 + 1; return ACT_NONE; }
-        if (g_profile_pick != g_profile_now) { setting_set_int("save_profile", g_profile_pick); settings_store(); void program_restart(void); program_restart(); }
+        if (g_profile_pick != g_profile_now) { setting_set_int("save_profile", g_profile_pick);
+            if (!settings_store()) { setting_set_int("save_profile", g_profile_now); menu_say("Settings not saved: check the disk space and the folder"); return ACT_NONE; }
+            void program_restart(void); program_restart(); }
         return ACT_NONE;
     case R_LANGUAGE:   /* left / right choose, Enter switches (the Continue state holds the old language's text: forgotten) */
         {   extern int g_language_boot; const char *language_setting_name(int);
             if (dir) { g_lang_pick = (g_lang_pick + dir + 6) % 6; return ACT_NONE; }
-            if (g_lang_pick != g_language_boot) { g_lang_confirmed = 1; setting_set("language", language_setting_name(g_lang_pick)); settings_store();
+            if (g_lang_pick != g_language_boot) { g_lang_confirmed = 1; setting_set("language", language_setting_name(g_lang_pick));
+                if (!settings_store()) { g_lang_confirmed = 0; setting_set("language", language_setting_name(g_language_boot)); menu_say("Settings not saved: check the disk space and the folder"); return ACT_NONE; }
                 void program_restart(void), state_forget_resume(void); state_forget_resume(); program_restart(); }
             return ACT_NONE; }
     case R_IMPORT: {
@@ -784,12 +790,12 @@ static int menu_change(MenuView *v, int dir) {
         if (!launcher_pick_save(path, sizeof path)) {
             if (fs) set_fullscreen(1);
 #ifndef _WIN32
-            single_toast("No file picker found (install zenity)");
+            menu_say("No file picker found (install zenity)");
 #endif
             return ACT_NONE;
         }
         int ok = save_import(path, m, sizeof m);
-        single_toast(m);
+        menu_say(m);
         if (ok) { void program_restart(void), state_forget_resume(void); state_forget_resume(); program_restart(); }
         if (fs) set_fullscreen(1);
         return ACT_NONE;
@@ -798,7 +804,7 @@ static int menu_change(MenuView *v, int dir) {
         if (dir) return ACT_NONE;
         int bug_report(char *msg, size_t n); char m[200];
         if (is_fullscreen()) set_fullscreen(0);   /* (the folder and the browser would open behind it) */
-        bug_report(m, sizeof m); single_toast(m);
+        bug_report(m, sizeof m); menu_say(m);
         return ACT_NONE;
     }
     case R_DEVTOOLS: g_dev_tools ^= 1; return ACT_NONE;
@@ -1020,6 +1026,8 @@ static void menu_run(void) {
         tex_size(T_MENU, bw, bh);
         v.appear = (SDL_GetTicks() - opened) / 160.0f;
         menu_rows(&v);
+        if (move || tabd) g_menu_said[0] = 0;
+        if (g_menu_said[0] && SDL_GetTicks() - g_menu_said_at < 8000 && v.cursor < v.nrows) v.rows[v.cursor].help = g_menu_said;
         single_menu_draw(g_menu_buf, bw, bh, g_menu_back, g_menu_backw, g_menu_backh, &v, tabs, rows, &closeb);
         tex_put(T_MENU, 0, 0, bw, bh, g_menu_buf, bw);
         frame_clear(ow, oh);
@@ -1038,7 +1046,7 @@ static void menu_run(void) {
     if (g_menu_test) { g_next_tick = SDL_GetPerformanceCounter(); return; }
     last_tab = v.tab;
     if (!assist_name_entry()) SDL_StopTextInput();
-    settings_store();
+    settings_store(); g_menu_said[0] = 0;
     { extern int g_language_boot; if (!g_lang_confirmed) g_lang_pick = g_language_boot; }   /* (an untaken choice is forgotten) */
     /* the keys and buttons that closed the menu must not reach the game */
     g_kb_assist = (AssistInput){0}; g_host_keys = 0x3FF; g_host_ext = 0x7F; g_kb_arrows = 0; g_kb_fold = 0;

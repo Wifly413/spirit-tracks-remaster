@@ -5,6 +5,7 @@
  * on what a player chose. */
 #ifdef _WIN32
 #include <windows.h>   /* before rt.h: arm.h defines a macro named R */
+#include <io.h>        /* _commit, _fileno */
 #else
 #include <unistd.h>
 #endif
@@ -59,15 +60,43 @@ void settings_load(void) {
     fclose(f);
 }
 
-void settings_save(void) {
+int file_commit(FILE *f, const char *tmp, const char *path, int ok, int sync) {
+    if (ferror(f) || fflush(f) != 0) ok = 0;
+#ifdef _WIN32
+    if (ok && sync && _commit(_fileno(f)) != 0) ok = 0;
+#else
+    if (ok && sync && fsync(fileno(f)) != 0) ok = 0;
+#endif
+    if (fclose(f) != 0) ok = 0;
+    if (ok) {
+#ifdef _WIN32
+        ok = 0;   /* (an antivirus or a cloud copy may hold the old file for a moment) */
+        for (int i = 0; i < 6 && !ok; i++) { if (i) Sleep(15); ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | (sync ? MOVEFILE_WRITE_THROUGH : 0)) != 0; }
+#else
+        ok = rename(tmp, path) == 0;
+#endif
+    }
+    if (!ok) remove(tmp);
+    return ok;
+}
+int file_write_safe(const char *path, const void *data, size_t n) {
+    char tmp[1200]; snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return 0;
+    return file_commit(f, tmp, path, fwrite(data, 1, n, f) == n, 1);
+}
+
+int settings_save(void) {
     extern int g_control;
-    if (g_control || !g_path[0]) return;
-    FILE *f = fopen(g_path, "w");
-    if (!f) { LOG(0, "cannot write %s\n", g_path); return; }
+    if (g_control || !g_path[0]) return 1;
+    char tmp[1110]; snprintf(tmp, sizeof tmp, "%s.tmp", g_path);
+    FILE *f = fopen(tmp, "w");
+    if (!f) { LOG(0, "cannot write %s\n", tmp); return 0; }
     fprintf(f, "# %s: settings. The settings menu (Esc, or Back + Start)\n"
                "# writes this file; you can also edit it while the game is closed.\n", game_title());
     for (int i = 0; i < g_nset; i++) fprintf(f, "%s = %s\n", g_set[i].key, g_set[i].val);
-    fclose(f);
+    if (file_commit(f, tmp, g_path, 1, 0)) return 1;
+    LOG(0, "cannot write %s\n", g_path); return 0;
 }
 
 const char *setting_get(const char *key, const char *dflt) {
@@ -152,7 +181,7 @@ int g_saved_argc; char **g_saved_argv;
 /* Spirit Tracks' Music / Sound effects volumes, 0..100 (st_sound.c; kept here, outside the save states) */
 int g_snd_music = 100, g_snd_sfx = 100;
 void program_restart(void) {
-    void save_flush(void); save_flush();
+    void save_flush_last(void); save_flush_last();
 #ifdef _WIN32
     wchar_t exe[1024]; GetModuleFileNameW(NULL, exe, 1024);
     STARTUPINFOW si; PROCESS_INFORMATION pi; memset(&si, 0, sizeof si); si.cb = sizeof si;

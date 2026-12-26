@@ -2,6 +2,8 @@
  * backup memory over AUXSPI). Reference: GBATEK "DS Inter Process
  * Communication" and "DS Cartridge Protocol"; melonDS NDSCart.cpp. */
 #include "rt.h"
+#include "settings.h"
+#include <errno.h>
 
 int dma_card_waiting(int cpu);
 
@@ -124,10 +126,9 @@ static u64 g_save_dirty_frame;
 void save_flush(void) {
     if (!g_save_dirty) return;
     if (!g_save_path[0]) { g_save_dirty = 0; return; }   /* no save file (test runs): nothing to write, not busy */
-    FILE *f = fopen(g_save_path, "wb");
-    if (!f) { LOG(0, "cannot write save %s\n", g_save_path); return; }
-    fwrite(g_save, 1, SAVE_SIZE, f);   /* the game's flash: 512 KiB (PH) or 1 MiB (ST) */
-    fclose(f);
+    /* the game's flash: 512 KiB (PH) or 1 MiB (ST). Not written whole (a full disk, no permission): the file from before
+     * stays, this one stays pending, and save_tick tries again */
+    if (!file_write_safe(g_save_path, g_save, SAVE_SIZE)) { LOG(0, "cannot write save %s\n", g_save_path); return; }
     g_save_dirty = 0;
     LOG(1, "saved %s\n", g_save_path);
 }
@@ -162,13 +163,25 @@ void save_init(const char *path) {
     }
     memset(g_save, 0xFF, sizeof g_save);
     FILE *f = fopen(path, "rb");
+#ifdef _WIN32
+    if (!f && errno != ENOENT) {   /* there, but held by another program: starting without it would end up writing over it */
+        void __stdcall Sleep(unsigned long); void launcher_save_locked(const char *path);
+        for (int i = 0; i < 20 && !f && errno != ENOENT; i++) { Sleep(50); f = fopen(path, "rb"); }
+        if (!f && errno != ENOENT) launcher_save_locked(path);   /* (says so and ends) */
+    }
+#endif
     if (f) {   /* (any format save_import takes: a renamed .duc works too) */
         static u8 buf[SAVE_MAX + 0x10000]; size_t n = fread(buf, 1, sizeof buf, f); fclose(f);
         char why[160];
-        if (n == sizeof buf || !save_image(buf, n, g_save, why, sizeof why)) { memset(g_save, 0xFF, sizeof g_save); if (n > (size_t)SAVE_MAX) n = SAVE_MAX; memcpy(g_save, buf, n); }
+        if (n == sizeof buf || !save_image(buf, n, g_save, why, sizeof why)) {
+            int blank = 1; for (size_t i = 0; i < n && blank; i++) blank = buf[i] == 0xFF || !buf[i];
+            char bad[1100]; snprintf(bad, sizeof bad, "%s.damaged", path); FILE *o = blank ? NULL : fopen(bad, "rb");
+            if (o) fclose(o); else if (!blank) file_write_safe(bad, buf, n);   /* (kept as it was found: the game writes over what it can't read) */
+            memset(g_save, 0xFF, sizeof g_save); if (n > (size_t)SAVE_MAX) n = SAVE_MAX; memcpy(g_save, buf, n);
+        }
         LOG(1, "loaded save %s (%zu bytes)\n", path, n);
     }
-    atexit(save_flush);
+    { void save_flush_last(void); atexit(save_flush_last); }
 }
 /* Settings > Game > Import a save: a save from another emulator or a cheat device
  * replaces this profile's save (the old one is kept as <save>.bak). Raw 512 KiB
@@ -189,7 +202,15 @@ int save_image(const u8 *buf, size_t sz, u8 *out, char *msg, size_t n) {
         return 0;
     }
     memset(out, 0xFF, SAVE_SIZE); memcpy(out, d, dn);
-    if (!g_game_ph && dn < 0xF4E40) {
+    if (!g_game_ph) {   /* one of the two files' two copies has to be there, by the words they start with: any other game's save of the same size got in */
+        static const u32 at[4] = {0, 0xE00, 0x7A700, 0x7B500}; static const u8 k1[4] = {0, 0xE0, 0xFE, 0xFF}, k2[4] = {0, 0x60, 0, 0};
+        int found = 0, any = 0;
+        for (int i = 0; i < 4; i++) found |= !memcmp(out + at[i] + 8, k1, 4) && !memcmp(out + at[i] + 16, k2, 4);
+        for (size_t i = 0; i < 0x2000 && !any; i++) any = out[i] != 0xFF && out[i] != 0;
+        if (any && !found) { snprintf(msg, n, "That isn't a Spirit Tracks save."); return 0; }
+    }
+    int nohead = 1; for (int i = 0; i < 64 && nohead; i++) nohead = out[0xF4E00 + i] == 0xFF;   /* (or a save begun from a save state, without one) */
+    if (!g_game_ph && (dn < 0xF4E40 || nohead)) {
         /* Spirit Tracks keeps its file header (two copies of a magic/state record) at the
          * chip's end, which a cut-down dump loses: put a header for "files in use" back.
          * The game then finds file 1, says file 2's (lost) data is corrupted, and rebuilds
@@ -206,13 +227,17 @@ int save_import(const char *path, char *msg, size_t n) {
     FILE *f = fopen(path, "rb");
     if (!f) { snprintf(msg, n, "Could not open that file."); return 0; }
     static u8 buf[SAVE_MAX + 0x10000], img[SAVE_MAX];
-    size_t sz = fread(buf, 1, sizeof buf, f); int more = fgetc(f) != EOF; fclose(f);
+    size_t sz = fread(buf, 1, sizeof buf, f); int more = fgetc(f) != EOF, bad = ferror(f); fclose(f);
+    if (bad) { snprintf(msg, n, "Could not open that file."); return 0; }
     if (more) { snprintf(msg, n, "That file is too big to be a %s save.", g_game_ph ? "Phantom Hourglass" : "Spirit Tracks"); return 0; }
     if (!save_image(buf, sz, img, msg, n)) return 0;
     const u8 *d = img;
     if (g_save_path[0]) {   /* keep the one being replaced */
         char bak[1100]; snprintf(bak, sizeof bak, "%s.bak", g_save_path);
-        FILE *b = fopen(bak, "wb"); if (b) { fwrite(g_save, 1, SAVE_SIZE, b); fclose(b); }
+        int blank = 1; for (u32 i = 0; i < 0x2000 && blank; i++) blank = g_save[i] == 0xFF || !g_save[i];   /* (nothing to keep: a good copy from before stays) */
+        if ((!blank && !file_write_safe(bak, g_save, SAVE_SIZE)) || !file_write_safe(g_save_path, d, SAVE_SIZE)) {
+            snprintf(msg, n, "Not imported: the folder can't be written, or the disk is full."); return 0;
+        }
     }
     memcpy(g_save, d, SAVE_SIZE);
     g_save_dirty = 1;
@@ -225,7 +250,14 @@ void save_tick(u64 frame) {
     static int was_dirty;
     save_log_tick();
     if (g_save_dirty && !was_dirty) g_save_dirty_frame = frame;
-    if (g_save_dirty) { if (g_spi_pos == 0 && frame - g_save_dirty_frame > 60) save_flush(); }
+    if (g_save_dirty && g_spi_pos == 0 && frame - g_save_dirty_frame > 60) {
+        static u64 told; void single_toast_long(const char *msg);
+        save_flush();
+        if (g_save_dirty) {   /* (again in a second; said now and every half a minute) */
+            g_save_dirty_frame = frame;
+            if (!told || frame - told > 1800) { told = frame; single_toast_long("Your save can't be written: check the disk space and the folder"); }
+        }
+    }
     was_dirty = g_save_dirty;
 }
 

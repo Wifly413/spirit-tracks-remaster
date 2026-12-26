@@ -721,7 +721,7 @@ static void set_action(int act, int down) {
 }
 /* the volume while playing: - and = (and the keypad's - / +) step it by 5%, F9 mutes;
  * a slider shows it for a moment (single screen; a title-bar message in the other layouts) */
-static void settings_store(void);
+static int settings_store(void);
 void single_volume_show(int vol, int muted);
 static int is_volume_key(SDL_Keycode k) {
     return k == SDLK_MINUS || k == SDLK_KP_MINUS || k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS;
