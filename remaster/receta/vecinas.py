@@ -6,6 +6,8 @@ from pathlib import Path
 from multiprocessing import Pool
 import numpy as np
 from PIL import Image
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from hilos import cuantos
 
 GRIS = [.3, .59, .11]; S = lambda a, b, x: (lambda t: t * t * (3 - 2 * t))(np.clip((x - a) / (b - a), 0, 1))
 CAMINOS = [(t, 'field1_f0_0', 'field1_g0') for t in ('field1_g1', 'field1_g2', 'field1_g3')] + [(t, 'fu_plf', 'field1_g0') for t in ('fu_rdf_0', 'fu_rdf_a', 'fu_rdf_ab')] + [(t, 'fu_plf', None) for t in ('fu_plf_0', 'fu_plf_a', 'fu_plf_a2', 'fu_plf_ab', 'fu_plf_b', 'fu_plf_dab', 'fu_pls_012')]
@@ -58,6 +60,6 @@ def arranca(*a):
 
 if __name__ == '__main__':
     a = tuple(map(Path, sys.argv[1:4]))
-    with Pool(6, arranca, a) as P: R = P.map(una, [*CAMINOS, *SECAS, DOBLE], chunksize=1)       # se guardan al final: unas leen a otras
+    with Pool(cuantos(6, .5), arranca, a) as P: R = P.map(una, [*CAMINOS, *SECAS, DOBLE], chunksize=1)       # se guardan al final: unas leen a otras
     for h, x in R: Image.fromarray(x).save(a[2] / f'{h}.png')
     print(len(R), 'texturas en', a[2])

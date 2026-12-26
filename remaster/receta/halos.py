@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage as nd
 import bordes
+from hilos import cuantos
 
 M = 6                                                                    # margen, en puntos de la DS
 
@@ -62,6 +63,6 @@ def arranca(a): global A, L, REP, IND; A = a; L = json.loads(a.lista.read_text()
 if __name__ == '__main__':
     p = argparse.ArgumentParser()
     for n in ('tex', 'repite', 'lista', 'salida'): p.add_argument(n, type=Path)
-    p.add_argument('--hilos', type=int, default=max(1, min(10, (os.cpu_count() or 4) - 2))); a = p.parse_args(); a.salida.mkdir(parents=True, exist_ok=True); arranca(a)
+    p.add_argument('--hilos', type=int, default=cuantos(10, 0.3)); a = p.parse_args(); a.salida.mkdir(parents=True, exist_ok=True); arranca(a)
     with Pool(a.hilos, arranca, (a,)) as T: r = T.map(hace, sorted(L, key=lambda h: -(a.tex / f'orig/{h}.png').stat().st_size), chunksize=1)
     print(len(r), 'texturas en', a.salida)

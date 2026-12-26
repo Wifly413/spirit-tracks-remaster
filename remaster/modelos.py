@@ -11,6 +11,7 @@ from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 import nsbmd
+from hilos import cuantos
 
 N = 4                                                                     # trozos por lado
 REJILLA = [(i, j, N - i - j) for i in range(N + 1) for j in range(N + 1 - i)]   # pesos de las esquinas 0, 1, 2
@@ -346,7 +347,7 @@ def escribe(raiz, sal, indice):
             tex += [(h, 65536 + num) for h in texturas(indice, ar, nsbmd.lz10(open(ruta, 'rb').read()), n, RUEDA)] if any(k in m for m in mats for k in RUEDA) else []
             if HINCHA in corte: hincha.add(num)
             tarea.append((ar, n, num, caras, mats, fijos, corte))
-    with ProcessPoolExecutor(max(1, min(8, (os.cpu_count() or 4) - 2))) as ex:
+    with ProcessPoolExecutor(cuantos(8, .5)) as ex:
         for (ar, n, _, caras, *_), t in zip(tarea, ex.map(uno, tarea)): tri += t; print(ar, n, len(caras), 'caras ->', len(t))
     os.makedirs(sal, exist_ok=True)
     with open(os.path.join(sal, 'modelos.bin'), 'wb') as f:
