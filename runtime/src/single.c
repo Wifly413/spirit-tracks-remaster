@@ -5008,7 +5008,13 @@ void single_compose(void) {
             float dx = side ? g_cw - m - w * s : m, dy = g_ch - m - h * s;
             ROLE(R2D_UI, blit(g_btn[side], 256, 192, x0, y0b, w, h, dx, dy, w * s, h * s, 256, 0, 0, 1));
             g_moved[g_nmoved++] = (Moved){x0, y0b, x1, 192, dx, dy, s};
-            for (int y = y0b; y < 192; y++) for (int x = x0; x < x1; x++) if (g_btn[side][y * 256 + x] >> 24) mc[y * 256 + x] = 0;
+            /* (the train's two screens, Arrange Cars and Purchase Car: the wall under the button is a pattern over the
+             * board, so the hole takes the wall 32 pixels further in, one repeat of it, instead of the board's plain colour) */
+            int wall = !g_game_ph && (game_ui_mode() == 14 || game_ui_mode() == 19), in = side ? -32 : 32;
+            for (int y = y0b; y < 192; y++) for (int x = x0; x < x1; x++) if (g_btn[side][y * 256 + x] >> 24) {
+                int from = y * 256 + x + in;
+                mc[y * 256 + x] = wall && x + in >= 0 && x + in < 256 && !(g_job_mobj[from] >> 24) ? g_job_mc[1][from] : 0;
+            }
         }
         /* what the DS cut at its screen edges (Spirit Tracks' page tabs, half out of sight) sits in the
          * middle of the board here: it fades out as if tucked under the board, not sliced */

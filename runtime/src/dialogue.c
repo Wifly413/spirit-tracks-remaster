@@ -778,8 +778,8 @@ void dialogue_st_frame(void) {
     if (!g_enabled) return;
     if (g_nstf < 0) {
         g_nstf = 0;
-        static const char k_dirs[3][16] = {"English/Message", "French/Message", "Spanish/Message"};   /* (characters, not pointers, as k_words) */
-        for (int i = 0; i < 3; i++) romfs_list(k_dirs[i], st_list_cb, (void *)k_dirs[i]);
+        static const char k_dirs[5][16] = {"English/Message", "French/Message", "Spanish/Message", "German/Message", "Italian/Message"};   /* (characters, not pointers, as k_words) */
+        for (int i = 0; i < 5; i++) romfs_list(k_dirs[i], st_list_cb, (void *)k_dirs[i]);
     }
     static u64 next; static u32 last_key;
     u32 key = gs_scene_key() ^ (u32)gs_ui_mode() << 20;
@@ -813,7 +813,7 @@ void dialogue_st_frame(void) {
  * ov000:02067548 takes a file's record (its first word: the INF1 section, 0x20 into the file) and a
  * message index and returns that message's INF1 entry */
 typedef struct { int msg; u64 frame; } StRecent;
-static StRecent g_st_recent[48];
+static StRecent g_st_recent[160];   /* (one per g_stf entry: every language's files) */
 void hle_st_bmg_entry_orig(Cpu *c);
 void hle_st_bmg_entry(Cpu *c) {
     u32 rec = c->r[0]; int m = (int)(c->r[1] & 0xFFFF);
@@ -832,15 +832,24 @@ void hle_st_bmg_entry(Cpu *c) {
         if (same) { g_st_recent[f].msg = m; g_st_recent[f].frame = g_frames; return; }
     }
 }
-static u64 st_recent_frame(int nf, int *msg) { if (nf < 0 || nf >= 48) return 0; *msg = g_st_recent[nf].msg; return g_st_recent[nf].frame; }
-static int st_file(const char *file) { for (int f = 0; f < g_nstf; f++) if (!strcmp(g_stf[f].name, file)) return f; return -1; }
+static u64 st_recent_frame(int nf, int *msg) { if (nf < 0 || nf >= 160) return 0; *msg = g_st_recent[nf].msg; return g_st_recent[nf].frame; }
+/* (every language has a file of each name: the one the game looked up last, else one it holds, else the first) */
+static int st_file(const char *file) {
+    int best = -1, held = 0;
+    for (int f = 0; f < g_nstf; f++) {
+        if (strcmp(g_stf[f].name, file)) continue;
+        int h = 0; for (int k = 0; k < g_nstl; k++) h |= g_stl[k].nf == f;
+        if (best < 0 || g_st_recent[f].frame > g_st_recent[best].frame || (g_st_recent[f].frame == g_st_recent[best].frame && h && !held)) { best = f; held = h; }
+    }
+    return best;
+}
 /* Spirit Tracks: the file of the K-th most recent lookup (0 the latest) no older than MAX_AGE frames
  * (remarks over the map come from many files: Zelda's on the train, a call from off screen in a village) */
 const char *dialogue_st_recent_file(int k, int max_age) {
-    int used[48] = {0};
+    int used[160] = {0};
     for (int i = 0; i <= k; i++) {
         int best = -1;
-        for (int f = 0; f < g_nstf && f < 48; f++)
+        for (int f = 0; f < g_nstf; f++)
             if (!used[f] && g_st_recent[f].frame && g_frames - g_st_recent[f].frame <= (u64)max_age && (best < 0 || g_st_recent[f].frame > g_st_recent[best].frame)) best = f;
         if (best < 0) return NULL;
         if (i == k) return g_stf[best].name;

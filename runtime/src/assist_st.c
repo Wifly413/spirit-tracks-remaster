@@ -857,6 +857,45 @@ static int g_msg_box;   /* a message box across the bottom (waiting for a press:
 static u64 g_rail_lesson;   /* (the frame a rail map lesson was last up) */
 int assist_st_rail_lesson(void) { return g_rail_lesson && g_frames - g_rail_lesson <= 2; }
 static int shop_btn_st(int quit); static int ware_target(int w); static int g_shop_click, g_sv_pick = -1, g_shop_a;
+/* the train screens (UI 14 the workshop, 19 Linebeck's shop): their drawings run together (the tabs became one button,
+ * the strip under the list another whose middle does nothing, the treasures of a price looked like buttons, and the
+ * list behind a question could still be reached), so the buttons are given by what the page is */
+static void tb_find_rows(void); static int tb_shown(int sty[3]);
+static int train_tg(int x0lo, int x0hi, int y0lo, int y0hi, int wlo, int whi, int hhi) {
+    for (int i = 0; i < g_ntg; i++) {
+        int w = g_tg[i].x1 - g_tg[i].x0, h = g_tg[i].y1 - g_tg[i].y0;
+        if (g_tg[i].x0 >= x0lo && g_tg[i].x0 <= x0hi && g_tg[i].y0 >= y0lo && g_tg[i].y0 <= y0hi && w >= wlo && w <= whi && h <= hhi) return i;
+    }
+    return -1;
+}
+static int g_train_first;   /* (where the ring starts on the page; -1: the first button) */
+static void train_targets(int ui) {
+    Rect t[MAX_TG]; int n = 0, a, b, sty[3];
+    g_train_first = -1;
+    a = train_tg(0, 10, 76, 92, 100, 140, 40); b = train_tg(120, 140, 76, 92, 100, 140, 40);   /* a question: its two answers */
+    if (a >= 0 && b >= 0) { t[0] = g_tg[a]; t[1] = g_tg[b]; memcpy(g_tg, t, sizeof(Rect) * 2); g_ntg = 2; g_train_first = 0; return; }
+    tb_find_rows();
+    if (!tb_shown(sty)) {
+        a = train_tg(0, 4, 150, 191, 100, 140, 42); b = train_tg(118, 140, 150, 191, 100, 140, 42);   /* a price: Quit and Buy */
+        if (ui == 19 && a >= 0 && b >= 0) { t[0] = g_tg[a]; t[1] = g_tg[b]; memcpy(g_tg, t, sizeof(Rect) * 2); g_ntg = 2; g_train_first = 1; }
+        return;   /* (the kinds: as they are drawn) */
+    }
+    a = train_tg(150, 255, 0, 40, 20, 106, 48);   /* see it all (the workshop) */
+    if (ui == 14 && a >= 0) t[n++] = g_tg[a];
+    b = train_tg(60, 80, 150, 191, 100, 130, 42);   /* choose, once a row is */
+    if (b >= 0) t[n++] = g_tg[b];
+    const u32 *img = single_obj_layer();
+    static const s16 tab[4] = {28, 64, 101, 135};
+    for (int k = 0; k < 4 && img; k++) {
+        int c = 0;
+        for (int y = 14; y < 30; y += 2) for (int x = tab[k] - 8; x < tab[k] + 8; x += 2) c += (img[y * 256 + x] >> 24) != 0;
+        if (c >= 32) t[n++] = (Rect){(s16)(tab[k] - 17), 6, (s16)(tab[k] + 17), 38};
+    }
+    for (int r = 0; r < 3; r++) if (sty[r] >= 0) t[n++] = (Rect){20, (s16)(50 + 36 * r), 216, (s16)(80 + 36 * r)};
+    t[n++] = (Rect){225, 40, 248, 63}; t[n++] = (Rect){225, 139, 248, 162};
+    t[n++] = (Rect){2, 160, 32, 190};
+    memcpy(g_tg, t, sizeof(Rect) * (size_t)n); g_ntg = n;
+}
 static void find_targets(void) {
     g_ntg = 0;
     g_sheet_pal = -1;
@@ -880,6 +919,7 @@ static void find_targets(void) {
     if (!letter_targets()) {
         if (g_touch_e_force < 0) bg_targets();
         tidy_targets(gs_mode() == GS_ADVENTURE ? gs_ui_mode() : -1);
+        if (gs_mode() == GS_ADVENTURE && (gs_ui_mode() == 14 || gs_ui_mode() == 19)) train_targets(gs_ui_mode());
     }
     g_touch_e_force = -1;
     /* the shop (UI 16): the Rupee count at the top left is shown, not touched */
@@ -2806,6 +2846,10 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
                     int nb = 0, right = -1;
                     for (int i = 0; i < g_ntg; i++) if (g_tg[i].y0 >= 140 && g_tg[i].x1 - g_tg[i].x0 >= 40) { nb++; if (right < 0 || g_tg[i].x0 > g_tg[right].x0) right = i; }
                     if (nb == 2) g_focus = right;
+                }
+                if (mode == GS_ADVENTURE && (ui == 14 || ui == 19)) {   /* the train screens: Buy, the list's first row, or the first kind of car */
+                    if (g_train_first >= 0) g_focus = g_train_first;
+                    else for (int i = 0; i < g_ntg; i++) if (g_tg[i].y0 >= 44 && g_tg[i].x1 < 224) { g_focus = i; break; }
                 }
                 if (mode == GS_ADVENTURE && ui == 5)   /* a list (letters, ...): start on its first row, not the scroll arrow */
                     for (int i = 0; i < g_ntg; i++) if (g_tg[i].x1 - g_tg[i].x0 >= 150 && g_tg[i].y1 - g_tg[i].y0 <= 40) { g_focus = i; break; }
