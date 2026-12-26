@@ -76,7 +76,7 @@ The rule is **better, not different**. The shapes, colors and style of the DS ar
 
    <img src="docs/images/remaster/creator.png" width="100%" alt="The build window. 1: Browse, pick your .nds file. 2: Change, choose where the game goes, optional. 3: Build remaster, start the build">
 
-3. Click **Browse…** and select your `.nds` file. To save the game somewhere else, click **Change…**.
+3. Click **Browse…** and select your `.nds` file. Use **Change…** to save the game somewhere else.
 4. Click **Build remaster** and let it work. When it finishes, click **Play**.
 
 The window is in Spanish if your Windows is, and in English otherwise.
