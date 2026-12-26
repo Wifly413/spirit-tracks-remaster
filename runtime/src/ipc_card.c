@@ -277,6 +277,9 @@ static u32 card_next_word(void) {
  * shows where it stopped */
 static struct { FILE *f; int n; u8 cmd; u32 addr, len; u8 pcmd; u32 paddr, pend, pbytes, pcount, ppolls; u64 pframe; } g_sl = {0};
 void state_keep(void *p, size_t n);
+/* the save's own path is this run's too: a state made before the game's folder was moved (or in another copy of it) would
+ * otherwise send every later save, the game's own and the states, to the folder it was made in */
+__attribute__((constructor)) static void keep_path(void) { for (size_t i = 0; i < sizeof g_save_path; i += 256) state_keep(g_save_path + i, 256); }
 __attribute__((constructor)) static void keep_slog(void) { state_keep(&g_sl, sizeof g_sl); g_sl.cmd = 0xFF; }   /* (a host file: not part of a state) */
 static const char *slog_name(u8 c) {
     return c == 0x03 ? "read" : c == 0x0B ? "fast read" : c == 0x02 ? "program" : c == 0x0A ? "page write" :

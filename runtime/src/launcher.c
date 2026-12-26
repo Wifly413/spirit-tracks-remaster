@@ -18,6 +18,8 @@
 #endif
 #include "rt.h"
 #include "settings.h"
+#include "tr.h"
+int settings_language(void);
 #ifdef GAME_ST
 #define GAME_NAME   "Spirit Tracks"
 #define GAME_FULL   game_full()   /* "Spirit Tracks (USA, Rev 0)": the revision this build was made from */
@@ -32,7 +34,7 @@ static long file_size(const char *p) { struct stat st; return stat(p, &st) == 0 
 
 #ifdef GAME_ST
 static const char *game_full(void) {
-    static char b[64]; snprintf(b, sizeof b, "Spirit Tracks (%s, Rev %d)", ST_EUR ? "Europe" : "USA", g_gen_rom_version); return b;
+    static char b[64]; snprintf(b, sizeof b, "Spirit Tracks (%s, Rev %d)", tr(ST_EUR ? "Europe" : "USA"), g_gen_rom_version); return b;
 }
 #endif
 
@@ -110,12 +112,12 @@ static const char *wrong_rom_text(const char *p) {
     static char b[900];
 #ifdef GAME_ST
     if (rom_kind(p) == 2) {
-        snprintf(b, sizeof b, "That file is Spirit Tracks, Rev %d. This build was made from Rev %d, so it "
-                 "can only play a Rev %d file. Choose a Rev %d copy of the game.",
+        snprintf(b, sizeof b, tr("That file is Spirit Tracks, Rev %d. This build was made from Rev %d, so it "
+                 "can only play a Rev %d file. Choose a Rev %d copy of the game."),
                  g_other_rev_v, g_gen_rom_version, g_gen_rom_version, g_gen_rom_version);
         return b;
     }
-    snprintf(b, sizeof b, "That file isn't %s. Choose that game file.", GAME_FULL);
+    snprintf(b, sizeof b, tr("That file isn't %s. Choose that game file."), GAME_FULL);
 #else
     (void)p; snprintf(b, sizeof b, "That file isn't Phantom Hourglass (USA). Choose the USA game file.");
 #endif
@@ -196,6 +198,7 @@ static void say(const char *msg) {
 /* a save file to import (Settings > Game); 0 if none was chosen */
 int launcher_pick_save(char *out, size_t n) {
 #ifdef _WIN32
+    if (settings_language() == 5) return pick(tr("Import a save (.sav, .duc, .dsv)"), "Partidas de DS (*.sav;*.duc;*.dsv)\0*.sav;*.duc;*.dsv\0Todos los archivos\0*.*\0", out, n);
     return pick("Import a save (.sav, .duc, .dsv)", "DS saves (*.sav;*.duc;*.dsv)\0*.sav;*.duc;*.dsv\0All files\0*.*\0", out, n);
 #else
     FILE *p = popen("zenity --file-selection --title='Import a save (.sav, .duc, .dsv)' 2>/dev/null || kdialog --getopenfilename . 2>/dev/null", "r");
@@ -240,17 +243,17 @@ int launcher_find(char *rom, char *b7, char *b9, char *save, size_t n) {
     if (!ok_r || !ok7 || !ok9) {
         char msg[1600], other[700] = "";
         if (!ok_r && g_other_rev_v >= 0)   /* the right game, but not the revision this build plays */
-            snprintf(other, sizeof other, "\n(Found \"%s\", but that is Rev %d. This build was made from Rev %d "
-                     "and can only play a Rev %d file.)\n", g_other_rev, g_other_rev_v, g_gen_rom_version, g_gen_rom_version);
-        snprintf(msg, sizeof msg, "The game needs a file from your own game card:\n\n"
+            snprintf(other, sizeof other, tr("\n(Found \"%s\", but that is Rev %d. This build was made from Rev %d "
+                     "and can only play a Rev %d file.)\n"), g_other_rev, g_other_rev_v, g_gen_rom_version, g_gen_rom_version);
+        snprintf(msg, sizeof msg, tr("The game needs a file from your own game card:\n\n"
             "  - %s, a .nds file\n"
             "%s\n"
             "It wasn't found next to this program or in the folder above it. "
-            "Choose it in the next window (this is only asked once).", GAME_FULL, other);
+            "Choose it in the next window (this is only asked once)."), GAME_FULL, other);
         say(msg);
         while (!ok_r) {
-            char title[160]; snprintf(title, sizeof title, "%s - the .nds file", GAME_FULL);
-            if (!pick(title, "DS game (*.nds)\0*.nds\0All files\0*.*\0", rom, n)) return 0;
+            char title[160]; snprintf(title, sizeof title, tr("%s - the .nds file"), GAME_FULL);
+            if (!pick(title, settings_language() == 5 ? "Juego de DS (*.nds)\0*.nds\0Todos los archivos\0*.*\0" : "DS game (*.nds)\0*.nds\0All files\0*.*\0", rom, n)) return 0;
             ok_r = is_ph_rom(rom);
             if (!ok_r) say(wrong_rom_text(rom));
         }

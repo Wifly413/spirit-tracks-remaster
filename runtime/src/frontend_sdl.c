@@ -58,6 +58,7 @@ static SDL_Renderer *g_ren;
 #include "single.h"
 #include "perf.h"
 #include "settings.h"
+#include "tr.h"
 #include "assist.h"
 #include "gamestate.h"
 #include "keybind.h"
@@ -1321,7 +1322,7 @@ drawn:
 void frontend_fatal_notice(const char *msg, const char *report) {
     if (g_headless || !g_win) return;
     char t[1600];
-    snprintf(t, sizeof t, "The game stopped: %s\n\nA report and a copy of your save were written to:\n%s\n\nPlease send the report (and say what you were doing).", msg, report);
+    snprintf(t, sizeof t, tr("The game stopped: %s\n\nA report and a copy of your save were written to:\n%s\n\nPlease send the report (and say what you were doing)."), msg, report);
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, game_title(), t, g_win);
 }
 #else

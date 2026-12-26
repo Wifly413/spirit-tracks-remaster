@@ -857,7 +857,7 @@ static int g_msg_box;   /* a message box across the bottom (waiting for a press:
 static u64 g_rail_lesson;   /* (the frame a rail map lesson was last up) */
 int assist_st_rail_lesson(void) { return g_rail_lesson && g_frames - g_rail_lesson <= 2; }
 static int shop_btn_st(int quit); static int ware_target(int w); static int g_shop_click, g_sv_pick = -1, g_shop_a;
-/* the train screens (UI 14 the workshop, 19 Linebeck's shop): their drawings run together (the tabs became one button,
+/* the train screens (UI 14 the workshop, 19 Linebeck's shop, 13 the Collection's train): their drawings run together (the tabs became one button,
  * the strip under the list another whose middle does nothing, the treasures of a price looked like buttons, and the
  * list behind a question could still be reached), so the buttons are given by what the page is */
 static void tb_find_rows(void); static int tb_shown(int sty[3]);
@@ -919,7 +919,7 @@ static void find_targets(void) {
     if (!letter_targets()) {
         if (g_touch_e_force < 0) bg_targets();
         tidy_targets(gs_mode() == GS_ADVENTURE ? gs_ui_mode() : -1);
-        if (gs_mode() == GS_ADVENTURE && (gs_ui_mode() == 14 || gs_ui_mode() == 19)) train_targets(gs_ui_mode());
+        if (gs_mode() == GS_ADVENTURE && (gs_ui_mode() == 13 || gs_ui_mode() == 14 || gs_ui_mode() == 19)) train_targets(gs_ui_mode());
     }
     g_touch_e_force = -1;
     /* the shop (UI 16): the Rupee count at the top left is shown, not touched */
@@ -2847,7 +2847,7 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
                     for (int i = 0; i < g_ntg; i++) if (g_tg[i].y0 >= 140 && g_tg[i].x1 - g_tg[i].x0 >= 40) { nb++; if (right < 0 || g_tg[i].x0 > g_tg[right].x0) right = i; }
                     if (nb == 2) g_focus = right;
                 }
-                if (mode == GS_ADVENTURE && (ui == 14 || ui == 19)) {   /* the train screens: Buy, the list's first row, or the first kind of car */
+                if (mode == GS_ADVENTURE && (ui == 13 || ui == 14 || ui == 19)) {   /* the train screens: Buy, the list's first row, or the first kind of car */
                     if (g_train_first >= 0) g_focus = g_train_first;
                     else for (int i = 0; i < g_ntg; i++) if (g_tg[i].y0 >= 44 && g_tg[i].x1 < 224) { g_focus = i; break; }
                 }

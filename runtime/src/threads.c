@@ -113,6 +113,12 @@ static void __attribute__((noinline)) switch_to(Fiber *t) {
     if (__builtin_setjmp(cur->jb) == 0) {
         u8 *sp; __asm__ volatile("mov %%rsp, %0" : "=r"(sp));
         cur->sp = sp;
+#ifdef _WIN32
+        /* the 32 bytes Windows' calls leave for the function called: nobody's between calls, but they hold what an earlier
+         * call at this depth left, often a return address into the movable code (the sun's hook), and state.c then took
+         * the parked thread as inside it: every save state was good for its own build only */
+        for (int i = 0; i < 4; i++) ((volatile u64 *)sp)[i] = 0;
+#endif
         tib_leave(cur);
         g_cur = t;
         g_cont = t->cont;
