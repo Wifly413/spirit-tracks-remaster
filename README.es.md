@@ -127,7 +127,7 @@ Solo funciona con la ROM europea (Rev 1) y en Windows. Si ves algo raro, **[cué
 
 ## Créditos y licencia
 
-Está hecho sobre **[ST-PC-Recomp](https://github.com/LinkFarore/ST-PC-Recomp)** 0.9.7, de LinkFarore, que es quien llevó el juego a PC. Su guía original está en [docs/README-ST-PC-Recomp.md](docs/README-ST-PC-Recomp.md).
+Está hecho sobre **[ST-PC-Recomp](https://github.com/LinkFarore/ST-PC-Recomp)** 0.9.8, de LinkFarore, que es quien llevó el juego a PC. Su guía original está en [docs/README-ST-PC-Recomp.md](docs/README-ST-PC-Recomp.md).
 
 El código es [GPL-2.0-or-later](LICENSE), igual que el proyecto original. Las partes de otros autores están en [THIRD-PARTY.md](THIRD-PARTY.md).
 

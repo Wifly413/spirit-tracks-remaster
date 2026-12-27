@@ -10,6 +10,7 @@
 #include <unistd.h>
 #endif
 #include "rt.h"
+#include "region.h"
 #include "settings.h"
 
 #define MAX_SET 256   /* (was 64: with the key and button bindings a full file reached it and new settings were dropped) */
@@ -117,6 +118,12 @@ void setting_set(const char *key, const char *val) {
     g_nset++;
 }
 void setting_set_int(const char *key, int v) { char b[16]; snprintf(b, sizeof b, "%d", v); setting_set(key, b); }
+int settings_text(char *buf, int n) {   /* every setting as "key=value" lines (clips.c keeps them with a clip) */
+    settings_load();
+    int used = 0; if (n > 0) buf[0] = 0;
+    for (int i = 0; i < g_nset && used < n; i++) { int w = snprintf(buf + used, (size_t)(n - used), "%s=%s\n", g_set[i].key, g_set[i].val); if (w < 0 || w >= n - used) break; used += w; }
+    return used;
+}
 
 /* The language the game starts in: the DS's own language setting (user settings at 027FFC80 +0x64, bits 0-2), by which
  * the cartridge picks its text: 1 English, 2 French, 3 German, 4 Italian, 5 Spanish. (The European cartridges carry the
@@ -124,6 +131,8 @@ void setting_set_int(const char *key, int v) { char b[16]; snprintf(b, sizeof b,
  * fr, de, it, es; also the English names); 0 automatic: the computer's own language. It takes effect the next time the
  * game starts. ST_LANG or PH_LANGUAGE for test runs. */
 int g_language_boot = -1;   /* 0 Automatic, 1..5 as the DS numbers them: the one this run started with */
+int language_count(void) { return 6; }   /* (with Automatic) */
+const char *language_key(void) { return "language"; }
 static const char k_lang_keys[6][5] = {"auto", "en", "fr", "de", "it", "es"};
 const char *language_setting_name(int i) { return k_lang_keys[i < 0 || i > 5 ? 0 : i]; }
 static int language_parse(const char *v) {
@@ -167,6 +176,9 @@ int settings_language(void) { return language_ds(); }
 const char *language_dir(void) {   /* the folder of the cartridge with that language's messages and menus */
     static const char *const k[] = {"English", "French", "German", "Italian", "Spanish"};
     return k[language_ds() - 1];
+}
+const char *language_folder(void) {   /* (the name the original port gives it) */
+    return language_dir();
 }
 
 /* Spirit Tracks' item button (Settings > Gameplay): hold to aim (0) or a press to ready it and the next to use it

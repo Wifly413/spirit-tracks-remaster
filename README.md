@@ -143,7 +143,7 @@ pwsh remaster\crear.ps1 -Rom "C:\path\to\game.nds"
 
 ## Credits and license
 
-**LinkFarore** made [ST-PC-Recomp](https://github.com/LinkFarore/ST-PC-Recomp), the PC port this is based on (version 0.9.7). Its original guide is in [docs/README-ST-PC-Recomp.md](docs/README-ST-PC-Recomp.md).
+**LinkFarore** made [ST-PC-Recomp](https://github.com/LinkFarore/ST-PC-Recomp), the PC port this is based on (version 0.9.8). Its original guide is in [docs/README-ST-PC-Recomp.md](docs/README-ST-PC-Recomp.md).
 
 The code is [GPL-2.0-or-later](LICENSE), like the original project. Work by other authors is listed in [THIRD-PARTY.md](THIRD-PARTY.md).
 

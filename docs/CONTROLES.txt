@@ -21,11 +21,13 @@ F3               cambiar entre la imagen de la DS y la mejorada
 F5 / F8          guardar / cargar estado    F6 / F7  elegir la ranura
 F10              contador de imágenes por segundo
 F11              pantalla completa          F12  captura de pantalla
+Ctrl+F12         empezar o parar un clip (se ve y se exporta en Ajustes > Juego)
 Esc              Ajustes
 
 MANDO (nombres de Xbox)
 -----------------------
-Palanca izquierda  andar, conducir, mover la selección
+Palanca izquierda  andar, mover la selección, apuntar el cañón del tren
+Cruceta            en el tren, marchas y agujas
 A                  acción           B     rodar, volver
 X                  espada           Y     ataque giratorio
 RB                 usar el objeto   Back  Menú
@@ -61,11 +63,15 @@ Zelda espectro (Ajustes > Jugabilidad):
 - Para subir a su escudo, acércate hasta que salga «Subir» y pulsa acción. Para
   bajar, llévala junto a un borde, apunta hacia él y rueda.
 
-Tren: arriba y abajo mueven la palanca de marchas; izquierda y derecha, las
-agujas de los cruces. Mantén rodar para tocar el silbato. Acción dispara el cañón
-al enemigo marcado. El botón de objeto abre la ruta: elige una estación y pulsa
-acción para trazar el camino más corto. En Ajustes > Controles puedes darle al tren
-teclas y botones propios.
+Tren: arriba y abajo (flechas o cruceta) mueven la palanca de marchas; izquierda
+y derecha, las agujas de los cruces. Mantén rodar para tocar el silbato.
+- Con el mando, la palanca izquierda mueve una mira y acción dispara el cañón
+  adonde apunta. Sobre un enemigo se pone naranja y lo sigue. Si no la usas, la
+  mira se esconde.
+- Con el teclado, acción dispara al enemigo marcado; con el ratón, haz clic.
+- El botón de objeto abre la ruta: elige una estación y pulsa acción para trazar
+  el camino más corto.
+En Ajustes > Controles puedes darle al tren teclas y botones propios.
 
 Tiendas: habla con quien atiende, muévete por el mostrador con la palanca, coge
 algo con acción y elige Comprar o Salir. Si prefieres una lista con los precios,
@@ -73,7 +79,7 @@ cambia «Tiendas y vagones» en Ajustes > Jugabilidad.
 
 Flauta terrenal: cada tubo tiene su botón, de izquierda a derecha:
 LB, X, Y, A, B y RB en el mando; Q, F, G, Espacio, Mayús izquierda y E en el
-teclado. Mantén el botón para colocar el tubo y soplar.
+teclado. Un toque hace sonar la nota entera; mantén el botón para alargarla.
 
 TU PARTIDA
 ----------
