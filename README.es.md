@@ -4,7 +4,7 @@
 
 **El mismo juego de Nintendo DS, con el mismo dibujo y los mismos colores, en alta resolución y en tu PC.**
 
-[![Descargar la beta 1](https://img.shields.io/badge/descargar-beta_1-e0a030?style=flat-square)](https://github.com/Wifly413/spirit-tracks-remaster/releases/latest)
+[![Descargar la beta 2](https://img.shields.io/badge/descargar-beta_2-e0a030?style=flat-square)](https://github.com/Wifly413/spirit-tracks-remaster/releases/latest)
 ![Windows 10 y 11](https://img.shields.io/badge/Windows-10_y_11-2f7fd1?style=flat-square)
 ![ROM europea Rev 1](https://img.shields.io/badge/ROM-Europa_Rev_1-5a6472?style=flat-square)
 [![Licencia GPL-2.0-or-later](https://img.shields.io/badge/licencia-GPL--2.0--or--later-23714a?style=flat-square)](LICENSE)

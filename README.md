@@ -4,7 +4,7 @@
 
 **The Nintendo DS game on Windows, with the same artwork and the same colors, now in HD.**
 
-[![Download: Beta 1](https://img.shields.io/badge/download-Beta_1-e0a030?style=flat-square)](https://github.com/Wifly413/spirit-tracks-remaster/releases/latest)
+[![Download: Beta 2](https://img.shields.io/badge/download-Beta_2-e0a030?style=flat-square)](https://github.com/Wifly413/spirit-tracks-remaster/releases/latest)
 ![Windows 10 and 11](https://img.shields.io/badge/Windows-10_and_11-2f7fd1?style=flat-square)
 ![ROM: Europe, Rev 1](https://img.shields.io/badge/ROM-Europe_Rev_1-5a6472?style=flat-square)
 [![License: GPL-2.0-or-later](https://img.shields.io/badge/license-GPL--2.0--or--later-23714a?style=flat-square)](LICENSE)
