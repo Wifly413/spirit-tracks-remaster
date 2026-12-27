@@ -23,4 +23,7 @@ void texhd_scale_rect(const uint32_t *src, int w, int h, int k, int flags, int r
 void texhd_set_tolerance(int t);   /* (tests) */
 /* texfilter_hd.c: "Crisp", for text and line art: edges as clean curves (the 2D filter's style 3) */
 void texcrisp_scale_rect(const uint32_t *src, int w, int h, int k, int rx, int ry, int rw, int rh, uint32_t *dst, int stride);
+/* texfilter.c: xBR (2x..4x) and HQ4x on a rectangle of an ARGB picture; thread-safe, for the 2D filter */
+void texxbr_scale_rect(const uint32_t *src, int w, int h, int k, int rx, int ry, int rw, int rh, uint32_t *dst, int stride);
+void texhq4_scale_rect(const uint32_t *src, int w, int h, int rx, int ry, int rw, int rh, uint32_t *dst, int stride);
 #endif

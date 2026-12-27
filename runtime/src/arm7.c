@@ -133,7 +133,8 @@ static void tsc_command(u8 cmd) {
                 else if (g_mic_test[0] == 3) { walk += (int)((seed >> 12) % (u32)(2 * P + 1)) - P; if (walk > A) walk = A; if (walk < -A) walk = -A; v = walk; }   /* a random walk held by the rails */
                 else if (g_mic_test[0] == 4) v = A;                                                   /* held at the rail */
                 v += jit;
-                if (v > 0x7FF) v = 0x7FF; if (v < -0x800) v = -0x800;
+                if (v > 0x7FF) v = 0x7FF;
+                if (v < -0x800) v = -0x800;
                 g_tsc_result = (u16)(0x800 + v);
             }
         }

@@ -101,7 +101,10 @@ static int pause_sprite_buttons(Target *out, int max) {
             if (r != i) continue;
             Target t = {(s16)x0[i], (s16)y0[i], (s16)x1[i], (s16)y1[i], (s16)g_screen_wide_ext};   /* (centred sprites: shifted with the picture) */
             for (int j = 0; j < m; j++) { int q = j; while (par[q] != q) q = par[q]; if (q != i) continue;
-                if (x0[j] < t.x0) t.x0 = (s16)x0[j]; if (y0[j] < t.y0) t.y0 = (s16)y0[j]; if (x1[j] > t.x1) t.x1 = (s16)x1[j]; if (y1[j] > t.y1) t.y1 = (s16)y1[j]; }
+                if (x0[j] < t.x0) t.x0 = (s16)x0[j];
+                if (y0[j] < t.y0) t.y0 = (s16)y0[j];
+                if (x1[j] > t.x1) t.x1 = (s16)x1[j];
+                if (y1[j] > t.y1) t.y1 = (s16)y1[j]; }
             if (t.x1 - t.x0 >= 48 && t.y1 - t.y0 >= 16) out[nt++] = t;
         }
         for (int i = 1; i < nt; i++) for (int j = i; j > 0 && out[j - 1].y0 > out[j].y0; j--) { Target q = out[j]; out[j] = out[j - 1]; out[j - 1] = q; }   /* top first: Continue */
@@ -986,7 +989,10 @@ static void bg_targets(int e) {
             lab[i] = ++nl; stack[sp++] = i;
             while (sp) {
                 int j = stack[--sp], x = j % 64, y = j / 64; cnt++;
-                if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+                if (x < x0) x0 = x;
+                if (x > x1) x1 = x;
+                if (y < y0) y0 = y;
+                if (y > y1) y1 = y;
                 static const int d[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
                 for (int k = 0; k < 4; k++) {
                     int X = x + d[k][0], Y = y + d[k][1];
@@ -1114,7 +1120,10 @@ static void find_targets(void) {
 
     for (int k = 0; k < nc; k++) {
         Target *t = &c[k];
-        if (t->x0 < 0) t->x0 = 0; if (t->y0 < 0) t->y0 = 0; if (t->x1 > 256) t->x1 = 256; if (t->y1 > 192) t->y1 = 192;
+        if (t->x0 < 0) t->x0 = 0;
+        if (t->y0 < 0) t->y0 = 0;
+        if (t->x1 > 256) t->x1 = 256;
+        if (t->y1 > 192) t->y1 = 192;
         int area = (t->x1 - t->x0) * (t->y1 - t->y0);
         keep[k] = area < 256 * 192 / 4 && t->x1 - t->x0 < 200;
         /* (with the bar open, its panels are no buttons: the blue half held the Slate and took it in as part of it) */
@@ -1132,8 +1141,10 @@ static void find_targets(void) {
                 for (int j = 0; j < n; j++)   /* (the strip beside it) */
                     if (j != i && root_of[uf(par, j)] == k && r[j][3] - r[j][1] >= 20 && r[j][2] - r[j][0] <= 12 && r[j][0] <= b.x1 + 1 && r[j][2] >= b.x0 - 1 &&
                         r[j][1] <= b.y1 && r[j][3] >= b.y0) {
-                        if (r[j][0] < b.x0) b.x0 = r[j][0]; if (r[j][2] > b.x1) b.x1 = r[j][2];
-                        if (r[j][1] < b.y0) b.y0 = r[j][1]; if (r[j][3] > b.y1) b.y1 = r[j][3];
+                        if (r[j][0] < b.x0) b.x0 = r[j][0];
+                        if (r[j][2] > b.x1) b.x1 = r[j][2];
+                        if (r[j][1] < b.y0) b.y0 = r[j][1];
+                        if (r[j][3] > b.y1) b.y1 = r[j][3];
                     }
                 int dup = 0;
                 for (int m = nk; m < nc; m++) if (c[m].x0 == b.x0 && c[m].x1 == b.x1 && c[m].y0 == b.y0) dup = 1;
@@ -1166,8 +1177,10 @@ static void find_targets(void) {
         keep[k] = 0;
         if (best >= 0) {
             Target *t = &c[best];
-            if (c[k].x0 < t->x0) t->x0 = c[k].x0; if (c[k].y0 < t->y0) t->y0 = c[k].y0;
-            if (c[k].x1 > t->x1) t->x1 = c[k].x1; if (c[k].y1 > t->y1) t->y1 = c[k].y1;
+            if (c[k].x0 < t->x0) t->x0 = c[k].x0;
+            if (c[k].y0 < t->y0) t->y0 = c[k].y0;
+            if (c[k].x1 > t->x1) t->x1 = c[k].x1;
+            if (c[k].y1 > t->y1) t->y1 = c[k].y1;
         }
     }
     /* a piece overlapping a bigger one (a count over an item, a selection frame
@@ -1183,8 +1196,10 @@ static void find_targets(void) {
             int iy = (c[k].y1 < c[m].y1 ? c[k].y1 : c[m].y1) - (c[k].y0 > c[m].y0 ? c[k].y0 : c[m].y0);
             if (ix > 0 && iy > 0 && ix * iy * 4 >= ak) {
                 Target *t = &c[m];
-                if (c[k].x0 < t->x0) t->x0 = c[k].x0; if (c[k].y0 < t->y0) t->y0 = c[k].y0;
-                if (c[k].x1 > t->x1) t->x1 = c[k].x1; if (c[k].y1 > t->y1) t->y1 = c[k].y1;
+                if (c[k].x0 < t->x0) t->x0 = c[k].x0;
+                if (c[k].y0 < t->y0) t->y0 = c[k].y0;
+                if (c[k].x1 > t->x1) t->x1 = c[k].x1;
+                if (c[k].y1 > t->y1) t->y1 = c[k].y1;
                 keep[k] = 0; break;
             }
         }
@@ -1298,7 +1313,9 @@ static void shipyard_targets(void) {
     for (int i = g_ntg - 1; i >= 0; i--)
         if (g_tg[i].x0 >= 238 && g_tg[i].y0 >= 160) {
             memmove(&g_tg[i], &g_tg[i + 1], sizeof(Target) * (size_t)(g_ntg - 1 - i)); g_ntg--;
-            if (bar > i) bar--; if (att > i) att--; if (back > i) back--;
+            if (bar > i) bar--;
+            if (att > i) att--;
+            if (back > i) back--;
         }
     g_yard_list = 1; g_yard_attach = att; g_yard_back = back;
     if (bar >= 0) {
@@ -1448,7 +1465,10 @@ static void sb_step(const AssistInput *in, const AssistInput *pv, u16 dn) {
         if ((s && s != sdir) || rep) { dx = s == 1 ? 1 : s == 2 ? -1 : 0; dy = s == 3 ? 1 : s == 4 ? -1 : 0; }
         if (s != sdir) since = g_frames;
         sdir = s;
-        if (dn & 0x10) dx = 1; if (dn & 0x20) dx = -1; if (dn & 0x40) dy = -1; if (dn & 0x80) dy = 1;
+        if (dn & 0x10) dx = 1;
+        if (dn & 0x20) dx = -1;
+        if (dn & 0x40) dy = -1;
+        if (dn & 0x80) dy = 1;
     }
     /* (the board's order of kinds: down the left column, then down the right) */
     static const u8 k_slot[8] = {0, 1, 2, 3, 4, 7, 6, 5};
@@ -1505,7 +1525,8 @@ static void sb_step(const AssistInput *in, const AssistInput *pv, u16 dn) {
             int t = (s32)rd32(o + 0x21C + 4 * r);
             if (t < 0 || t > 8) continue;
             if (t == g_sb.goal) { tap(130, 87 + 26 * r); g_sb.tap_at = g_frames; return; }
-            if (t < lo) lo = t; if (t > hi) hi = t;
+            if (t < lo) lo = t;
+            if (t > hi) hi = t;
         }
         if (hi < 0) return;
         tap(232, g_sb.goal < lo ? 55 : 146); g_sb.tap_at = g_frames;   /* (a line a tap) */
@@ -2968,13 +2989,13 @@ typedef struct { char c; s16 x, y, w; } NameKey;
 const NameKey k_name_keys[] = {   /* (Spirit Tracks' keyboard is the same: assist_st.c uses this table) */
     {'1', 16, 62, 18}, {'2', 36, 62, 18}, {'3', 56, 62, 18}, {'4', 76, 62, 18}, {'5', 96, 62, 18}, {'6', 116, 62, 18},
     {'7', 136, 62, 18}, {'8', 156, 62, 18}, {'9', 176, 62, 18}, {'0', 196, 62, 18}, {'-', 216, 62, 18}, {'=', 236, 62, 18},
-    {'q', 26, 84, 18}, {'w', 46, 84, 18}, {'e', 66, 84, 18}, {'r', 86, 84, 18}, {'t', 106, 84, 18}, {'y', 126, 84, 18},
-    {'u', 146, 84, 18}, {'i', 166, 84, 18}, {'o', 186, 84, 18}, {'p', 206, 84, 18}, {'\b', 231, 84, 26},
-    {NK_CAPS, 16, 104, 18}, {'a', 36, 104, 18}, {'s', 56, 104, 18}, {'d', 76, 104, 18}, {'f', 96, 104, 18}, {'g', 116, 104, 18},
-    {'h', 136, 104, 18}, {'j', 156, 104, 18}, {'k', 176, 104, 18}, {'l', 196, 104, 18},
-    {NK_SHIFT, 19, 124, 24}, {'z', 46, 124, 18}, {'x', 66, 124, 18}, {'c', 86, 124, 18}, {'v', 106, 124, 18}, {'b', 126, 124, 18},
-    {'n', 146, 124, 18}, {'m', 166, 124, 18}, {',', 186, 124, 18}, {'.', 206, 124, 18}, {'/', 226, 124, 18},
-    {';', 56, 144, 18}, {'\'', 76, 144, 18}, {' ', 126, 144, 76}, {'[', 176, 144, 18}, {']', 196, 144, 18},
+    {'q', 26, 82, 18}, {'w', 46, 82, 18}, {'e', 66, 82, 18}, {'r', 86, 82, 18}, {'t', 106, 82, 18}, {'y', 126, 82, 18},
+    {'u', 146, 82, 18}, {'i', 166, 82, 18}, {'o', 186, 82, 18}, {'p', 206, 82, 18}, {'\b', 232, 82, 28},
+    {NK_CAPS, 16, 102, 18}, {'a', 36, 102, 18}, {'s', 56, 102, 18}, {'d', 76, 102, 18}, {'f', 96, 102, 18}, {'g', 116, 102, 18},
+    {'h', 136, 102, 18}, {'j', 156, 102, 18}, {'k', 176, 102, 18}, {'l', 196, 102, 18},
+    {NK_SHIFT, 20, 122, 28}, {'z', 46, 122, 18}, {'x', 66, 122, 18}, {'c', 86, 122, 18}, {'v', 106, 122, 18}, {'b', 126, 122, 18},
+    {'n', 146, 122, 18}, {'m', 166, 122, 18}, {',', 186, 122, 18}, {'.', 206, 122, 18}, {'/', 226, 122, 18},
+    {';', 56, 142, 18}, {'\'', 76, 142, 18}, {' ', 126, 142, 78}, {'[', 176, 142, 18}, {']', 196, 142, 18},
     {'\n', 190, 176, 0},   /* OK (already a target) */
 };
 #define N_NAME_KEYS ((int)(sizeof k_name_keys / sizeof k_name_keys[0]))
@@ -3334,7 +3355,8 @@ static int range_frame(const AssistInput *in, const AssistInput *prev, int *touc
     /* the stick moves it; the angle from Link is what counts */
     float sx = in->walk_x;
     if (fabsf(sx) > 0.15f) g_rs.x += sx * 0.16f;
-    if (g_rs.x < px - 7) g_rs.x = px - 7; if (g_rs.x > px + 7) g_rs.x = px + 7;
+    if (g_rs.x < px - 7) g_rs.x = px - 7;
+    if (g_rs.x > px + 7) g_rs.x = px + 7;
     /* it settles on the ghost nearest its line from Link */
     float sa = atan2f(g_rs.x - px, pz - g_rs.z);
     int best = -1; float bd = 0.11f;
@@ -3372,7 +3394,8 @@ static int range_frame(const AssistInput *in, const AssistInput *prev, int *touc
             float k = (ly - 20.0f) / (ly - qy);
             if (k > 1) k = 1;
             float x = lx + (qx - lx) * k, y = ly + (qy - ly) * k;
-            if (x < 1) x = 1; if (x > 254) x = 254;
+            if (x < 1) x = 1;
+            if (x > 254) x = 254;
             script_clear(); pen_up_first();
             for (int i = 0; i < g_range_hold; i++) add(x, y, 1, 0);
             add(x, y, 0, 0); add(x, y, 0, 0);
@@ -3790,8 +3813,10 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
                 for (int i = 0; i < g_ntg; ) {
                     const Target *t = &g_tg[i]; int my = (t->y0 + t->y1) / 2;
                     if (my >= cy0 && my < cy1 && t->x0 >= tabs[k].x0 - 2 && t->y1 - t->y0 <= 60) {
-                        if (t->x0 < u.x0) u.x0 = t->x0; if (t->y0 < u.y0) u.y0 = t->y0;
-                        if (t->x1 > u.x1) u.x1 = t->x1; if (t->y1 > u.y1) u.y1 = t->y1;
+                        if (t->x0 < u.x0) u.x0 = t->x0;
+                        if (t->y0 < u.y0) u.y0 = t->y0;
+                        if (t->x1 > u.x1) u.x1 = t->x1;
+                        if (t->y1 > u.y1) u.y1 = t->y1;
                         g_tg[i] = g_tg[--g_ntg]; n++;
                     } else i++;
                 }
@@ -4160,7 +4185,8 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
                     add(0, 0, 0, 0);
                 }
             } else if (!cancel) {                              /* a path: the pen comes up, then R */
-                for (int i = 0; i < 24; i++) add(0, 0, 0, key_r); add(0, 0, 0, 0);   /* R until it is thrown */
+                for (int i = 0; i < 24; i++) add(0, 0, 0, key_r);
+                add(0, 0, 0, 0);   /* R until it is thrown */
             }
             if (cancel && !*touch) { add(0, 0, 0, 0); }
         } else {

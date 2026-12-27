@@ -12,9 +12,11 @@
  * (the game's own symbols) keep the DS's drawing. */
 #include "rt.h"
 #include "textfont.h"
+#include <math.h>
 
 #define STBTT_STATIC
 #define STBTT_sqrt(x) sqrtf((float)(x))   /* (a function the program already imports: a new import would move the save states' memory, twin-notes item 111) */
+#define STBTT_pow(x, y) powf((float)(x), (float)(y))
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "../third_party/stb_truetype.h"
 #include "textfont_data.inc"

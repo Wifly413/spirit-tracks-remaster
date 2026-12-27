@@ -37,22 +37,21 @@
 #define trU   0x00000700
 #define trV   0x00000006
 
-/* RGB to YUV, computed (PH-PC-Recomp: the original 64 MB lookup table is replaced by the
- * same formula the original hqxInit() used to fill it) */
+/* RGB to YUV, computed in integer fixed-point (faster than floating-point per pixel) */
 static inline uint32_t rgb_to_yuv(uint32_t c)
 {
-    int r = (c & 0xFF0000) >> 16, g = (c & 0x00FF00) >> 8, b = c & 0x0000FF;
-    uint32_t y = (uint32_t)(0.299*r + 0.587*g + 0.114*b);
-    uint32_t u = (uint32_t)((int)(-0.169*r - 0.331*g + 0.5*b) + 128);
-    uint32_t v = (uint32_t)((int)(0.5*r - 0.419*g - 0.081*b) + 128);
-    return (y << 16) + (u << 8) + v;
+    int r = (int)((c >> 16) & 0xFFu), g = (int)((c >> 8) & 0xFFu), b = (int)(c & 0xFFu);
+    uint32_t y = (uint32_t)((77 * r + 150 * g + 29 * b) >> 8);
+    uint32_t u = (uint32_t)(((-43 * r - 85 * g + 128 * b) >> 8) + 128);
+    uint32_t v = (uint32_t)(((128 * r - 107 * g - 21 * b) >> 8) + 128);
+    return (y << 16) | (u << 8) | v;
 }
 
 /* Test if there is difference in color */
 static inline int yuv_diff(uint32_t yuv1, uint32_t yuv2) {
-    return (( abs((yuv1 & Ymask) - (yuv2 & Ymask)) > trY ) ||
-            ( abs((yuv1 & Umask) - (yuv2 & Umask)) > trU ) ||
-            ( abs((yuv1 & Vmask) - (yuv2 & Vmask)) > trV ) );
+    return (( abs((int)(yuv1 & Ymask) - (int)(yuv2 & Ymask)) > trY ) ||
+            ( abs((int)(yuv1 & Umask) - (int)(yuv2 & Umask)) > trU ) ||
+            ( abs((int)(yuv1 & Vmask) - (int)(yuv2 & Vmask)) > trV ) );
 }
 
 /* (PH-PC-Recomp: a difference in alpha is a difference too, so the edges of see-through

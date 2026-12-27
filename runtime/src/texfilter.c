@@ -78,20 +78,38 @@ static inline float eq(float a, float b) { return df(a, b) <= EQ_T ? 1.0f : 0.0f
 static inline float neq(float a, float b) { return 1.0f - eq(a, b); }
 static inline float dif(float a, float b) { return a != b ? 1.0f : 0.0f; }
 
-static void xbr_scale(const uint32_t *src, int w, int h, int k, uint32_t *dst) {
-    /* (the edges are carried outwards, as hqx does: a texture often holds several parts, and its
-     * opposite edge is then something else) */
-    static C4 *cc; static float *ll; static size_t cap;
-    size_t n = (size_t)w * h;
-    if (n > cap) {
-        free(cc); free(ll);
-        cc = malloc(n * sizeof *cc); ll = malloc(n * sizeof *ll);
-        cap = cc && ll ? n : 0;
-        if (!cap) { free(cc); free(ll); cc = NULL; ll = NULL; return; }
+static void bleed(uint32_t *p, int w, int h);
+
+static void xbr_rect_core(const uint32_t *src, int w, int h, int k, int rx, int ry, int rw, int rh, uint32_t *dst, int stride, int do_bleed) {
+    /* Thread-safe xBR level 2 on [rx, rx+rw) x [ry, ry+rh) with a 2-texel clamped halo. */
+    if (k < 2 || k > 4 || rw <= 0 || rh <= 0 || w <= 0 || h <= 0) return;
+    int bx0 = rx - 2, by0 = ry - 2, bw = rw + 4, bh = rh + 4;
+    size_t n = (size_t)bw * bh;
+    uint32_t tile_s[4624]; C4 cc_s[4624]; float ll_s[4624];
+    uint32_t *tile = n <= 4624 ? tile_s : malloc(n * sizeof *tile);
+    C4 *cc = n <= 4624 ? cc_s : malloc(n * sizeof *cc);
+    float *ll = n <= 4624 ? ll_s : malloc(n * sizeof *ll);
+    if (!tile || !cc || !ll) {
+        if (tile != tile_s) free(tile);
+        if (cc != cc_s) free(cc);
+        if (ll != ll_s) free(ll);
+        return;
     }
-    for (size_t i = 0; i < n; i++) { cc[i] = c4(src[i]); ll[i] = luma(cc[i]); }   /* (each texel's colour and brightness once) */
-    #define CL(v, n) ((v) < 0 ? 0 : (v) >= (n) ? (n) - 1 : (v))
-    #define IX(dx, dy) (CL(y + (dy), h) * w + CL(x + (dx), w))
+    int any_clear = 0;
+    for (int y = 0; y < bh; y++) {
+        int sy = by0 + y; if (sy < 0) sy = 0; else if (sy >= h) sy = h - 1;
+        const uint32_t *srow = &src[(size_t)sy * w];
+        uint32_t *trow = &tile[(size_t)y * bw];
+        for (int x = 0; x < bw; x++) {
+            int sx = bx0 + x; if (sx < 0) sx = 0; else if (sx >= w) sx = w - 1;
+            uint32_t v = srow[sx];
+            if (!(v >> 24)) any_clear = 1;
+            trow[x] = v;
+        }
+    }
+    if (do_bleed && any_clear) bleed(tile, bw, bh);
+    for (size_t i = 0; i < n; i++) { cc[i] = c4(tile[i]); ll[i] = luma(cc[i]); }
+    #define IX(dx, dy) ((size_t)(hy + (dy)) * bw + (hx + (dx)))
     #define L(dx, dy) ll[IX(dx, dy)]
     const float S = (float)k;
     const float delta = 1.0f / S;
@@ -100,7 +118,6 @@ static void xbr_scale(const uint32_t *src, int w, int h, int k, uint32_t *dst) {
     const float Ao[4] = {1, -1, -1, 1}, Bo[4] = {1, 1, -1, -1}, Co[4] = {1.5f, 0.5f, -0.5f, 0.5f};
     const float Bx[4] = {0.5f, 2, -0.5f, -2}, Cx[4] = {1, 1, -0.5f, 0};
     const float By[4] = {2, 0.5f, -2, -0.5f}, Cy[4] = {2, 0, -1, 0.5f};
-    /* the four blend ramps of each output texel (they depend on its place in the texel only) */
     float r45i[16][4], r45[16][4], r30[16][4], r60[16][4];
     for (int oy = 0; oy < k; oy++)
         for (int ox = 0; ox < k; ox++) {
@@ -116,12 +133,14 @@ static void xbr_scale(const uint32_t *src, int w, int h, int k, uint32_t *dst) {
                 r60[o][j] = clamp01((fx_u + du[j] - Cy[j]) / (2.0f * du[j]));
             }
         }
-    for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++) {
+    for (int y = 0; y < rh; y++) {
+        int hy = y + 2;
+        for (int x = 0; x < rw; x++) {
+            int hx = x + 2;
             float b[4] = {L(0, -1), L(-1, 0), L(0, 1), L(1, 0)};
             float c[4] = {L(1, -1), L(-1, -1), L(-1, 1), L(1, 1)};
             float d[4] = {b[1], b[2], b[3], b[0]};
-            float e = ll[y * w + x];
+            float e = ll[(size_t)hy * bw + hx];
             float f[4] = {b[3], b[0], b[1], b[2]};
             float g[4] = {c[2], c[3], c[0], c[1]};
             float hh[4] = {b[2], b[3], b[0], b[1]};
@@ -133,10 +152,10 @@ static void xbr_scale(const uint32_t *src, int w, int h, int k, uint32_t *dst) {
                 edri[j] = edr[j] = edr_l[j] = edr_u[j] = 0;
                 any |= irlv0[j] != 0;
             }
-            const uint32_t E32 = src[y * w + x];
-            uint32_t *out0 = &dst[(size_t)(y * k) * (w * k) + x * k];
+            const uint32_t E32 = tile[(size_t)hy * bw + hx];
+            uint32_t *out0 = &dst[(size_t)(ry + y) * k * stride + (size_t)(rx + x) * k];
             if (!any) {   /* (no edge through this texel: it is only enlarged) */
-                for (int oy = 0; oy < k; oy++) for (int ox = 0; ox < k; ox++) out0[(size_t)oy * (w * k) + ox] = E32;
+                for (int oy = 0; oy < k; oy++) { uint32_t *orow = out0 + (size_t)oy * stride; for (int ox = 0; ox < k; ox++) orow[ox] = E32; }
                 continue;
             }
             float i4[4] = {L(2, 1), L(1, -2), L(-2, -1), L(-1, 2)};
@@ -160,12 +179,13 @@ static void xbr_scale(const uint32_t *src, int w, int h, int k, uint32_t *dst) {
                 any |= edri[j] != 0 || edr[j] != 0;
             }
             if (!any) {
-                for (int oy = 0; oy < k; oy++) for (int ox = 0; ox < k; ox++) out0[(size_t)oy * (w * k) + ox] = E32;
+                for (int oy = 0; oy < k; oy++) { uint32_t *orow = out0 + (size_t)oy * stride; for (int ox = 0; ox < k; ox++) orow[ox] = E32; }
                 continue;
             }
             for (int j = 0; j < 4; j++) px[j] = stepf(df(e, f[j]), df(e, hh[j]));
-            const C4 E = cc[y * w + x], B = cc[IX(0, -1)], D = cc[IX(-1, 0)], F = cc[IX(1, 0)], H = cc[IX(0, 1)];
-            for (int oy = 0; oy < k; oy++)
+            const C4 E = cc[(size_t)hy * bw + hx], B = cc[IX(0, -1)], D = cc[IX(-1, 0)], F = cc[IX(1, 0)], H = cc[IX(0, 1)];
+            for (int oy = 0; oy < k; oy++) {
+                uint32_t *orow = out0 + (size_t)oy * stride;
                 for (int ox = 0; ox < k; ox++) {
                     int o = oy * k + ox;
                     float mx[4];
@@ -181,42 +201,89 @@ static void xbr_scale(const uint32_t *src, int w, int h, int k, uint32_t *dst) {
                     r2 = mix4(r2, px[1] > 0.5f ? B : F, mx[1]);
                     r2 = mix4(r2, px[3] > 0.5f ? H : D, mx[3]);
                     C4 r = cdf(E, r2) >= cdf(E, r1) ? r2 : r1;
-                    uint32_t ov = ((uint32_t)(clamp01(r.a) * 255.0f + 0.5f) << 24) | ((uint32_t)(clamp01(r.r) * 255.0f + 0.5f) << 16) |
-                                  ((uint32_t)(clamp01(r.g) * 255.0f + 0.5f) << 8) | (uint32_t)(clamp01(r.b) * 255.0f + 0.5f);
-                    out0[(size_t)oy * (w * k) + ox] = ov;
+                    orow[ox] = ((uint32_t)(clamp01(r.a) * 255.0f + 0.5f) << 24) | ((uint32_t)(clamp01(r.r) * 255.0f + 0.5f) << 16) |
+                               ((uint32_t)(clamp01(r.g) * 255.0f + 0.5f) << 8) | (uint32_t)(clamp01(r.b) * 255.0f + 0.5f);
                 }
+            }
         }
+    }
     #undef L
     #undef IX
-    #undef CL
+    if (tile != tile_s) free(tile);
+    if (cc != cc_s) free(cc);
+    if (ll != ll_s) free(ll);
+}
+
+void texxbr_scale_rect(const uint32_t *src, int w, int h, int k, int rx, int ry, int rw, int rh, uint32_t *dst, int stride) {
+    xbr_rect_core(src, w, h, k, rx, ry, rw, rh, dst, stride, 1);
+}
+
+static void xbr_scale(const uint32_t *src, int w, int h, int k, uint32_t *dst) {
+    xbr_rect_core(src, w, h, k, 0, 0, w, h, dst, w * k, 0);
+}
+
+void texhq4_scale_rect(const uint32_t *src, int w, int h, int rx, int ry, int rw, int rh, uint32_t *dst, int stride) {
+    if (rw <= 0 || rh <= 0 || w <= 0 || h <= 0) return;
+    int bx0 = rx - 1, by0 = ry - 1, bw = rw + 2, bh = rh + 2;
+    size_t n = (size_t)bw * bh, m = n * 16;
+    uint32_t tile_s[1296], out_s[20736];
+    uint32_t *tile = n <= 1296 ? tile_s : malloc(n * sizeof *tile);
+    uint32_t *out = m <= 20736 ? out_s : malloc(m * sizeof *out);
+    if (!tile || !out) {
+        if (tile != tile_s) free(tile);
+        if (out != out_s) free(out);
+        return;
+    }
+    int any_clear = 0;
+    for (int y = 0; y < bh; y++) {
+        int sy = by0 + y; if (sy < 0) sy = 0; else if (sy >= h) sy = h - 1;
+        const uint32_t *srow = &src[(size_t)sy * w];
+        uint32_t *trow = &tile[(size_t)y * bw];
+        for (int x = 0; x < bw; x++) {
+            int sx = bx0 + x; if (sx < 0) sx = 0; else if (sx >= w) sx = w - 1;
+            uint32_t v = srow[sx];
+            if (!(v >> 24)) any_clear = 1;
+            trow[x] = v;
+        }
+    }
+    if (any_clear) bleed(tile, bw, bh);
+    hq4x_32_rb(tile, (uint32_t)bw * 4, out, (uint32_t)bw * 16, bw, bh);
+    for (int yy = 0; yy < rh * 4; yy++)
+        memcpy(&dst[(size_t)(ry * 4 + yy) * stride + (size_t)rx * 4], &out[(size_t)(yy + 4) * (bw * 4) + 4], (size_t)rw * 16);
+    if (tile != tile_s) free(tile);
+    if (out != out_s) free(out);
 }
 
 /* see-through texels take their visible neighbours' colour (two rings out from the outline),
  * so blending across an outline doesn't pull in the hidden colour (often black) */
 static void bleed(uint32_t *p, int w, int h) {
-    uint8_t *known = malloc((size_t)w * h), *next = malloc((size_t)w * h);
-    if (!known || !next) { free(known); free(next); return; }
-    for (int i = 0; i < w * h; i++) known[i] = (p[i] >> 24) != 0;
+    size_t n = (size_t)w * h;
+    uint8_t known_s[4624], next_s[4624];
+    uint8_t *known = n <= 4624 ? known_s : malloc(n);
+    uint8_t *next = n <= 4624 ? next_s : malloc(n);
+    if (!known || !next) { if (known != known_s) free(known); if (next != next_s) free(next); return; }
+    for (size_t i = 0; i < n; i++) known[i] = (p[i] >> 24) != 0;
     for (int pass = 0; pass < 2; pass++) {
-        memcpy(next, known, (size_t)w * h);
+        memcpy(next, known, n);
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++) {
                 if (known[y * w + x]) continue;
-                int r = 0, g = 0, b = 0, n = 0;
+                int r = 0, g = 0, b = 0, cnt = 0;
                 for (int dy = -1; dy <= 1; dy++)
                     for (int dx = -1; dx <= 1; dx++) {
                         int xx = x + dx, yy = y + dy;
                         if (xx < 0 || yy < 0 || xx >= w || yy >= h || !known[yy * w + xx]) continue;
                         uint32_t q = p[yy * w + xx];
-                        r += (q >> 16) & 255; g += (q >> 8) & 255; b += q & 255; n++;
+                        r += (q >> 16) & 255; g += (q >> 8) & 255; b += q & 255; cnt++;
                     }
-                if (!n) continue;
-                p[y * w + x] = ((uint32_t)(r / n) << 16) | ((uint32_t)(g / n) << 8) | (uint32_t)(b / n);   /* (alpha stays 0) */
+                if (!cnt) continue;
+                p[y * w + x] = ((uint32_t)(r / cnt) << 16) | ((uint32_t)(g / cnt) << 8) | (uint32_t)(b / cnt);   /* (alpha stays 0) */
                 next[y * w + x] = 1;
             }
-        memcpy(known, next, (size_t)w * h);
+        memcpy(known, next, n);
     }
-    free(known); free(next);
+    if (known != known_s) free(known);
+    if (next != next_s) free(next);
 }
 
 typedef struct { uint32_t *src, *dst; size_t srccap, dstcap; uint8_t *res; size_t rescap; } TfBufs;   /* one set per thread */
@@ -284,11 +351,11 @@ static int g_tf_started, g_tf_busy;
 
 static void *tf_worker(void *arg) {
     (void)arg;
-    static TfBufs B;
+    TfBufs B = {0};
     for (;;) {
         pthread_mutex_lock(&g_tfmx);
         while (g_todo_r == g_todo_w) pthread_cond_wait(&g_tfcv, &g_tfmx);
-        TfJob j = g_todo[g_todo_r % TFQ]; g_todo_r++; g_tf_busy = 1;
+        TfJob j = g_todo[g_todo_r % TFQ]; g_todo_r++; g_tf_busy++;
         pthread_mutex_unlock(&g_tfmx);
         uint8_t *o = NULL; j.out = NULL;
         if (run_into(&B, j.mode, j.in, j.w, j.h, j.hard, j.wrap, &o, &j.ow, &j.oh)) {
@@ -299,7 +366,7 @@ static void *tf_worker(void *arg) {
         free(j.in); j.in = NULL;
         pthread_mutex_lock(&g_tfmx);
         if (g_done_w - g_done_r < TFQ) g_done[g_done_w++ % TFQ] = j; else free(j.out);
-        g_tf_busy = 0;
+        g_tf_busy--;
         pthread_mutex_unlock(&g_tfmx);
     }
     return NULL;
@@ -308,9 +375,14 @@ int texfilter_async(int mode, const uint8_t *in5, int w, int h, int hard_alpha, 
     if (texfilter_scale(mode) < 2 || w <= 0 || h <= 0) return 0;
     pthread_mutex_lock(&g_tfmx);
     if (!g_tf_started) {
-        pthread_t th;
-        g_tf_started = pthread_create(&th, NULL, tf_worker, NULL) == 0 ? 1 : -1;
-        (void)th;   /* (never joined; not detached either: one import less, item 76) */
+        int host_cpu_count(void);
+        int nw = host_cpu_count() / 2; if (nw < 1) nw = 1; if (nw > 4) nw = 4;
+        int ok_th = 0;
+        for (int i = 0; i < nw; i++) {
+            pthread_t th;
+            if (pthread_create(&th, NULL, tf_worker, NULL) == 0) { pthread_detach(th); ok_th++; }
+        }
+        g_tf_started = ok_th > 0 ? 1 : -1;
     }
     int ok = g_tf_started == 1 && g_todo_w - g_todo_r < TFQ;
     if (ok) {

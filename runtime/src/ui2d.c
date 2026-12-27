@@ -393,22 +393,45 @@ static int sprites(const u32 *src, int sw, int cx, int cy, int cw, int ch, u32 *
 static u16 *g_own; static u8 *g_done; static size_t g_owncap;
 static inline u32 over(u32 c, u32 o) {
     u32 a = c >> 24; if (a == 255) return c; if (!a) return o;
-    u32 oa = o >> 24, na = a + oa * (255 - a) / 255, wo = na - a;
+    u32 oa = o >> 24;
+    if (oa == 255) {
+        u32 ia = 255 - a;
+        u32 r = (((c >> 16) & 255) * a + ((o >> 16) & 255) * ia + 128) * 257 >> 16;
+        u32 g = (((c >> 8) & 255) * a + ((o >> 8) & 255) * ia + 128) * 257 >> 16;
+        u32 b = ((c & 255) * a + (o & 255) * ia + 128) * 257 >> 16;
+        return 0xFF000000u | (r << 16) | (g << 8) | b;
+    }
+    u32 na = a + oa * (255 - a) / 255, wo = na - a;
     return na << 24 | ((((c >> 16) & 255) * a + ((o >> 16) & 255) * wo) / na) << 16 | ((((c >> 8) & 255) * a + ((o >> 8) & 255) * wo) / na) << 8 | (((c & 255) * a + (o & 255) * wo) / na);
 }
 /* The enlarged picture still holds the DS's own sprites, smoothed by the filter: around an HD piece drawn finer than its
  * DS one they would show as specks. So what is behind is put there first: the pixels a found sprite has, up to REACH deep,
  * get the nearest place free of it, and those just outside, where only the 3D shows, are cleared of its rim. */
 static void behind(u32 *dst, int k) {
+    if (!g_nf) return;
     enum { REACH = 5 };
     static u8 *st; static int *from, *q; static size_t cap;   /* st: 0 free, 1 the sprite's, 2 beside it (the filter's rim may reach in) */
     size_t N = (size_t)g_cw * g_ch;
     if (N > cap) { free(st); free(from); free(q); st = malloc(N); from = malloc(N * sizeof *from); q = malloc(N * sizeof *q); cap = st && from && q ? N : 0; if (!cap) return; }
     size_t W = (size_t)g_cw * k;
     #define SRC(x, y) (g_src[(g_cy + (y)) * g_sw + g_cx + (x)])
-    for (size_t i = 0; i < N; i++) { st[i] = g_own[i] && !g_done[i]; from[i] = -1; }
+    int ox0 = g_cw, oy0 = g_ch, ox1 = -1, oy1 = -1;
+    int sx0 = g_cw, sy0 = g_ch, sx1 = -1, sy1 = -1;
+    for (int y = 0; y < g_ch; y++) {
+        size_t row = (size_t)y * g_cw;
+        for (int x = 0; x < g_cw; x++) {
+            size_t i = row + x;
+            u8 v = g_own[i] && !g_done[i];
+            st[i] = v; from[i] = -1;
+            if (g_own[i]) { if (x < ox0) ox0 = x; if (x > ox1) ox1 = x; if (y < oy0) oy0 = y; if (y > oy1) oy1 = y; }
+            if (v) { if (x < sx0) sx0 = x; if (x > sx1) sx1 = x; if (y < sy0) sy0 = y; if (y > sy1) sy1 = y; }
+        }
+    }
+    if (ox1 < 0) return;
+    int rx0 = ox0 > 0 ? ox0 - 1 : 0, ry0 = oy0 > 0 ? oy0 - 1 : 0;
+    int rx1 = ox1 + 1 < g_cw ? ox1 + 1 : g_cw - 1, ry1 = oy1 + 1 < g_ch ? oy1 + 1 : g_ch - 1;
     int n = 0, a = 0;
-    for (int y = 0; y < g_ch; y++) for (int x = 0; x < g_cw; x++) {
+    for (int y = ry0; y <= ry1; y++) for (int x = rx0; x <= rx1; x++) {
         size_t i = (size_t)y * g_cw + x;
         if (g_own[i]) continue;
         int mine = 0, other = 0;
@@ -426,8 +449,14 @@ static void behind(u32 *dst, int k) {
             if (flat) { st[i] = 0; for (int yy = 0; yy < k; yy++) for (int xx = 0; xx < k; xx++) dst[((size_t)y * k + yy) * W + (size_t)x * k + xx] = c; }
         }
     }
+    if (sx1 < 0) {
+        #undef SRC
+        return;
+    }
+    int qx0 = sx0 > 2 ? sx0 - 2 : 0, qy0 = sy0 > 2 ? sy0 - 2 : 0;
+    int qx1 = sx1 + 2 < g_cw ? sx1 + 2 : g_cw - 1, qy1 = sy1 + 2 < g_ch ? sy1 + 2 : g_ch - 1;
     for (int pass = 0; pass < 2 && !n; pass++)   /* starting places: free ones beside; without any, the rim itself */
-        for (int y = 0; y < g_ch; y++) for (int x = 0; x < g_cw; x++) {
+        for (int y = qy0; y <= qy1; y++) for (int x = qx0; x <= qx1; x++) {
             size_t i = (size_t)y * g_cw + x;
             if (g_own[i] || (st[i] == 2 && !pass)) continue;
             for (int j = -2; j < 3 && from[i] < 0; j++) for (int l = -2; l < 3; l++) {
@@ -451,7 +480,6 @@ static void behind(u32 *dst, int k) {
         for (int yy = 0; yy < k; yy++) memcpy(&dst[to + yy * W], &dst[fr + yy * W], (size_t)k * 4);
         g_done[i] = 1;
     }
-    #undef SRC
 }
 typedef struct { int x0, y0, x1, y1, r; u32 c0, c1; } Frame;   /* x1, y1 past the end */
 static Frame g_fr[4]; static int g_nfr;

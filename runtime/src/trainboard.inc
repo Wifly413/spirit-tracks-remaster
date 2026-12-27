@@ -22,7 +22,7 @@ static void tb_pic(const MenuPic *p, int cx, int cy, int cw, int ch, float x, fl
     if (!p) return;
     if (!cw) { cw = p->w - cx; ch = p->h - cy; }
     if (cx < 0 || cy < 0 || cx + cw > p->w || cy + ch > p->h) return;   /* (a crop past the piece: never read outside it) */
-    ROLE(R2D_UI, blit(p->px, p->w, p->h, cx, cy, cw, ch, ox + x * u, oy + y * u, cw * s * u, ch * s * u, a, 0, 0, 1));
+    ROLE(R2D_UI, sc_blit(p->px, p->w, p->h, cx, cy, cw, ch, ox + x * u, oy + y * u, cw * s * u, ch * s * u, a, 0, 0, 1));
 }
 /* a piece stretched to w x h (design units), its b pixels of border kept on every side */
 static void tb_nine(const MenuPic *p, float x, float y, float w, float h, float s, int b, float u, float ox, float oy, int a) {
@@ -35,7 +35,7 @@ static void tb_nine(const MenuPic *p, float x, float y, float w, float h, float 
     for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) {
         if (ws[i] <= 0 || hs[j] <= 0 || sw[i] <= 0 || sh[j] <= 0) continue;
         float o = (i == 1 || j == 1) ? 0.5f : 0;   /* (the middles overlap by half a pixel: no seams) */
-        ROLE(R2D_UI, blit(p->px, p->w, p->h, sx[i], sy[j], sw[i], sh[j], ox + xs[i] * u - o, oy + ys[j] * u - o, ws[i] * u + 2 * o, hs[j] * u + 2 * o, a, 0, 0, 1));
+        ROLE(R2D_UI, sc_blit(p->px, p->w, p->h, sx[i], sy[j], sw[i], sh[j], ox + xs[i] * u - o, oy + ys[j] * u - o, ws[i] * u + 2 * o, hs[j] * u + 2 * o, a, 0, 0, 1));
     }
 }
 /* a piece's rows cy..cy+ch repeated over a box (design units), s design units a pixel */
@@ -45,19 +45,20 @@ static void tb_tile(const MenuPic *p, int cy, int ch, float x, float y, float w,
     for (float ty = y; ty < y + h; ty += th) for (float tx = x; tx < x + w; tx += tw) {
         float cw = tx + tw > x + w ? x + w - tx : tw, chh = ty + th > y + h ? y + h - ty : th;
         int scw = ceil_i(cw / s), sch = ceil_i(chh / s);
-        if (scw > p->w) scw = p->w; if (sch > ch) sch = ch;
-        ROLE(R2D_UI, blit(p->px, p->w, p->h, 0, cy, scw, sch, ox + tx * u, oy + ty * u, scw * s * u, sch * s * u, a, 0, 0, 1));
+        if (scw > p->w) scw = p->w;
+        if (sch > ch) sch = ch;
+        ROLE(R2D_UI, sc_blit(p->px, p->w, p->h, 0, cy, scw, sch, ox + tx * u, oy + ty * u, scw * s * u, sch * s * u, a, 0, 0, 1));
     }
 }
 /* the port's gold focus: corner brackets over a thin line (canvas pixels) */
 static void tb_ring(float x, float y, float w, float h, float u) {
     float t = 2 * u, c = 18 * u, k = 4 * u;
-    fill(x, y, w, t, 0xFFFFD65Au, 150, 0); fill(x, y + h - t, w, t, 0xFFFFD65Au, 150, 0);
-    fill(x, y, t, h, 0xFFFFD65Au, 150, 0); fill(x + w - t, y, t, h, 0xFFFFD65Au, 150, 0);
-    fill(x - k * 0.5f, y - k * 0.5f, c, k, 0xFFFFD65Au, 256, 0); fill(x - k * 0.5f, y - k * 0.5f, k, c, 0xFFFFD65Au, 256, 0);
-    fill(x + w - c + k * 0.5f, y - k * 0.5f, c, k, 0xFFFFD65Au, 256, 0); fill(x + w - k * 0.5f, y - k * 0.5f, k, c, 0xFFFFD65Au, 256, 0);
-    fill(x - k * 0.5f, y + h - k * 0.5f, c, k, 0xFFFFD65Au, 256, 0); fill(x - k * 0.5f, y + h - c + k * 0.5f, k, c, 0xFFFFD65Au, 256, 0);
-    fill(x + w - c + k * 0.5f, y + h - k * 0.5f, c, k, 0xFFFFD65Au, 256, 0); fill(x + w - k * 0.5f, y + h - c + k * 0.5f, k, c, 0xFFFFD65Au, 256, 0);
+    sc_fill(x, y, w, t, 0xFFFFD65Au, 150, 0); sc_fill(x, y + h - t, w, t, 0xFFFFD65Au, 150, 0);
+    sc_fill(x, y, t, h, 0xFFFFD65Au, 150, 0); sc_fill(x + w - t, y, t, h, 0xFFFFD65Au, 150, 0);
+    sc_fill(x - k * 0.5f, y - k * 0.5f, c, k, 0xFFFFD65Au, 256, 0); sc_fill(x - k * 0.5f, y - k * 0.5f, k, c, 0xFFFFD65Au, 256, 0);
+    sc_fill(x + w - c + k * 0.5f, y - k * 0.5f, c, k, 0xFFFFD65Au, 256, 0); sc_fill(x + w - k * 0.5f, y - k * 0.5f, k, c, 0xFFFFD65Au, 256, 0);
+    sc_fill(x - k * 0.5f, y + h - k * 0.5f, c, k, 0xFFFFD65Au, 256, 0); sc_fill(x - k * 0.5f, y + h - c + k * 0.5f, k, c, 0xFFFFD65Au, 256, 0);
+    sc_fill(x + w - c + k * 0.5f, y + h - k * 0.5f, c, k, 0xFFFFD65Au, 256, 0); sc_fill(x + w - k * 0.5f, y + h - c + k * 0.5f, k, c, 0xFFFFD65Au, 256, 0);
 }
 /* the lined card (the Collection's description card: its top, as many ruled rows as wanted, its foot), w design units
  * wide; returns its height. Row i's line at y + (14 + 9 + 18 i) * 2 */
@@ -70,9 +71,9 @@ static float tb_card(float x, float y, float w, int rows, float u, float ox, flo
     for (int r = 0; r < rows + 2; r++) {
         int b = r == 0 ? 0 : r == rows + 1 ? 2 : 1;
         int cy = band[b].cy, ch = band[b].ch; float h = ch * s;
-        ROLE(R2D_UI, blit(p->px, p->w, p->h, 0, cy, 10, ch, ox + x * u, oy + yy * u, 10 * s * u, h * u, a, 0, 0, 1));
-        ROLE(R2D_UI, blit(p->px, p->w, p->h, 10, cy, p->w - 20, ch, ox + (x + 10 * s) * u - 0.5f, oy + yy * u, (w - 20 * s) * u + 1, h * u, a, 0, 0, 1));
-        ROLE(R2D_UI, blit(p->px, p->w, p->h, p->w - 10, cy, 10, ch, ox + (x + w - 10 * s) * u, oy + yy * u, 10 * s * u, h * u, a, 0, 0, 1));
+        ROLE(R2D_UI, sc_blit(p->px, p->w, p->h, 0, cy, 10, ch, ox + x * u, oy + yy * u, 10 * s * u, h * u, a, 0, 0, 1));
+        ROLE(R2D_UI, sc_blit(p->px, p->w, p->h, 10, cy, p->w - 20, ch, ox + (x + 10 * s) * u - 0.5f, oy + yy * u, (w - 20 * s) * u + 1, h * u, a, 0, 0, 1));
+        ROLE(R2D_UI, sc_blit(p->px, p->w, p->h, p->w - 10, cy, 10, ch, ox + (x + w - 10 * s) * u, oy + yy * u, 10 * s * u, h * u, a, 0, 0, 1));
         yy += h;
     }
     return yy - y;
@@ -91,13 +92,13 @@ static float tb_digits(int n, int orange, float x, float y, float s, int right, 
  * a click on it is that */
 static float tb_hint(float x, float y, float h, int g1, int g2, const char *word, int click, float u, float ox, float oy, int draw) {
     float hh = h * u, w = glyph_w(hh, g1) + (g2 >= 0 ? hh * 0.2f + glyph_w(hh, g2) : 0), px = h * 0.85f * u / 14.0f;
-    float tw = text_width(word, px), tot = w + hh * 0.3f + tw;
+    float tw = sc_text_width(word, px), tot = w + hh * 0.3f + tw;
     if (draw) {
         float cx = ox + x * u;
         cx += glyph(cx, oy + y * u, hh, g1, 256);
         if (g2 >= 0) { cx += hh * 0.2f; cx += glyph(cx, oy + y * u, hh, g2, 256); }
-        text_rim(cx + hh * 0.3f, oy + y * u + (hh - 14 * px) * 0.5f - px, px, word, 0xFFFFFFFFu, 0xFF1E1206u, 256);
-        if (click >= 0) hit(ox + x * u - 4 * u, oy + y * u - 4 * u, tot + 8 * u, hh + 8 * u, HUD_TRAIN + click);
+        sc_text_rim(cx + hh * 0.3f, oy + y * u + (hh - 14 * px) * 0.5f - px, px, word, 0xFFFFFFFFu, 0xFF1E1206u, 256);
+        if (click >= 0) sc_hit(ox + x * u - 4 * u, oy + y * u - 4 * u, tot + 8 * u, hh + 8 * u, HUD_TRAIN + click);
     }
     return tot / u;
 }
@@ -139,8 +140,8 @@ static const u32 *tb_spin(const char *mdl, int size, int *n) {
 static int tb_para(float x, float y, float maxw, float lh, float px, const char *t, u32 col, int maxl, float u, float ox, float oy, int a) {
     char ln[8][200]; char tmp[600]; snprintf(tmp, sizeof tmp, "%s", t);
     for (char *q = tmp; *q; q++) if (*q == '\n') *q = ' ';
-    int n = wrap_lines(tmp, px, maxw * u, ln, maxl < 8 ? maxl : 8); if (n < 0) n = -n;
-    for (int i = 0; i < n; i++) draw_text(ox + x * u, oy + (y + i * lh) * u - 14 * px + px * 2, px, ln[i], col, a);
+    int n = sc_wrap_lines(tmp, px, maxw * u, ln, maxl < 8 ? maxl : 8); if (n < 0) n = -n;
+    for (int i = 0; i < n; i++) sc_draw_text(ox + x * u, oy + (y + i * lh) * u - 14 * px + px * 2, px, ln[i], col, a);
     return n;
 }
 /* the two answers of a question (the game's Selection bars: purple for the first, green for the second), centred under
@@ -155,9 +156,9 @@ static void tb_answers(const TrainView *v, float cx, float y, float maxw, float 
         float x = cx - bw - gap * 0.5f + i * (bw + gap);
         tb_pic(i ? o : q, 0, 0, 0, 0, x, y, sc, u, ox, oy, 256);
         float px = 12 * sc * u / 14.0f;
-        text_in(ox + x * u, oy + y * u, bw * u, bh * u, px, v->ask[i], 0xFFFFFFFFu, i ? 0xFF1E4A10u : 0xFF3A0E50u, 1, 256);
+        sc_text_in(ox + x * u, oy + y * u, bw * u, bh * u, px, v->ask[i], 0xFFFFFFFFu, i ? 0xFF1E4A10u : 0xFF3A0E50u, 1, 256);
         if (v->btn == i) tb_ring(ox + (x - 6) * u, oy + (y - 6) * u, (bw + 12) * u, (bh + 12) * u, u);
-        hit(ox + x * u, oy + y * u, bw * u, bh * u, HUD_TRAIN + 22 + i);
+        sc_hit(ox + x * u, oy + y * u, bw * u, bh * u, HUD_TRAIN + 22 + i);
     }
 }
 
@@ -168,7 +169,7 @@ static void tb_alfonzo(const TrainView *v, float u, float ox, float oy) {
     if (bg) tb_tile(bg, 0, bg->h, -ox / u, -oy / u, g_cw / u, g_ch / u, 2, u, ox, oy, 256);   /* (the whole window) */
     /* the plate and its title */
     tb_pic(menuart_train(TA_PLATE), 0, 0, 0, 0, 24, 12, 2, u, ox, oy, 256);
-    { float px = 30 * u / 14.0f; text_rim(ox + 136 * u, oy + 61 * u - 14 * px * 0.5f - px, px, v->title, 0xFFFFF6DCu, 0xFF46220Au, 256); }
+    { float px = 30 * u / 14.0f; sc_text_rim(ox + 136 * u, oy + 61 * u - 14 * px * 0.5f - px, px, v->title, 0xFFFFF6DCu, 0xFF46220Au, 256); }
     /* what the keys do (top right; OK and Back take a click) */
     {   float h = 26, x = 1256, w;
         w = tb_hint(0, 0, h, G_ROLL, -1, "Back", -1, u, ox, oy, 0); x -= w; tb_hint(x, 40, h, G_ROLL, -1, "Back", 21, u, ox, oy, 1); x -= 26;
@@ -184,7 +185,7 @@ static void tb_alfonzo(const TrainView *v, float u, float ox, float oy) {
         if (!ready) g_tb_whole = 0;   /* (the last train shown until this one is drawn: not kept) */
         /* (the picture's middle 80 %: every train lies well inside its fixed frame) */
         float dw = 760 * u, dh = dw * th / (tw * 0.8f);
-        if (px) ROLE(R2D_NONE, blit(px, tw, th, (int)(tw * 0.1f), 0, (int)(tw * 0.8f), th, ox + (24 + 400) * u - dw * 0.5f, oy + (108 + 160) * u - dh * 0.5f + 6 * u, dw, dh, 256, 0, 0, 1));
+        if (px) ROLE(R2D_NONE, sc_blit(px, tw, th, (int)(tw * 0.1f), 0, (int)(tw * 0.8f), th, ox + (24 + 400) * u - dw * 0.5f, oy + (108 + 160) * u - dh * 0.5f + 6 * u, dw, dh, 256, 0, 0, 1));
     }
     /* the card: the chosen car */
     {   float cx = 840, cy = 108, cw = 416;
@@ -196,16 +197,16 @@ static void tb_alfonzo(const TrainView *v, float u, float ox, float oy) {
         } else {
             int own = v->owned >> (v->cur * 4 + v->part) & 1;
             char up[32]; snprintf(up, sizeof up, "%s", k_tb_kind[v->part]); for (char *q = up; *q; q++) if (*q >= 'a' && *q <= 'z') *q -= 32;
-            draw_text(ox + (cx + 22) * u, oy + (cy + 16) * u, 18 * u / 14.0f, up, 0xFF966028u, 256);
+            sc_draw_text(ox + (cx + 22) * u, oy + (cy + 16) * u, 18 * u / 14.0f, up, 0xFF966028u, 256);
             float np = 30 * u / 14.0f;
-            draw_text(ox + (cx + 22) * u, oy + (cy + tb_line_y(1) - 4) * u - 14 * np + np * 2, np, v->name[v->cur], 0xFF46220Au, 256);
+            sc_draw_text(ox + (cx + 22) * u, oy + (cy + tb_line_y(1) - 4) * u - 14 * np + np * 2, np, v->name[v->cur], 0xFF46220Au, 256);
             if (own) {
                 tb_para(cx + 24, cy + tb_line_y(2) - 5, cw - 44, 36, 22 * u / 14.0f, v->desc, 0xFF50321Au, 3, u, ox, oy, 256);
                 if (v->equipped[v->part] == v->cur) {
                     const MenuPic *ot = menuart_train(TA_OWNED);   /* (the same green check as on the tray) */
                     tb_pic(ot, 0, 0, 0, 0, cx + 20, cy + tb_line_y(5) - 40, 2, u, ox, oy, 256);
                     float tp = 22 * u / 14.0f;
-                    draw_text(ox + (cx + 72) * u, oy + (cy + tb_line_y(5) - 5) * u - 14 * tp + tp * 2, tp, "On your train", 0xFF286E28u, 256);
+                    sc_draw_text(ox + (cx + 72) * u, oy + (cy + tb_line_y(5) - 5) * u - 14 * tp + tp * 2, tp, "On your train", 0xFF286E28u, 256);
                 }
             }
         }
@@ -217,10 +218,10 @@ static void tb_alfonzo(const TrainView *v, float u, float ox, float oy) {
         const MenuPic *t = menuart_train((on ? TA_TABS0 : TA_TAB0) + k);
         if (t) tb_pic(t, 0, 0, 0, 0, x, y, 2, u, ox, oy, 256);
         float kp = 24 * u / 14.0f, np = 17 * u / 14.0f;
-        text_rim(ox + (x + 122) * u, oy + 470 * u, kp, k_tb_kind[k], on ? 0xFFFFECA0u : 0xFFEBDCC8u, 0xFF281608u, 256);
-        text_rim(ox + (x + 122) * u, oy + 506 * u, np, v->eqname[k], 0xFFE1CDAFu, 0xFF281608u, 256);
+        sc_text_rim(ox + (x + 122) * u, oy + 470 * u, kp, k_tb_kind[k], on ? 0xFFFFECA0u : 0xFFEBDCC8u, 0xFF281608u, 256);
+        sc_text_rim(ox + (x + 122) * u, oy + 506 * u, np, v->eqname[k], 0xFFE1CDAFu, 0xFF281608u, 256);
         if (on && t) tb_ring(ox + (x - 6) * u, oy + (y - 6) * u, (t->w * 2 + 12) * u, (t->h * 2 + 12) * u, u);
-        if (t) hit(ox + x * u, oy + y * u, (t->w * 2 + 280) * u, t->h * 2 * u, HUD_TRAIN + k);
+        if (t) sc_hit(ox + x * u, oy + y * u, (t->w * 2 + 280) * u, t->h * 2 * u, HUD_TRAIN + k);
     }
     tb_alf_tray(v, u, ox, oy);
 }
@@ -228,7 +229,7 @@ static void tb_alfonzo(const TrainView *v, float u, float ox, float oy) {
 static void tb_alf_tray(const TrainView *v, float u, float ox, float oy) {
     {   const MenuPic *tr = menuart_train(TA_TRAY);
         if (!g_tb_pass) {
-            fill(ox + 32 * u, oy + 580 * u, 1216 * u, 124 * u, 0xFF422931u, 256, 0);   /* (the tray's inside: the DS's plum layer) */
+            sc_fill(ox + 32 * u, oy + 580 * u, 1216 * u, 124 * u, 0xFF422931u, 256, 0);   /* (the tray's inside: the DS's plum layer) */
             tb_nine(tr, 24, 572, 1232, 140, 2, 8, u, ox, oy, 256);
         }
         for (int j = 0; j < v->nlist; j++) {
@@ -245,14 +246,14 @@ static void tb_alf_tray(const TrainView *v, float u, float ox, float oy) {
                     sd = side * 1.25f; px = tb_spin(m, ceil_i(sd), &n);
                 }
                 if (!px) { sd = side; px = tb_car(v->part, s, own, 0x76596A, ceil_i(side), &n); }
-                if (px) ROLE(R2D_NONE, blit(px, n, n, 0, 0, n, n, ox + (cx + 74) * u - sd * 0.5f, oy + 640 * u - sd * 0.5f, sd, sd, 256, 0, 0, 1));
+                if (px) ROLE(R2D_NONE, sc_blit(px, n, n, 0, 0, n, n, ox + (cx + 74) * u - sd * 0.5f, oy + 640 * u - sd * 0.5f, sd, sd, 256, 0, 0, 1));
                 /* (the green check marks the one on the train: playtest 2026-12-21, "instead of having the grey swirl be the
                  * equipped indicator, why don't we just use the green check?"; the cars owned already show in colour) */
                 if (v->equipped[v->part] == s) tb_pic(menuart_train(TA_OWNED), 0, 0, 0, 0, cx + 106, 668, 2, u, ox, oy, 256);
             }
             if (g_tb_pass) continue;   /* (the ring and the click: in the kept drawing, for the turning one too) */
             if (s == v->cur) tb_ring(ox + (cx + 2) * u, oy + 578 * u, 144 * u, 128 * u, u);
-            hit(ox + (cx + 2) * u, oy + 578 * u, 144 * u, 128 * u, HUD_TRAIN + 10 + s);
+            sc_hit(ox + (cx + 2) * u, oy + 578 * u, 144 * u, 128 * u, HUD_TRAIN + 10 + s);
         }
     }
 }
@@ -285,7 +286,7 @@ static void tb_linebeck(const TrainView *v, float u, float ox, float oy) {
                 }
             }
         }
-        if (gl) ROLE(R2D_NONE, blit(gl, gw, gh, 0, 0, gw, gh, ox + 388 * u - gw * 0.5f, oy + 214 * u - gh * 0.5f, (float)gw, (float)gh, 256, 0, 0, 1));
+        if (gl) ROLE(R2D_NONE, sc_blit(gl, gw, gh, 0, 0, gw, gh, ox + 388 * u - gw * 0.5f, oy + 214 * u - gh * 0.5f, (float)gw, (float)gh, 256, 0, 0, 1));
     }
 }
 /* Linebeck's car, turning in the window (drawn each frame over the kept board; cut at the card under it) */
@@ -302,11 +303,11 @@ static void tb_linebeck_car(const TrainView *v, float u, float ox, float oy) {
     }
     if (!px || cut <= y) return;
     float dh = y + side > cut ? cut - y : side; int sh = (int)(n * dh / side);
-    if (sh > 0) ROLE(R2D_NONE, blit(px, n, n, 0, 0, n, sh, x, y, side, side * sh / n, 256, 0, 0, 1));
+    if (sh > 0) ROLE(R2D_NONE, sc_blit(px, n, n, 0, 0, n, sh, x, y, side, side * sh / n, 256, 0, 0, 1));
 }
 static void tb_linebeck_rest(const TrainView *v, float u, float ox, float oy) {
     tb_pic(menuart_train(TA_BRICK), 0, 0, 0, 0, 24, 18, 2, u, ox, oy, 256);
-    { float px = 30 * u / 14.0f; text_rim(ox + 52 * u, oy + 50 * u - 14 * px * 0.5f - px, px, v->title, 0xFFFFF6DCu, 0xFF46220Au, 256); }
+    { float px = 30 * u / 14.0f; sc_text_rim(ox + 52 * u, oy + 50 * u - 14 * px * 0.5f - px, px, v->title, 0xFFFFF6DCu, 0xFF46220Au, 256); }
     /* Linebeck's words */
     tb_card(36, 316, 704, 2, u, ox, oy, 256);
     tb_para(58, 316 + tb_line_y(0) - 5, 660, 36, 22 * u / 14.0f, v->say, 0xFF50321Au, 2, u, ox, oy, 256);
@@ -322,7 +323,7 @@ static void tb_linebeck_rest(const TrainView *v, float u, float ox, float oy) {
             {   const MenuPic *tp_ = menuart_train(TA_TREASURE0 + t);   /* (centred in its 32 x 32 place) */
                 if (tp_) tb_pic(tp_, 0, 0, 0, 0, 24 + 16 * 2 + (32 - tp_->w), y0 - 4 + (32 - tp_->h), 2, u, ox, oy, 256); }
             float tp = 22 * u / 14.0f;
-            text_rim(ox + (24 + 60 * 2) * u, oy + (y0 + 26) * u - 14 * tp * 0.5f - tp, tp, v->treasure[r], 0xFFFFF0D2u, 0xFF3C1E08u, 256);
+            sc_text_rim(ox + (24 + 60 * 2) * u, oy + (y0 + 26) * u - 14 * tp * 0.5f - tp, tp, v->treasure[r], 0xFFFFF0D2u, 0xFF3C1E08u, 256);
             tb_digits(have, have < need, 24 + 198 * 2, y0 + 10, 2, 1, u, ox, oy, 256);
             tb_digits(need, 0, 24 + 221 * 2, y0 + 10, 2, 0, u, ox, oy, 256);
             if (have < need && lacking < 0) { lacking = r; more = need - have; }
@@ -333,17 +334,17 @@ static void tb_linebeck_rest(const TrainView *v, float u, float ox, float oy) {
             float bw = ok->w * 2.0f, bh = ok->h * 2.0f, px = 24 * u / 14.0f;
             int own = v->owned >> (v->cur * 4 + v->part) & 1;
             tb_pic(ok, 0, 0, 0, 0, 520, 456, 2, u, ox, oy, v->afford ? 256 : 110);
-            text_in(ox + 520 * u, oy + 456 * u, bw * u, bh * u, px, v->ok, v->afford ? 0xFFFFFFFFu : 0xFFC8C8BEu, 0xFF1E4A10u, 1, 256);
-            if (v->afford) hit(ox + 520 * u, oy + 456 * u, bw * u, bh * u, HUD_TRAIN + 20);
+            sc_text_in(ox + 520 * u, oy + 456 * u, bw * u, bh * u, px, v->ok, v->afford ? 0xFFFFFFFFu : 0xFFC8C8BEu, 0xFF1E4A10u, 1, 256);
+            if (v->afford) sc_hit(ox + 520 * u, oy + 456 * u, bw * u, bh * u, HUD_TRAIN + 20);
             tb_pic(qu, 0, 0, 0, 0, 520, 536, 2, u, ox, oy, 256);
-            text_in(ox + 520 * u, oy + 536 * u, bw * u, bh * u, px, v->back, 0xFFFFFFFFu, 0xFF3A0E50u, 1, 256);
-            hit(ox + 520 * u, oy + 536 * u, bw * u, bh * u, HUD_TRAIN + 21);
+            sc_text_in(ox + 520 * u, oy + 536 * u, bw * u, bh * u, px, v->back, 0xFFFFFFFFu, 0xFF3A0E50u, 1, 256);
+            sc_hit(ox + 520 * u, oy + 536 * u, bw * u, bh * u, HUD_TRAIN + 21);
             float hp = 20 * u / 14.0f;
-            if (own) text_rim(ox + 524 * u, oy + 612 * u, hp, "Already yours", 0xFFFFE0AAu, 0xFF3C140Au, 256);
+            if (own) sc_text_rim(ox + 524 * u, oy + 612 * u, hp, "Already yours", 0xFFFFE0AAu, 0xFF3C140Au, 256);
             else if (lacking >= 0) {
                 char t[64]; snprintf(t, sizeof t, "Need %d more", more);
-                text_rim(ox + 524 * u, oy + 612 * u, hp, t, 0xFFFFE0AAu, 0xFF3C140Au, 256);
-                text_rim(ox + 524 * u, oy + 640 * u, hp, v->treasure[lacking], 0xFFFFE0AAu, 0xFF3C140Au, 256);
+                sc_text_rim(ox + 524 * u, oy + 612 * u, hp, t, 0xFFFFE0AAu, 0xFF3C140Au, 256);
+                sc_text_rim(ox + 524 * u, oy + 640 * u, hp, v->treasure[lacking], 0xFFFFE0AAu, 0xFF3C140Au, 256);
             }
         }
     }
@@ -353,13 +354,15 @@ static void tb_linebeck_rest(const TrainView *v, float u, float ox, float oy) {
         int on = k == v->part;
         const MenuPic *t = menuart_train((on ? TA_TABS0 : TA_TAB0) + k);
         if (t) { tb_pic(t, 0, 0, 0, 0, x, y, 2, u, ox, oy, 256); if (on) tb_ring(ox + (x - 6) * u, oy + (y - 6) * u, (t->w * 2 + 12) * u, (t->h * 2 + 12) * u, u);
-                 if (!ask) hit(ox + x * u, oy + y * u, t->w * 2 * u, t->h * 2 * u, HUD_TRAIN + k); }
+                 if (!ask) sc_hit(ox + x * u, oy + y * u, t->w * 2 * u, t->h * 2 * u, HUD_TRAIN + k); }
     }
     /* the list: six rows shown, scrolled to keep the chosen one in view; the scroll bar beside it */
     {   static int first; int nshow = 6, at = 0;
         for (int i = 0; i < v->nlist; i++) if (v->list[i] == v->cur) at = i;
-        if (at < first) first = at; if (at > first + nshow - 1) first = at - nshow + 1;
-        if (first > v->nlist - nshow) first = v->nlist - nshow; if (first < 0) first = 0;
+        if (at < first) first = at;
+        if (at > first + nshow - 1) first = at - nshow + 1;
+        if (first > v->nlist - nshow) first = v->nlist - nshow;
+        if (first < 0) first = 0;
         const MenuPic *st0 = menuart_train(TA_STRIP), *st1 = menuart_train(TA_STRIP_SEL);
         for (int r = 0; r < nshow && first + r < v->nlist; r++) {
             int s = v->list[first + r], on = s == v->cur, own = v->owned >> (s * 4 + v->part) & 1;
@@ -369,25 +372,25 @@ static void tb_linebeck_rest(const TrainView *v, float u, float ox, float oy) {
                                                                           * the crop ran 1 column and 2 rows past the 195 x 30 piece, and
                                                                           * drew whatever memory followed it, 2026-12-21) */
             float tp = 24 * u / 14.0f;
-            text_rim(ox + (X0 + 60) * u, oy + (y + 30) * u - 14 * tp * 0.5f - tp, tp, v->name[s], 0xFFFFFFFFu, 0xFF6E3206u, 256);
+            sc_text_rim(ox + (X0 + 60) * u, oy + (y + 30) * u - 14 * tp * 0.5f - tp, tp, v->name[s], 0xFFFFFFFFu, 0xFF6E3206u, 256);
             if (own) tb_pic(menuart_train(TA_OWNED), 0, 0, 0, 0, X0 + 8, y + 6, 2, u, ox, oy, 256);
             int n = 0; float side = 60 * u; const u32 *px = tb_car(v->part, s, own, 0x3C1E0A, ceil_i(side), &n);
-            if (px) ROLE(R2D_NONE, blit(px, n, n, 0, 0, n, n, ox + (X0 + 350) * u - side * 0.5f, oy + (y + 30) * u - side * 0.5f, side, side, 256, 0, 0, 1));
+            if (px) ROLE(R2D_NONE, sc_blit(px, n, n, 0, 0, n, n, ox + (X0 + 350) * u - side * 0.5f, oy + (y + 30) * u - side * 0.5f, side, side, 256, 0, 0, 1));
             if (on) tb_ring(ox + (X0 - 6) * u, oy + (y - 6) * u, 404 * u, 72 * u, u);
-            if (!ask) hit(ox + X0 * u, oy + y * u, 392 * u, 60 * u, HUD_TRAIN + 10 + s);
+            if (!ask) sc_hit(ox + X0 * u, oy + y * u, 392 * u, 60 * u, HUD_TRAIN + 10 + s);
         }
         /* the scroll bar: the game's arrows, track and thumb */
         float sx = 1206, top = 224, bot = 224 + nshow * 70 - 12;
         const MenuPic *up = menuart_train(TA_UP), *dn = menuart_train(TA_DOWN), *th = menuart_train(TA_THUMB), *tk = menuart_train(TA_TRACK);
         if (up && dn && th && tk) {
             float ah = up->h * 2.0f;
-            ROLE(R2D_UI, blit(tk->px, tk->w, tk->h, 1, 0, 6, tk->h, ox + (sx + 23) * u, oy + (top + ah) * u, 12 * u, (bot - top - 2 * ah) * u, 256, 0, 0, 1));
+            ROLE(R2D_UI, sc_blit(tk->px, tk->w, tk->h, 1, 0, 6, tk->h, ox + (sx + 23) * u, oy + (top + ah) * u, 12 * u, (bot - top - 2 * ah) * u, 256, 0, 0, 1));
             tb_pic(up, 0, 0, 0, 0, sx, top, 2, u, ox, oy, 256); tb_pic(dn, 0, 0, 0, 0, sx, bot - ah, 2, u, ox, oy, 256);
             float room = bot - top - 2 * ah - th->h * 2.0f, ty = top + ah + (v->nlist > nshow ? room * first / (v->nlist - nshow) : 0);
             tb_pic(th, 0, 0, 0, 0, sx, ty, 2, u, ox, oy, 256);
             if (!ask) {   int pr = first > 0 ? v->list[first - 1] : -1, nx = first + nshow < v->nlist ? v->list[first + nshow] : -1;
-                if (pr >= 0) hit(ox + sx * u, oy + top * u, up->w * 2 * u, ah * u, HUD_TRAIN + 10 + pr);
-                if (nx >= 0) hit(ox + sx * u, oy + (bot - ah) * u, dn->w * 2 * u, ah * u, HUD_TRAIN + 10 + nx); }
+                if (pr >= 0) sc_hit(ox + sx * u, oy + top * u, up->w * 2 * u, ah * u, HUD_TRAIN + 10 + pr);
+                if (nx >= 0) sc_hit(ox + sx * u, oy + (bot - ah) * u, dn->w * 2 * u, ah * u, HUD_TRAIN + 10 + nx); }
         }
     }
     /* what the keys do */
@@ -415,19 +418,19 @@ static u32 tb_key(const TrainView *v) {
 /* A board drawn while a picture on it was still coming (the train, a car) is kept too, and drawn again only when a
  * picture has come since and 4 frames have passed, or after 30 frames: drawn again every frame meanwhile, it cost a
  * whole board's drawing (10-40 ms here) for every frame of the wait (2026-12-21, playtest: the boards stuttered). */
-static int train_keep_ok(const TrainView *v) {
-    if (!g_tkeep.valid || !g_tkeep.px || g_tkeep.key != tb_key(v) || getenv("PH_LEDGERFULL")) return 0;
+int sc_train_keep_ok(const TrainView *v) {
+    if (!g_tkeep.valid || !g_tkeep.px || g_tkeep.key != tb_key(v) || single_env.ledgerfull) return 0;
     if (!g_tkeep.pending) return 1;
     u64 age = g_frames - g_tkeep.at;
     return age < 4 || (age < 30 && itemicon_generation() == g_tkeep.gen);
 }
-static void place_trainboard(const TrainView *v, int kept) {
+void sc_place_trainboard(const TrainView *v, int kept) {
     g_ctx_name = "train";
     LedgerGeo G = ledger_geo();
     if (v->where == 1) tb_car_ahead(v, 0x76596A, ceil_i(108 * G.u)); else tb_car_ahead(v, 0x3C1E0A, ceil_i(60 * G.u));
     if (!kept) {
         for (int i = 0; i < g_cw * g_ch; i++) g_canvas[i] = 0xFF101014u;
-        touched(0, 0, g_cw, g_ch);
+        sc_touched(0, 0, g_cw, g_ch);
         int h0 = g_nhit; g_tb_pass = 0; g_tb_whole = 1;
         u32 gen0 = itemicon_generation();   /* (before drawing: a picture finished while drawing counts as new) */
         g_blit_noletters = 1;

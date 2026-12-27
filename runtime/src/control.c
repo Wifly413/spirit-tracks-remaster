@@ -432,7 +432,8 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
         } else if (!strcmp(cmd, "objimg")) {   /* objimg E I PATH: sprite I of engine E as its tiles and palette hold it now (PNG) */
             int gpu2d_obj_image(int e, int i, u32 *out, int maxw, int maxh, int *pw, int *ph); int write_png_alpha(const char *, const u32 *, int, int);
             static u32 img[64 * 64]; int w = 0, h = 0, ok = gpu2d_obj_image(atoi(a1), atoi(a2), img, 64, 64, &w, &h);
-            if (ok) write_png_alpha(a3, img, w, h); reply(ok ? "ok %dx%d" : "err not plain", w, h);
+            if (ok) write_png_alpha(a3, img, w, h);
+            reply(ok ? "ok %dx%d" : "err not plain", w, h);
         } else if (!strcmp(cmd, "perf")) {   /* perf: the F10 line (running averages of a frame's parts, ms) */
             int perf_line(char *out, int n); char t[512]; perf_line(t, sizeof t); reply("ok %s", t);
         } else if (!strcmp(cmd, "where")) {   /* where the game is: the perf log's line (course, scene, room, mode, UI) */
@@ -441,7 +442,8 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             extern const u32 *single_debug_menu(int); int write_png_alpha(const char *, const u32 *, int, int); write_png_alpha(a2, single_debug_menu(atoi(a1)), 256, 192); reply("ok");
         } else if (!strcmp(cmd, "fsbgshot")) {   /* debug: the file screen's board, as rendered */
             extern const u32 *single_debug_fsbg(int *); int w; const u32 *b = single_debug_fsbg(&w);
-            if (w) write_png(a1, b, w, 192); reply("ok %d", w);
+            if (w) write_png(a1, b, w, 192);
+            reply("ok %d", w);
         } else if (!strcmp(cmd, "wide")) {   /* wide EXT: the widescreen extension each side (16:9 is 43), as the settings menu sets it */
             extern void gpu3d_set_wide(int); gpu3d_set_wide(atoi(a1)); reply("ok");
         } else if (!strcmp(cmd, "hostkey")) {   /* hostkey NAME 1|0: a key pressed / let go in the window, as the keyboard would (SDL key names: "-", "=", "F9"; PH_CONTROL_WINDOW=1 runs) */
@@ -465,7 +467,8 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             extern u32 gpu3d_debug_viewport(void); extern int g_3d_wide_ext; reply("ok %08x ext %d", gpu3d_debug_viewport(), g_3d_wide_ext);
         } else if (!strcmp(cmd, "objlshot")) {   /* debug: the touch screen's sprite layer as the button finder sees it */
             extern const u32 *single_obj_layer(void); const u32 *o = single_obj_layer();
-            if (o) write_png(a1, o, 256, 192); reply(o ? "ok" : "err none");
+            if (o) write_png(a1, o, 256, 192);
+            reply(o ? "ok" : "err none");
         } else if (!strcmp(cmd, "ljobshot")) {
             extern const u32 *single_debug_out(void); int write_png_alpha(const char *, const u32 *, int, int); write_png_alpha(a1, single_debug_out(), 256, 192); reply("ok");
         } else if (!strcmp(cmd, "ctrace")) {   /* ctrace on | dump FILE (call-trace builds only) */
@@ -477,7 +480,12 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             reply("err not a call-trace build");
 #endif
         } else if (!strcmp(cmd, "ui2d")) {   /* ui2d PATH: the HD sprites drawn in the last picture */
-            void ui2d_list(FILE *o); void ui2d_dump(FILE *o); FILE *f = fopen(a1, "wb"); if (f) ui2d_list(f); char b_[600]; snprintf(b_, sizeof b_, "%s.bin", a1); if ((f = fopen(b_, "wb"))) { ui2d_dump(f); fclose(f); }
+            void ui2d_list(FILE *o); void ui2d_dump(FILE *o);
+            FILE *f = fopen(a1, "wb");
+            if (f) { ui2d_list(f); fclose(f); }
+            char b_[600]; snprintf(b_, sizeof b_, "%s.bin", a1);
+            f = fopen(b_, "wb");
+            if (f) { ui2d_dump(f); fclose(f); }
             reply(f ? "ok" : "err cannot write");
         } else if (!strcmp(cmd, "ram")) {   /* main RAM (4 MiB) to a file */
             FILE *f = fopen(a1, "wb"); if (f) { fwrite(g_main, 1, MAIN_SIZE, f); fclose(f); }

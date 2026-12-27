@@ -16,7 +16,7 @@ static const u8 k_sbd_slot[8] = {0, 1, 2, 3, 4, 7, 6, 5};   /* (the slots down t
 
 /* a piece at (x, y) of the design, s design units a piece pixel */
 static void sbd_pic(const MenuPic *p, float x, float y, float s, float u, float ox, float oy, int a) {
-    if (p) ROLE(R2D_UI, blit(p->px, p->w, p->h, 0, 0, p->w, p->h, ox + x * u, oy + y * u, p->w * s * u, p->h * s * u, a, 0, 0, 1));
+    if (p) ROLE(R2D_UI, sc_blit(p->px, p->w, p->h, 0, 0, p->w, p->h, ox + x * u, oy + y * u, p->w * s * u, p->h * s * u, a, 0, 0, 1));
 }
 /* a mirrored sheet of a piece's part: mx / my double it across / down with the copy flipped, so that tiled it has no
  * seams (the game's cloth and cork were drawn for one screen, not to repeat) */
@@ -38,8 +38,9 @@ static void sbd_tile(const SbdSheet *t, float x, float y, float w, float h, floa
     for (float ty = y; ty < y + h - 0.01f; ty += th) for (float tx = x; tx < x + w - 0.01f; tx += tw) {
         float cw = tx + tw > x + w ? x + w - tx : tw, chh = ty + th > y + h ? y + h - ty : th;
         int scw = ceil_i(cw / s), sch = ceil_i(chh / s);
-        if (scw > t->w) scw = t->w; if (sch > t->h) sch = t->h;
-        ROLE(R2D_UI, blit(t->px, t->w, t->h, 0, 0, scw, sch, ox + tx * u - 0.25f, oy + ty * u - 0.25f, scw * s * u + 0.5f, sch * s * u + 0.5f, a, 0, 0, 1));
+        if (scw > t->w) scw = t->w;
+        if (sch > t->h) sch = t->h;
+        ROLE(R2D_UI, sc_blit(t->px, t->w, t->h, 0, 0, scw, sch, ox + tx * u - 0.25f, oy + ty * u - 0.25f, scw * s * u + 0.5f, sch * s * u + 0.5f, a, 0, 0, 1));
     }
 }
 /* a panel w x h (design units): the piece's corners b pixels square as they are, its edges and middle repeated
@@ -56,18 +57,18 @@ static void sbd_box(const MenuPic *p, SbdSheet sh[5], int b, float x, float y, f
     sbd_tile(&sh[2], x, y + bb, bb, h - 2 * bb, s, u, ox, oy, a); sbd_tile(&sh[3], x + w - bb, y + bb, bb, h - 2 * bb, s, u, ox, oy, a);
     int cx[4] = {0, p->w - b, 0, p->w - b}, cy[4] = {0, 0, p->h - b, p->h - b};
     float dx[4] = {x, x + w - bb, x, x + w - bb}, dy[4] = {y, y, y + h - bb, y + h - bb};
-    for (int i = 0; i < 4; i++) ROLE(R2D_UI, blit(p->px, p->w, p->h, cx[i], cy[i], b, b, ox + dx[i] * u, oy + dy[i] * u, bb * u, bb * u, a, 0, 0, 1));
+    for (int i = 0; i < 4; i++) ROLE(R2D_UI, sc_blit(p->px, p->w, p->h, cx[i], cy[i], b, b, ox + dx[i] * u, oy + dy[i] * u, bb * u, bb * u, a, 0, 0, 1));
 }
 static SbdSheet g_sbd_cloth[5], g_sbd_strip[5], g_sbd_strip_sel[5], g_sbd_frame[5], g_sbd_cork;
 /* the port's gold focus: corner brackets over a thin line (canvas pixels) */
 static void sbd_ring(float x, float y, float w, float h, float u) {
     float t = 2 * u, c = 18 * u, k = 4 * u;
-    fill(x, y, w, t, 0xFFFFD65Au, 150, 0); fill(x, y + h - t, w, t, 0xFFFFD65Au, 150, 0);
-    fill(x, y, t, h, 0xFFFFD65Au, 150, 0); fill(x + w - t, y, t, h, 0xFFFFD65Au, 150, 0);
-    fill(x - k * 0.5f, y - k * 0.5f, c, k, 0xFFFFD65Au, 256, 0); fill(x - k * 0.5f, y - k * 0.5f, k, c, 0xFFFFD65Au, 256, 0);
-    fill(x + w - c + k * 0.5f, y - k * 0.5f, c, k, 0xFFFFD65Au, 256, 0); fill(x + w - k * 0.5f, y - k * 0.5f, k, c, 0xFFFFD65Au, 256, 0);
-    fill(x - k * 0.5f, y + h - k * 0.5f, c, k, 0xFFFFD65Au, 256, 0); fill(x - k * 0.5f, y + h - c + k * 0.5f, k, c, 0xFFFFD65Au, 256, 0);
-    fill(x + w - c + k * 0.5f, y + h - k * 0.5f, c, k, 0xFFFFD65Au, 256, 0); fill(x + w - k * 0.5f, y + h - c + k * 0.5f, k, c, 0xFFFFD65Au, 256, 0);
+    sc_fill(x, y, w, t, 0xFFFFD65Au, 150, 0); sc_fill(x, y + h - t, w, t, 0xFFFFD65Au, 150, 0);
+    sc_fill(x, y, t, h, 0xFFFFD65Au, 150, 0); sc_fill(x + w - t, y, t, h, 0xFFFFD65Au, 150, 0);
+    sc_fill(x - k * 0.5f, y - k * 0.5f, c, k, 0xFFFFD65Au, 256, 0); sc_fill(x - k * 0.5f, y - k * 0.5f, k, c, 0xFFFFD65Au, 256, 0);
+    sc_fill(x + w - c + k * 0.5f, y - k * 0.5f, c, k, 0xFFFFD65Au, 256, 0); sc_fill(x + w - k * 0.5f, y - k * 0.5f, k, c, 0xFFFFD65Au, 256, 0);
+    sc_fill(x - k * 0.5f, y + h - k * 0.5f, c, k, 0xFFFFD65Au, 256, 0); sc_fill(x - k * 0.5f, y + h - c + k * 0.5f, k, c, 0xFFFFD65Au, 256, 0);
+    sc_fill(x + w - c + k * 0.5f, y + h - k * 0.5f, c, k, 0xFFFFD65Au, 256, 0); sc_fill(x + w - k * 0.5f, y + h - c + k * 0.5f, k, c, 0xFFFFD65Au, 256, 0);
 }
 /* a part's picture: the game's display model of it (Ship/sp_<kind><NN>g: the part on a little stand) */
 static const u32 *sbd_part(int k, int t, int size, int *n) {
@@ -107,13 +108,13 @@ static void sbd_short(char *o, int max, const char *name, const char *kind) {
  * a click on it is that */
 static float sbd_hint(float x, float y, float h, int g1, int g2, const char *word, int click, float u, float ox, float oy, int draw) {
     float hh = h * u, w = glyph_w(hh, g1) + (g2 >= 0 ? hh * 0.2f + glyph_w(hh, g2) : 0), px = h * 0.85f * u / 14.0f;
-    float tw = text_width(word, px), tot = w + hh * 0.3f + tw;
+    float tw = sc_text_width(word, px), tot = w + hh * 0.3f + tw;
     if (draw) {
         float cx = ox + x * u;
         cx += glyph(cx, oy + y * u, hh, g1, 256);
         if (g2 >= 0) { cx += hh * 0.2f; cx += glyph(cx, oy + y * u, hh, g2, 256); }
-        text_rim(cx + hh * 0.3f, oy + y * u + (hh - 14 * px) * 0.5f - px, px, word, 0xFFFFFFFFu, 0xFF32240Eu, 256);
-        if (click >= 0) hit(ox + x * u - 4 * u, oy + y * u - 4 * u, tot + 8 * u, hh + 8 * u, HUD_SHIP + click);
+        sc_text_rim(cx + hh * 0.3f, oy + y * u + (hh - 14 * px) * 0.5f - px, px, word, 0xFFFFFFFFu, 0xFF32240Eu, 256);
+        if (click >= 0) sc_hit(ox + x * u - 4 * u, oy + y * u - 4 * u, tot + 8 * u, hh + 8 * u, HUD_SHIP + click);
     }
     return tot / u;
 }
@@ -134,7 +135,7 @@ static void sbd_count(int n, float x, float y, float s, float u, float ox, float
  * when the 3D is drawn wide), the parchment where nothing is drawn */
 static void sbd_ship(float x, float y, float w, float h, float u, float ox, float oy) {
     float X = ox + x * u, Y = oy + y * u, W = w * u, H = h * u;
-    fill(X, Y, W, H, SBD_PARCH, 256, 0);
+    sc_fill(X, Y, W, H, SBD_PARCH, 256, 0);
     int fresh = g_s3d_frame[0] != ~0ull && g_frames - g_s3d_frame[0] < 6;
     if (!fresh) return;
     int sw = g_s3d_w[0]; if (sw < 256) return;
@@ -147,18 +148,13 @@ static void sbd_ship(float x, float y, float w, float h, float u, float ox, floa
     int hb = g_3d_hd_s[g_hd_back] >= 2 ? g_hd_back : g_hd_front, S = g_3d_hd_s[hb];
     if (S >= 2 && g_3d_hd_w[hb] == sw * S) {
         int hw = cw * S, hh = 192 * S, x0 = cx0 * S;
-        size_t n = (size_t)hw * hh;
-        if (n > g_ocn) { free(g_ocbuf); g_ocbuf = malloc(n * 4); g_ocn = g_ocbuf ? n : 0; }
-        if (g_ocbuf) {
-            for (int yy = 0; yy < hh; yy++) {
-                const u16 *r = &g_3d_hd[hb][yy][x0]; u32 *o = g_ocbuf + (size_t)yy * hw;
-                for (int xx = 0; xx < hw; xx++) o[xx] = (r[xx] & 0x8000) ? rgb555(r[xx]) : SBD_PARCH;
-            }
-            blit(g_ocbuf, hw, hh, 0, 0, hw, hh, dx, Y, dw, H, 256, 0, 0, 0);
+        const u32 *pixels = sc_camera_pixels(448 * HD_SMAX, g_3d_hd[hb], x0, hw, hh, SBD_PARCH);
+        if (pixels) {
+            sc_blit(pixels, hw, hh, 0, 0, hw, hh, dx, Y, dw, H, 256, 0, 0, 0);
             return;
         }
     }
-    blit(g_s3d[0], sw, 192, cx0, 0, cw, 192, dx, Y, dw, H, 256, 0, 0, 0);
+    sc_blit(g_s3d[0], sw, 192, cx0, 0, cw, 192, dx, Y, dw, H, 256, 0, 0, 0);
 }
 static int sbd_held(const YardView *v, int k) { for (int t = 0; t < 9; t++) if (v->count[k][t] > 0) return 1; return 0; }
 /* under the ship: how many of its eight parts are of one set (a pip each, coloured by set) */
@@ -171,15 +167,15 @@ static void sbd_matching(const YardView *v, float cx, float y, float u, float ox
     for (int t = 0; t < 9; t++) for (int k = 0; k < 8; k++) if (v->equipped[k] == t && sbd_held(v, k)) ord[n++] = t;
     float tp = 22 * u / 14.0f, pip = 18, gap = 6;
     const char *t = "Matching parts"; char c[24]; snprintf(c, sizeof c, "%d of 8", best);
-    float tw = text_width(t, tp) / u, cw = text_width(c, tp) / u, tot = tw + 16 + 8 * pip + 7 * gap + 16 + cw, x = cx - tot * 0.5f;
-    text_rim(ox + x * u, oy + y * u - 14 * tp * 0.5f - tp, tp, t, 0xFFFAF4E6u, 0xFF32240Eu, 256);
+    float tw = sc_text_width(t, tp) / u, cw = sc_text_width(c, tp) / u, tot = tw + 16 + 8 * pip + 7 * gap + 16 + cw, x = cx - tot * 0.5f;
+    sc_text_rim(ox + x * u, oy + y * u - 14 * tp * 0.5f - tp, tp, t, 0xFFFAF4E6u, 0xFF32240Eu, 256);
     x += tw + 16;
     for (int i = 0; i < n; i++, x += pip + gap) {
-        fill(ox + x * u, oy + (y - pip * 0.5f) * u, pip * u, pip * u, 0xFF2A1A08u, 256, pip * 0.5f * u);
-        fill(ox + (x + 3) * u, oy + (y - pip * 0.5f + 3) * u, (pip - 6) * u, (pip - 6) * u, col[ord[i]], 256, (pip - 6) * 0.5f * u);
+        sc_fill(ox + x * u, oy + (y - pip * 0.5f) * u, pip * u, pip * u, 0xFF2A1A08u, 256, pip * 0.5f * u);
+        sc_fill(ox + (x + 3) * u, oy + (y - pip * 0.5f + 3) * u, (pip - 6) * u, (pip - 6) * u, col[ord[i]], 256, (pip - 6) * 0.5f * u);
     }
     x += 16 - gap;
-    text_rim(ox + x * u, oy + y * u - 14 * tp * 0.5f - tp, tp, c, best == 8 ? 0xFFFFE278u : 0xFFFAF4E6u, 0xFF32240Eu, 256);
+    sc_text_rim(ox + x * u, oy + y * u - 14 * tp * 0.5f - tp, tp, c, best == 8 ? 0xFFFFE278u : 0xFFFAF4E6u, 0xFF32240Eu, 256);
 }
 /* one kind's slot: the cloth, the kind's tile with its silhouette, the part it has on, the kind's name and the part's
  * (a kind with no part held yet, as the cannon early on, as the DS shows it: its tile empty, nothing else) */
@@ -194,13 +190,13 @@ static void sbd_slot(const YardView *v, int k, float x, float y, float u, float 
         if (sl && tl) sbd_pic(sl, tx + (tl->w - sl->w) * ts * 0.5f, ty + (tl->h - sl->h) * ts * 0.5f, ts, u, ox, oy, 256);
         if (!held) return;
         int n = 0; float side = 76; const u32 *px = sbd_part(k, v->equipped[k], ceil_i(side * u), &n);
-        if (px) ROLE(R2D_NONE, blit(px, n, n, 0, 0, n, n, ox + (x + 64) * u, oy + (y + (h - side) * 0.5f) * u, side * u, side * u, 256, 0, 0, 1));
+        if (px) ROLE(R2D_NONE, sc_blit(px, n, n, 0, 0, n, n, ox + (x + 64) * u, oy + (y + (h - side) * 0.5f) * u, side * u, side * u, 256, 0, 0, 1));
         float kp = 17 * u / 14.0f, np = 20 * u / 14.0f;
-        draw_text(ox + (x + 146) * u, oy + (y + 18) * u, kp, assist_yard_text(2, k, 0), 0xFF3C3C6Eu, 256);
-        char ln[3][200]; int nl = wrap_lines(assist_yard_text(0, k, v->equipped[k]), np, 104 * u, ln, 2); if (nl < 0) nl = -nl;
-        for (int i = 0; i < nl; i++) draw_text(ox + (x + 146) * u, oy + (y + 44 + i * 24) * u, np, ln[i], 0xFF1C2060u, 256);
+        sc_draw_text(ox + (x + 146) * u, oy + (y + 18) * u, kp, assist_yard_text(2, k, 0), 0xFF3C3C6Eu, 256);
+        char ln[3][200]; int nl = sc_wrap_lines(assist_yard_text(0, k, v->equipped[k]), np, 104 * u, ln, 2); if (nl < 0) nl = -nl;
+        for (int i = 0; i < nl; i++) sc_draw_text(ox + (x + 146) * u, oy + (y + 44 + i * 24) * u, np, ln[i], 0xFF1C2060u, 256);
         if (k == v->kind) sbd_ring(ox + (x - 4) * u, oy + (y - 4) * u, (w + 8) * u, (h + 8) * u, u);
-        hit(ox + x * u, oy + y * u, w * u, h * u, HUD_SHIP + k);
+        sc_hit(ox + x * u, oy + y * u, w * u, h * u, HUD_SHIP + k);
     }
 }
 /* the drawer: every part of the chosen kind held, the one pointed at turning */
@@ -212,14 +208,14 @@ static void sbd_drawer(const YardView *v, float u, float ox, float oy) {
         /* the kind's name, then the part pointed at: its name and the game's description of it */
         float kp = 24 * u / 14.0f, np = 20 * u / 14.0f, dp = 18 * u / 14.0f;
         float x = X + 20, y = Y + 10;
-        x += draw_text(ox + x * u, oy + y * u, kp, assist_yard_text(2, k, 0), 0xFF1C2060u, 256) / u + 26;
+        x += sc_draw_text(ox + x * u, oy + y * u, kp, assist_yard_text(2, k, 0), 0xFF1C2060u, 256) / u + 26;
         if (v->cur >= 0) {
-            x += draw_text(ox + x * u, oy + (y + 3) * u, np, assist_yard_text(0, k, v->cur), 0xFF46280Au, 256) / u + 16;
+            x += sc_draw_text(ox + x * u, oy + (y + 3) * u, np, assist_yard_text(0, k, v->cur), 0xFF46280Au, 256) / u + 16;
             char d[200]; snprintf(d, sizeof d, "%s", assist_yard_text(1, k, v->cur));
             for (char *q = d; *q; q++) if (*q == '\n') *q = ' ';
             float room = X + W - 20 - x, dp2 = dp;
-            if (text_width(d, dp2) > room * u) dp2 *= room * u / text_width(d, dp2);
-            draw_text(ox + x * u, oy + (y + 5) * u, dp2, d, 0xFF3C3C5Au, 256);
+            if (sc_text_width(d, dp2) > room * u) dp2 *= room * u / sc_text_width(d, dp2);
+            sc_draw_text(ox + x * u, oy + (y + 5) * u, dp2, d, 0xFF3C3C5Au, 256);
         }
     }
     int col = 0;
@@ -231,17 +227,17 @@ static void sbd_drawer(const YardView *v, float u, float ox, float oy) {
             const MenuPic *st = menuart_ship(t == on ? SA_STRIP_SEL : SA_STRIP);
             sbd_box(st, t == on ? g_sbd_strip_sel : g_sbd_strip, 5, x, y, w, h, 2, u, ox, oy, 256);
             char sn[64]; sbd_short(sn, sizeof sn, assist_yard_text(0, k, t), assist_yard_text(2, k, 0));
-            float sp = 17 * u / 14.0f; if (text_width(sn, sp) > (w - 12) * u) sp *= (w - 12) * u / text_width(sn, sp);
-            draw_text(ox + (x + w * 0.5f) * u - text_width(sn, sp) * 0.5f, oy + (y + h - 26) * u, sp, sn, 0xFF1C2060u, 256);
+            float sp = 17 * u / 14.0f; if (sc_text_width(sn, sp) > (w - 12) * u) sp *= (w - 12) * u / sc_text_width(sn, sp);
+            sc_draw_text(ox + (x + w * 0.5f) * u - sc_text_width(sn, sp) * 0.5f, oy + (y + h - 26) * u, sp, sn, 0xFF1C2060u, 256);
             if (turning) sbd_ring(ox + (x - 4) * u, oy + (y - 4) * u, (w + 8) * u, (h + 8) * u, u);
-            hit(ox + x * u, oy + y * u, w * u, h * u, HUD_SHIP + 10 + t);
+            sc_hit(ox + x * u, oy + y * u, w * u, h * u, HUD_SHIP + 10 + t);
         }
         if (g_sbd_pass != turning) continue;
         /* the part (the one pointed at turning, drawn each frame over the kept board), then its count and mark over it */
         int n = 0; float side = 76, sp = 96; const u32 *px = turning ? sbd_spin(k, t, ceil_i(sp * u), &n) : NULL;
         if (px) side = sp;   /* (a turning picture is framed on the part's whole sweep: drawn a little larger) */
         else px = sbd_part(k, t, ceil_i(side * u), &n);
-        if (px) ROLE(R2D_NONE, blit(px, n, n, 0, 0, n, n, ox + (x + (w - side) * 0.5f) * u, oy + (y + 48 - side * 0.5f) * u, side * u, side * u, 256, 0, 0, 1));
+        if (px) ROLE(R2D_NONE, sc_blit(px, n, n, 0, 0, n, n, ox + (x + (w - side) * 0.5f) * u, oy + (y + 48 - side * 0.5f) * u, side * u, side * u, 256, 0, 0, 1));
         sbd_count(v->count[k][t], x + w - 8, y + 8, 2, u, ox, oy);
         if (t == v->equipped[k]) sbd_pic(menuart_ship(SA_ONSHIP), x + 6, y + 6, 2, u, ox, oy, 256);
     }
@@ -250,7 +246,7 @@ static void sbd_board(const YardView *v, float u, float ox, float oy) {
     /* the cork board over the whole window, a little darker */
     {   const MenuPic *ck = menuart_ship(SA_CORK);
         if (ck) { sbd_sheet(&g_sbd_cork, ck, 0, 0, ck->w, ck->h, 1, 1); sbd_tile(&g_sbd_cork, -ox / u, -oy / u, g_cw / u, g_ch / u, 2, u, ox, oy, 256); }
-        fill(0, 0, (float)g_cw, (float)g_ch, 0xFF281808u, 64, 0);
+        sc_fill(0, 0, (float)g_cw, (float)g_ch, 0xFF281808u, 64, 0);
     }
     /* the gold frame round the ship (the ship itself goes in each frame) */
     sbd_box(menuart_ship(SA_FRAME), g_sbd_frame, 12, 300, 30, 680, 440, 2, u, ox, oy, 256);
@@ -284,15 +280,15 @@ static u32 sbd_key(const YardView *v) {
 #undef K
     return h;
 }
-static int ship_keep_ok(const YardView *v) {
-    return g_skeep.valid && g_skeep.px && g_skeep.key == sbd_key(v) && !getenv("PH_LEDGERFULL");
+int sc_ship_keep_ok(const YardView *v) {
+    return g_skeep.valid && g_skeep.px && g_skeep.key == sbd_key(v) && !single_env.ledgerfull;
 }
-static void place_shipboard(const YardView *v, int kept) {
+void sc_place_shipboard(const YardView *v, int kept) {
     g_ctx_name = "shipyard board";
     LedgerGeo G = ledger_geo();
     if (!kept) {
         for (int i = 0; i < g_cw * g_ch; i++) g_canvas[i] = 0xFF101014u;
-        touched(0, 0, g_cw, g_ch);
+        sc_touched(0, 0, g_cw, g_ch);
         int h0 = g_nhit; g_sbd_pass = 0; g_sbd_whole = 1;
         sbd_board(v, G.u, G.ox, G.oy);
         size_t n = (size_t)g_cw * g_ch;

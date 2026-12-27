@@ -337,9 +337,12 @@ int gpu3d_project(Poly *p, const Vtx *in, int n) {
     memcpy(b1, in, sizeof(Vtx) * n);
     int keep = g_clip_xw; g_clip_xw = p->clip_xw ? p->clip_xw : 256;
     int m = n;
-    m = clip_plane(b1, m, b2, 2, 1); if (m >= 3) m = clip_plane(b2, m, b1, 2, -1);
-    if (m >= 3) m = clip_plane(b1, m, b2, 0, 1); if (m >= 3) m = clip_plane(b2, m, b1, 0, -1);
-    if (m >= 3) m = clip_plane(b1, m, b2, 1, 1); if (m >= 3) m = clip_plane(b2, m, b1, 1, -1);
+    m = clip_plane(b1, m, b2, 2, 1);
+    if (m >= 3) m = clip_plane(b2, m, b1, 2, -1);
+    if (m >= 3) m = clip_plane(b1, m, b2, 0, 1);
+    if (m >= 3) m = clip_plane(b2, m, b1, 0, -1);
+    if (m >= 3) m = clip_plane(b1, m, b2, 1, 1);
+    if (m >= 3) m = clip_plane(b2, m, b1, 1, -1);
     g_clip_xw = keep;
     if (m < 3) return 0;
     p->nv = m; p->ymin = 1e9f; p->ymax = -1e9f;
@@ -378,9 +381,11 @@ static void do_normal(u32 param) {
         if (!(lights & (1 << l))) continue;
         s32 *ld = g_light_dir[l];
         s32 diff = -(ld[0] * nt[0] + ld[1] * nt[1] + ld[2] * nt[2]) >> 10;
-        if (diff < 0) diff = 0; if (diff > 255) diff = 255;
+        if (diff < 0) diff = 0;
+        if (diff > 255) diff = 255;
         s32 shine = -(((ld[0] >> 1) * nt[0] + (ld[1] >> 1) * nt[1] + ((ld[2] - 0x200) >> 1) * nt[2]) >> 10);
-        if (shine < 0) shine = 0; if (shine > 255) shine = 255;
+        if (shine < 0) shine = 0;
+        if (shine > 255) shine = 255;
         shine = ((shine * shine) >> 7) - 0x100;
         if (shine < 0) shine = 0;
         if (g_use_shine) shine = g_shine[shine >> 1];
@@ -671,8 +676,13 @@ u32 gx_read(u32 a, int n) {
         /* The game gets its own clip matrix (position x projection), without the port's zoom or one-camera framing:
          * NNS's billboards read it and load it back as the projection, which would apply the framing twice (bombs
          * on their flowers drawn small and off toward the middle of the boss arenas). */
-        Mat raw; mat_mul(&raw, &g_pos, &g_proj);
-        memcpy(&v, (u8 *)raw.m + (o - 0x640), n);
+        if (g_3d_zoom == 1.0f && g_3d_view_sx == 1.0f && g_3d_view_sy == 1.0f && g_3d_view_cy == 0.0f) {
+            update_clip();
+            memcpy(&v, (u8 *)g_clip.m + (o - 0x640), n);
+        } else {
+            Mat raw; mat_mul(&raw, &g_pos, &g_proj);
+            memcpy(&v, (u8 *)raw.m + (o - 0x640), n);
+        }
         return v;
     } else if (o >= 0x680 && o < 0x6A4) {
         int idx = (o - 0x680) >> 2, r = idx / 3, k = idx % 3;
@@ -986,7 +996,7 @@ static void render_poly(Band3 *B, const Poly *p, u32 disp3d) {
         float fa = fy;
         if (fa <= p->ymin) fa = p->ymin + 0.001f;
         if (fa >= p->ymax) fa = p->ymax - 0.001f;
-        Edge l = {1e9f}, r = {-1e9f};
+        Edge l = {.x = 1e9f}, r = {.x = -1e9f};
         int found = 0;
         for (int i = 0; i < p->nv; i++) {
             const Vtx *a = &p->v[i], *b = &p->v[(i + 1) % p->nv];
@@ -1020,14 +1030,18 @@ static void render_poly(Band3 *B, const Poly *p, u32 disp3d) {
             float lmin = 1e9f, lmax = -1e9f, rmin = 1e9f, rmax = -1e9f, lt, rt;
             for (int k = 0; k < 2; k++)
                 if (poly_xrange(p, (float)y + (k ? 0.9999f : 0.0001f), &lt, &rt)) {
-                    if (lt < lmin) lmin = lt; if (lt > lmax) lmax = lt;
-                    if (rt < rmin) rmin = rt; if (rt > rmax) rmax = rt;
+                    if (lt < lmin) lmin = lt;
+                    if (lt > lmax) lmax = lt;
+                    if (rt < rmin) rmin = rt;
+                    if (rt > rmax) rmax = rt;
                 }
             for (int i = 0; i < p->nv; i++) {   /* vertices inside the row bound it too */
                 const Vtx *v = &p->v[i];
                 if (v->sy < y || v->sy > y + 1) continue;
-                if (v->sx < lmin) lmin = v->sx; if (v->sx > lmax) lmax = v->sx;
-                if (v->sx < rmin) rmin = v->sx; if (v->sx > rmax) rmax = v->sx;
+                if (v->sx < lmin) lmin = v->sx;
+                if (v->sx > lmax) lmax = v->sx;
+                if (v->sx < rmin) rmin = v->sx;
+                if (v->sx > rmax) rmax = v->sx;
             }
             if (lmin > rmax) continue;
             xs = (int)floorf(lmin); xe = (int)ceilf(rmax);
@@ -1046,7 +1060,8 @@ static void render_poly(Band3 *B, const Poly *p, u32 disp3d) {
             } else if (x < x0 || x >= x1) continue;
             if (wire && x != x0 && x != x1 - 1 && y != y0 && y != y1 - 1) continue;
             float t = ((x + 0.5f) - l.x) * ispan;
-            if (t < 0) t = 0; if (t > 1) t = 1;
+            if (t < 0) t = 0;
+            if (t > 1) t = 1;
             float iw = l.iw + (r.iw - l.iw) * t;
             float z = l.z + (r.z - l.z) * t;
             u32 dz = p->wbuffer ? (u32)(1.0f / iw) : (u32)z;
@@ -1094,7 +1109,9 @@ static void render_poly(Band3 *B, const Poly *p, u32 disp3d) {
             if (mode == 2 && (disp3d & 2)) {   /* highlight: add toon colour */
                 u16 toon; memcpy(&toon, &g_regs[0x380 - 0x300 + (vr & 31) * 2], 2);
                 r6 += (toon & 31) * 2; g6 += ((toon >> 5) & 31) * 2; b6 += ((toon >> 10) & 31) * 2;
-                if (r6 > 63) r6 = 63; if (g6 > 63) g6 = 63; if (b6 > 63) b6 = 63;
+                if (r6 > 63) r6 = 63;
+                if (g6 > 63) g6 = 63;
+                if (b6 > 63) b6 = 63;
             }
             if (ca == 0) continue;
             if ((disp3d & 4) && ca <= (int)(g_regs[0x340 - 0x300] & 31)) continue;   /* alpha test */
@@ -1132,7 +1149,9 @@ static void render_poly(Band3 *B, const Poly *p, u32 disp3d) {
                         cr = (cr * (ca + 1) + dr * (31 - ca)) >> 5;
                         cg = (cg * (ca + 1) + dg * (31 - ca)) >> 5;
                         cb = (cb * (ca + 1) + db * (31 - ca)) >> 5;
-                        if (cr > 31) cr = 31; if (cg > 31) cg = 31; if (cb > 31) cb = 31;
+                        if (cr > 31) cr = 31;
+                        if (cg > 31) cg = 31;
+                        if (cb > 31) cb = 31;
                         ca = ca > da ? ca : da;
                     }
                 }
@@ -1478,8 +1497,15 @@ static void render_frame(void) {
         { static long long at = -2; if (at == -2) { const char *e = getenv("PH_UNIONDUMP"); at = e ? atoll(e) : -1; }
           if (at >= 0 && (long long)g_frames >= at && (long long)g_frames < at + 2) {
             char fn[64]; snprintf(fn, sizeof fn, "/tmp/uniondump_%d.txt", h); FILE *f = fopen(fn, "w");
-            if (f) { for (int i = 0; i < n; i++) { const Poly *q = &g_polys[list][i]; fprintf(f, "%08x %08x %04x %d", q->attr, q->tex, q->pltt, q->nv);
-                     for (int k = 0; k < q->nv; k++) fprintf(f, " %d %d %d %d %d %d", q->v[k].x, q->v[k].y, q->v[k].z, q->v[k].w, q->v[k].s, q->v[k].t); fprintf(f, "\n"); } fclose(f); } } }
+            if (f) {
+                for (int i = 0; i < n; i++) {
+                    const Poly *q = &g_polys[list][i];
+                    fprintf(f, "%08x %08x %04x %d", q->attr, q->tex, q->pltt, q->nv);
+                    for (int k = 0; k < q->nv; k++) fprintf(f, " %d %d %d %d %d %d", q->v[k].x, q->v[k].y, q->v[k].z, q->v[k].w, q->v[k].s, q->v[k].t);
+                    fprintf(f, "\n");
+                }
+                fclose(f);
+            } } }
         memcpy(g_union[h], g_polys[list], sizeof(Poly) * (size_t)n); g_union_n[h] = n; g_union_at[h] = g_frames;
         if (g_frames - g_union_at[o] <= 3) {
             const Poly *B = g_union[1], *T = g_union[0]; int nb = g_union_n[1], nt0 = g_union_n[0];
@@ -1753,7 +1779,8 @@ static void display_capture(void) {
     int srca = (cnt >> 24) & 1, srcb = (cnt >> 25) & 1, rofs = ((cnt >> 26) & 3) * 0x8000;
     int src = (cnt >> 29) & 3;
     int eva = cnt & 31, evb = (cnt >> 8) & 31;
-    if (eva > 16) eva = 16; if (evb > 16) evb = 16;
+    if (eva > 16) eva = 16;
+    if (evb > 16) evb = 16;
     u32 dispcnt; memcpy(&dispcnt, &g_io9[0], 4);
     int rbank = (dispcnt >> 18) & 3;
     for (int y = 0; y < h; y++)
@@ -1770,7 +1797,9 @@ static void display_capture(void) {
                 int ab = aa ? eva : 0, bb = (b & 0x8000) ? evb : 0;
                 int r = ((a & 31) * ab + (b & 31) * bb) >> 4, g = (((a >> 5) & 31) * ab + ((b >> 5) & 31) * bb) >> 4,
                     bl = (((a >> 10) & 31) * ab + ((b >> 10) & 31) * bb) >> 4;
-                if (r > 31) r = 31; if (g > 31) g = 31; if (bl > 31) bl = 31;
+                if (r > 31) r = 31;
+                if (g > 31) g = 31;
+                if (bl > 31) bl = 31;
                 out = (u16)(r | g << 5 | bl << 10 | ((ab || bb) ? 0x8000 : 0));
             }
             memcpy(&g_vram[bank][(wofs + (y * w + x) * 2) & 0x1FFFF], &out, 2);

@@ -360,8 +360,10 @@ static const char *find_ci(const char *p, const char *end, const char *needle, s
         for (; k < n; k++) {
             char a = p[k], b = needle[k];
 #ifdef _WIN32
-            if (a >= 'A' && a <= 'Z') a += 32; if (b >= 'A' && b <= 'Z') b += 32;
-            if (a == '/') a = '\\'; if (b == '/') b = '\\';
+            if (a >= 'A' && a <= 'Z') a += 32;
+            if (b >= 'A' && b <= 'Z') b += 32;
+            if (a == '/') a = '\\';
+            if (b == '/') b = '\\';
 #endif
             if (a != b) break;
         }

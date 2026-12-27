@@ -148,7 +148,8 @@ static int hostmic_sample_live(int *out) {
         s = g_last;   /* (ran dry: the last sample again) */
     }
     int v = (s * g_gain) >> 4;   /* 16 bits -> 12, times the sensitivity, clipped like the DS's amplifier */
-    if (v > 0x7FF) v = 0x7FF; if (v < -0x800) v = -0x800;
+    if (v > 0x7FF) v = 0x7FF;
+    if (v < -0x800) v = -0x800;
     *out = 0x800 + v;
     return 1;
 }

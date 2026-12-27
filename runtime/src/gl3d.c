@@ -21,15 +21,7 @@
  *   stencil   bit 7 shadow volume mask, bit 6 last drawn by a translucent polygon,
  *             bits 0-5 that polygon's ID
  */
-#ifdef PH_SDL
-#include <SDL2/SDL.h>          /* (before rt.h: windows.h and the recompiler's macros don't mix) */
-#include <SDL2/SDL_opengl.h>
-#endif
-#include <math.h>
-#include "rt.h"
-#include "gpu3d_poly.h"
-#include "perf.h"
-#include "texfilter.h"
+#include "gl3d_internal.h"
 
 int g_gl3d = 1;
 int g_tex_filter;   /* Settings > Display > Texture filter (texfilter.h); off by default */
@@ -55,53 +47,14 @@ u64 g_hd_cpu_used;
 #else
 u64 g_hd_cpu_used;
 
-/* ---- the OpenGL functions (all looked up at run time: nothing to link) ---- */
-#define GLFUNCS \
-    X(const GLubyte *, GetString, (GLenum)) X(void, GetIntegerv, (GLenum, GLint *)) X(GLenum, GetError, (void)) \
-    X(void, Viewport, (GLint, GLint, GLsizei, GLsizei)) X(void, Clear, (GLbitfield)) X(void, ClearStencil, (GLint)) \
-    X(void, Enable, (GLenum)) X(void, Disable, (GLenum)) X(void, DepthFunc, (GLenum)) X(void, DepthMask, (GLboolean)) \
-    X(void, ColorMask, (GLboolean, GLboolean, GLboolean, GLboolean)) \
-    X(void, ColorMaski, (GLuint, GLboolean, GLboolean, GLboolean, GLboolean)) \
-    X(void, StencilFunc, (GLenum, GLint, GLuint)) X(void, StencilOp, (GLenum, GLenum, GLenum)) X(void, StencilMask, (GLuint)) \
-    X(void, BlendFuncSeparate, (GLenum, GLenum, GLenum, GLenum)) X(void, BlendEquation, (GLenum)) \
-    X(void, DrawArrays, (GLenum, GLint, GLsizei)) X(void, PixelStorei, (GLenum, GLint)) \
-    X(void, ReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *)) X(void, Finish, (void)) \
-    X(void, GenTextures, (GLsizei, GLuint *)) X(void, DeleteTextures, (GLsizei, const GLuint *)) \
-    X(void, BindTexture, (GLenum, GLuint)) X(void, ActiveTexture, (GLenum)) X(void, TexParameteri, (GLenum, GLenum, GLint)) \
-    X(void, TexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *)) \
-    X(void, TexImage2DMultisample, (GLenum, GLsizei, GLenum, GLsizei, GLsizei, GLboolean)) \
-    X(void, GenFramebuffers, (GLsizei, GLuint *)) X(void, DeleteFramebuffers, (GLsizei, const GLuint *)) \
-    X(void, BindFramebuffer, (GLenum, GLuint)) X(void, FramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint)) \
-    X(GLenum, CheckFramebufferStatus, (GLenum)) X(void, BlitFramebuffer, (GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum)) X(void, DrawBuffers, (GLsizei, const GLenum *)) \
-    X(void, ClearBufferfv, (GLenum, GLint, const GLfloat *)) X(void, ClearBufferfi, (GLenum, GLint, GLfloat, GLint)) \
-    X(GLuint, CreateShader, (GLenum)) X(void, ShaderSource, (GLuint, GLsizei, const GLchar *const *, const GLint *)) \
-    X(void, CompileShader, (GLuint)) X(void, GetShaderiv, (GLuint, GLenum, GLint *)) \
-    X(void, GetShaderInfoLog, (GLuint, GLsizei, GLsizei *, GLchar *)) X(GLuint, CreateProgram, (void)) \
-    X(void, AttachShader, (GLuint, GLuint)) X(void, LinkProgram, (GLuint)) X(void, GetProgramiv, (GLuint, GLenum, GLint *)) \
-    X(void, GetProgramInfoLog, (GLuint, GLsizei, GLsizei *, GLchar *)) X(void, UseProgram, (GLuint)) \
-    X(void, DeleteShader, (GLuint)) X(GLint, GetUniformLocation, (GLuint, const GLchar *)) \
-    X(void, Uniform1i, (GLint, GLint)) X(void, Uniform2i, (GLint, GLint, GLint)) X(void, Uniform2f, (GLint, GLfloat, GLfloat)) \
-    X(void, Uniform4i, (GLint, GLint, GLint, GLint, GLint)) X(void, Uniform1iv, (GLint, GLsizei, const GLint *)) \
-    X(void, Uniform3fv, (GLint, GLsizei, const GLfloat *)) X(void, Uniform4fv, (GLint, GLsizei, const GLfloat *)) \
-    X(void, GenVertexArrays, (GLsizei, GLuint *)) X(void, BindVertexArray, (GLuint)) \
-    X(void, GenBuffers, (GLsizei, GLuint *)) X(void, BindBuffer, (GLenum, GLuint)) \
-    X(void, BufferData, (GLenum, GLsizeiptr, const void *, GLenum)) \
-    X(void, VertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void *)) \
-    X(void, EnableVertexAttribArray, (GLuint)) \
-    X(void, TexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
-    X(void, ClearColor, (GLfloat, GLfloat, GLfloat, GLfloat)) X(void, Uniform1f, (GLint, GLfloat)) \
-    X(void, Uniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat)) X(void, ReadBuffer, (GLenum)) \
-    X(void, GenSamplers, (GLsizei, GLuint *)) X(void, BindSampler, (GLuint, GLuint)) X(void, SamplerParameteri, (GLuint, GLenum, GLint)) \
-    X(void, SamplerParameterf, (GLuint, GLenum, GLfloat)) X(void, GenerateMipmap, (GLenum)) X(void, GetFloatv, (GLenum, GLfloat *)) \
-    X(void, PolygonOffset, (GLfloat, GLfloat))
-#define X(ret, name, args) static ret (APIENTRY *q##name) args;
+#define X(ret, name, args) ret (APIENTRY *q##name) args;
 GLFUNCS
 #undef X
 
 static SDL_Window *g_win;
 static SDL_GLContext g_ctx;
-static SDL_Window *g_swin;         /* the game window and its context, when the window is drawn */
-static SDL_GLContext g_sctx;       /* with OpenGL too (glshow_start): the 3D is then drawn there */
+SDL_Window *g_swin;         /* the game window and its context, when the window is drawn */
+SDL_GLContext g_sctx;       /* with OpenGL too (glshow_start): the 3D is then drawn there */
 static int g_funcs_ok;
 static int g_state = -1;           /* -1 not tried, 0 failed, 1 working */
 static char g_info[160] = "not started yet";
@@ -340,7 +293,7 @@ static const char *k_poly_fs =
     "      if (u_rsize.x > 0) {\n"
     "        x = int(floor(v_st.x * float(R.x) / (16.0 * float(u_tsize.x))));\n"
     "        y = int(floor(v_st.y * float(R.y) / (16.0 * float(u_tsize.y))));\n"
-    "      } else { x = int(v_st.x) >> 4; y = int(v_st.y) >> 4; }\n"
+    "      } else { x = int(floor(v_st.x)) >> 4; y = int(floor(v_st.y)) >> 4; }\n"
     "      tx = vec4(texelFetch(u_tex, ivec2(wrap(x, R.x, rx, mx), wrap(y, R.y, ry, my)), 0));\n"
     "    }\n"
     "    if (u_tint != 0) { vec4 q = vec4(tx.rgb, 1.0); tx.rgb = clamp(vec3(dot(u_tm[0], q), dot(u_tm[1], q), dot(u_tm[2], q)), 0.0, 1.0); }\n"
@@ -423,7 +376,7 @@ static const char *k_poly_fs =
     "  else { o0 = vec4(c, 1.0); o1 = vec4(0.0); }\n"
     "}\n";
 
-static const char *k_post_vs =
+const char *k_post_vs =
     "#version 330 core\n"
     "void main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n";
 
@@ -502,10 +455,10 @@ static const char *k_post_fs =
     "  o = vec4(float(v & 255), float(v >> 8), float(a), float(tid != 0 ? tid : int(k1.b * 63.0 + 0.5))) / 255.0;\n"
     "}\n";
 
-static GLuint g_prog, g_post, g_vao, g_vbo, g_jvao, g_jvbo;
-enum { VTXF = 12 };   /* floats a vertex: screen x y depth w, colour, s t, clip x y w */
-static struct { GLint propia, junta, lado, borde, rect2, corta, size, pass, mode, alpha, polyid, fmt, wrap, disp, aref, wbuf, zbias, nofog, S, nedge, tsize, rsize, toon, edge, yr, tex, smooth, hard, strect, raya, light, lm, sun, smap, sdark, stex, sbias, sreach, glowlo, glowon, filt, mat, mar, maru, marv, marc, fx, out, time, wm, eye, sunw, agua, brotes, suelo, ms, tint, tm; } U;
-static struct { GLint c0, c1, z, ns, S, disp, cid, fogshift, fogofs, dim, edgec, fogd, fogc, ao, aoon, wb, lens, ldir, fino; } P;
+GLuint g_vao, g_vbo;
+static GLuint g_prog, g_post, g_jvao, g_jvbo;
+PolyUniforms g_poly_uniforms;
+static struct { GLint c1, z, ns, S, disp, cid, fogshift, fogofs, dim, edgec, fogd, fogc, ao, aoon, wb, lens, ldir, fino; } P;
 
 static GLuint compile(GLenum kind, const char *src) {
     GLuint s = qCreateShader(kind);
@@ -515,7 +468,7 @@ static GLuint compile(GLenum kind, const char *src) {
     if (!ok) { char log[2048]; qGetShaderInfoLog(s, sizeof log, NULL, log); fprintf(stderr, "[gl3d] shader: %s\n", log); return 0; }
     return s;
 }
-static GLuint link(const char *vs, const char *fs) {
+GLuint gl3d_link(const char *vs, const char *fs) {
     GLuint v = compile(GL_VERTEX_SHADER, vs), f = compile(GL_FRAGMENT_SHADER, fs);
     if (!v || !f) return 0;
     GLuint p = qCreateProgram();
@@ -526,8 +479,8 @@ static GLuint link(const char *vs, const char *fs) {
     return p;
 }
 
-static const char *g_missing;
-static int load_funcs(void) {
+const char *g_missing;
+int gl3d_load_funcs(void) {
     if (g_funcs_ok) return 1;
 #define X(ret, name, args) q##name = (ret (APIENTRY *) args)SDL_GL_GetProcAddress("gl" #name); if (!q##name) { g_missing = "gl" #name; return 0; }
     GLFUNCS
@@ -535,6 +488,31 @@ static int load_funcs(void) {
     g_funcs_ok = 1;
     return 1;
 }
+
+void gl3d_attributes(int double_buffer) {
+    SDL_GL_ResetAttributes();
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, double_buffer);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+}
+
+void gl3d_vertices(GLuint *vao, GLuint *vbo, int seam) {
+    static const int widths[] = {4, 3, 2, 3, 3};
+    int stride = (VTXF + (seam ? 3 : 0)) * sizeof(float);
+    qGenVertexArrays(1, vao);
+    qBindVertexArray(*vao);
+    qGenBuffers(1, vbo);
+    qBindBuffer(GL_ARRAY_BUFFER, *vbo);
+    for (int i = 0, at = 0; i < 4 + seam; i++) {
+        qVertexAttribPointer(i, widths[i], GL_FLOAT, GL_FALSE, stride, (void *)(at * sizeof(float)));
+        qEnableVertexAttribArray(i);
+        at += widths[i];
+    }
+}
+
 static void samplers_make(void);
 static int init(void) {
     if (!SDL_WasInit(SDL_INIT_VIDEO) && SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) { fail("no video"); return 0; }
@@ -543,13 +521,7 @@ static int init(void) {
         SDL_GL_MakeCurrent(g_win, g_ctx);
         goto have_context;
     }
-    SDL_GL_ResetAttributes();
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 0);
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
-    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+    gl3d_attributes(0);
     SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
     SDL_GLContext before = SDL_GL_GetCurrentContext(); SDL_Window *bwin = SDL_GL_GetCurrentWindow();
     g_win = SDL_CreateWindow("ph-gl3d", 0, 0, 16, 16, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
@@ -563,29 +535,30 @@ static int init(void) {
         return 0;
     }
 have_context:
-    if (!load_funcs()) { char why[96]; snprintf(why, sizeof why, "OpenGL is missing %s", g_missing); fail(why); return 0; }
-    g_prog = link(k_poly_vs, k_poly_fs);
-    g_post = link(k_post_vs, k_post_fs);
+    if (!gl3d_load_funcs()) { char why[96]; snprintf(why, sizeof why, "OpenGL is missing %s", g_missing); fail(why); return 0; }
+    g_prog = gl3d_link(k_poly_vs, k_poly_fs);
+    g_post = gl3d_link(k_post_vs, k_post_fs);
     if (!g_prog || !g_post) { fail("the shaders didn't compile"); return 0; }
-#define L(f) U.f = qGetUniformLocation(g_prog, "u_" #f);
+#define L(f) g_poly_uniforms.f = qGetUniformLocation(g_prog, "u_" #f);
     L(size) L(pass) L(mode) L(alpha) L(polyid) L(fmt) L(wrap) L(disp) L(aref) L(wbuf) L(zbias) L(nofog) L(S) L(nedge)
-    L(tsize) L(rsize) L(toon) L(edge) L(yr) L(tex) L(smooth) L(hard) L(strect) L(raya) L(light) L(lm) L(sun) L(smap) L(sdark) L(stex) L(sbias) L(sreach) L(glowlo) L(glowon) L(filt)
+    L(tsize) L(rsize) L(toon) L(edge) L(yr) L(smooth) L(hard) L(strect) L(raya) L(light) L(lm) L(sun) L(smap) L(sdark) L(stex) L(sbias) L(sreach) L(glowlo) L(glowon) L(filt)
     L(mat) L(mar) L(maru) L(marv) L(marc) L(fx) L(out) L(time) L(wm) L(eye) L(sunw) L(agua) L(brotes) L(suelo) L(ms) L(tint) L(tm) L(propia) L(junta) L(lado) L(borde) L(rect2) L(corta)
 #undef L
 #define L(f) P.f = qGetUniformLocation(g_post, "u_" #f);
-    L(c0) L(c1) L(z) L(ns) L(S) L(disp) L(cid) L(fogshift) L(fogofs) L(dim) L(edgec) L(fogd) L(fogc) L(ao) L(aoon) L(wb) L(lens) L(ldir) L(fino)
+    L(c1) L(z) L(ns) L(S) L(disp) L(cid) L(fogshift) L(fogofs) L(dim) L(edgec) L(fogd) L(fogc) L(ao) L(aoon) L(wb) L(lens) L(ldir) L(fino)
 #undef L
+    /* Sampler units are fixed for the life of each program. Unit zero is the link default. */
+    qUseProgram(g_prog);
+    qUniform1i(g_poly_uniforms.smap, 5);
+    qUniform1i(g_poly_uniforms.propia, 10); qUniform1i(g_poly_uniforms.mar, 9); qUniform1i(g_poly_uniforms.suelo, 8);
+    qUniform1i(g_poly_uniforms.agua, 6); qUniform1i(g_poly_uniforms.brotes, 7);
+    qUniform1f(g_poly_uniforms.glowlo, 0.42f);
+    qUseProgram(g_post);
+    qUniform1i(P.c1, 1); qUniform1i(P.z, 2); qUniform1i(P.ao, 3);
+    qUseProgram(0);
     samplers_make();
-    qGenVertexArrays(1, &g_vao); qBindVertexArray(g_vao);
-    qGenBuffers(1, &g_vbo); qBindBuffer(GL_ARRAY_BUFFER, g_vbo);
-    qVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, VTXF * 4, (void *)0);
-    qVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, VTXF * 4, (void *)(4 * 4));
-    qVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, VTXF * 4, (void *)(7 * 4));
-    qVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, VTXF * 4, (void *)(9 * 4));
-    qEnableVertexAttribArray(0); qEnableVertexAttribArray(1); qEnableVertexAttribArray(2); qEnableVertexAttribArray(3);
-    qGenVertexArrays(1, &g_jvao); qBindVertexArray(g_jvao);   /* (the seams: the same and a_own) */
-    qGenBuffers(1, &g_jvbo); qBindBuffer(GL_ARRAY_BUFFER, g_jvbo);
-    for (int i = 0, at = 0; i < 5; i++) { static const int w[5] = {4, 3, 2, 3, 3}; qVertexAttribPointer((GLuint)i, w[i], GL_FLOAT, GL_FALSE, (VTXF + 3) * 4, (void *)(size_t)(at * 4)); qEnableVertexAttribArray((GLuint)i); at += w[i]; }
+    gl3d_vertices(&g_vao, &g_vbo, 0);
+    gl3d_vertices(&g_jvao, &g_jvbo, 1);
     snprintf(g_info, sizeof g_info, "%s", (const char *)qGetString(GL_RENDERER));
     fprintf(stderr, "[gl3d] %s, OpenGL %s\n", g_info, (const char *)qGetString(GL_VERSION));
     g_state = 1;
@@ -593,11 +566,13 @@ have_context:
 }
 
 /* ---------------------------------------------------------------- targets */
-static GLuint g_fbo, g_t0, g_t1, g_tz, g_t2, g_ofbo[3], g_otex[3], g_ofull[3];   /* (g_t2: light that glows) */   /* output pictures: front, back, and an in-between one (frame interpolation) */
-static int g_tw, g_th, g_ns;
-static struct { int w, h, S, ext; u64 frame; } g_opic[3];   /* what each output picture holds */
+static GLuint g_fbo, g_t0, g_t1;
+GLuint g_tz, g_t2, g_ofbo[3], g_otex[3], g_ofull[3];
+int g_tw, g_th;
+static int g_ns;
+GlPicture g_opic[3];
 /* the full-colour picture beside a packed one (attachment 1 of the bound framebuffer) */
-static void full_target(GLuint tex, int w, int h) {
+void gl3d_full_target(GLuint tex, int w, int h) {
     static const GLenum two[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
     qBindTexture(GL_TEXTURE_2D, tex);
     qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -638,7 +613,7 @@ static int targets(int w, int h, int S) {
         qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
         qFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_otex[i], 0);
-        full_target(g_ofull[i], w, h);
+        gl3d_full_target(g_ofull[i], w, h);
         if (qCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { fail("the graphics card won't draw into the output picture"); return 0; }
     }
     g_tw = w; g_th = h; g_ns = ns;
@@ -654,7 +629,7 @@ typedef struct { u64 hash; GLuint id; int w, h; u64 used; size_t bytes; u8 big, 
 static CTex g_cache[NCACHE];
 static int g_ncached;
 static struct { u32 key, pltt; u64 frame; const TexRepl *repl; CTex *t; } g_memo[NMEMO];
-static u64 g_pictures;                               /* pictures drawn (never goes back, as g_frames does with a loaded state) */
+u64 g_pictures;                               /* pictures drawn (never goes back, as g_frames does with a loaded state) */
 static size_t g_tex_bytes;                       /* what they take on the card (mipmaps included) */
 #define TEX_BUDGET ((size_t)1536 << 20)          /* over this, the ones unused for two seconds go, the oldest first */
 static u8 *g_dec;
@@ -856,6 +831,12 @@ static void tinted(const Poly *const *order, int n, const GlFrame *f) {
     if (!nl || f->slot > 1 || g_compare_ds || !g_tex_packs || !(f->disp3d & 1)) return;
     const TexRepl *base[64]; for (int i = 0; i < nl; i++) base[i] = NULL;
     static struct { u32 tex, pltt; const TexRepl *r; } memo[32]; int nm = 0;
+    static int last_tp = -1, last_thd = -1;
+    int cur_tp = texpack_count();
+    if (cur_tp != last_tp || g_terrain_hd != last_thd) {
+        memset(g_tinted, 0, sizeof g_tinted);
+        last_tp = cur_tp; last_thd = g_terrain_hd;
+    }
     for (int i = 0; i < n; i++) {
         Poly *p = (Poly *)order[i];
         if (p->repl || !((p->tex >> 26) & 7)) continue;
@@ -904,6 +885,12 @@ static void story_pictures(const Poly *const *order, int n, const GlFrame *f) {
     if (g_compare_ds || !g_tex_packs || !(f->disp3d & 1)) return;
     static struct { u64 h; u64 z; } known[8]; static int nk;
     u32 key = 0, pltt = 0; const TexRepl *r = NULL;
+    static int last_tp = -1, last_thd = -1;
+    int cur_tp = texpack_count();
+    if (cur_tp != last_tp || g_terrain_hd != last_thd) {
+        memset(g_tinted, 0, sizeof g_tinted);
+        last_tp = cur_tp; last_thd = g_terrain_hd;
+    }
     for (int i = 0; i < n; i++) {
         Poly *p = (Poly *)order[i];
         if (p->repl || (p->tex >> 20 & 0x3FF & ~0x200) != (4 << 6 | 5 << 3 | 5)) continue;   /* (256 colours, 256 x 256) */
@@ -945,17 +932,18 @@ static int soft_rim(const Poly *p, const GlFrame *f) {
     return 1;
 }
 static CTex *texture(const Poly *p, const GlFrame *f) {
+    const TexRepl *repl = g_compare_ds ? NULL : p->repl;
     u32 key = p->tex & 0x3FF0FFFFu, k = ((key * 2654435761u) ^ (p->pltt * 40503u)) & (NMEMO - 1);
     u32 mkey = p->tex & 0x3FFFFFFFu;   /* (the memo also tells the repeat modes apart: the HD filter's edges differ) */
-    if (g_memo[k].frame == g_frames + 1 && g_memo[k].key == mkey && g_memo[k].pltt == p->pltt && g_memo[k].repl == p->repl) return g_memo[k].t;
-    int on = g_compare_ds ? TF_OFF : g_tex_filter, tf = p->repl ? 0 : texfilter_scale(on) > 1 ? on : 0;   /* (a pack's picture is used as it is) */
-    if (p->repl && p->repl->base && !p->repl->base->rgba) { Poly q = *p; q.repl = NULL; return texture(&q, f); }
-    u64 h0 = p->repl && p->repl->base ? 0 : f->hash(p);   /* (one picture for all its shades) */
+    if (g_memo[k].frame == g_pictures && g_memo[k].key == mkey && g_memo[k].pltt == p->pltt && g_memo[k].repl == repl) return g_memo[k].t;
+    int on = g_compare_ds ? TF_OFF : g_tex_filter, tf = repl ? 0 : texfilter_scale(on) > 1 ? on : 0;   /* (a pack's picture is used as it is) */
+    if (repl && repl->base && !repl->base->rgba) { Poly q = *p; q.repl = NULL; return texture(&q, f); }
+    u64 h0 = repl && repl->base ? 0 : f->hash(p);   /* (one picture for all its shades) */
     if (tf && changing(key, p->pltt, h0)) tf = 0;   /* (one that keeps changing isn't enlarged: smooth sampling instead) */
     int wrap = ((p->tex >> 16) & 1 ? TEXHD_WRAP_X : 0) | ((p->tex >> 17) & 1 ? TEXHD_WRAP_Y : 0)
              | ((p->tex >> 18) & 1 ? TEXHD_MIRROR_X : 0) | ((p->tex >> 19) & 1 ? TEXHD_MIRROR_Y : 0);   /* (how it repeats: the HD filter's edges) */
     if (tf != TF_HD4 && tf != TF_HD6) wrap = 0;
-    u64 h = h0 ^ (p->repl ? 0x9E3779B97F4A7C15ull * (2 * (u64)p->repl->serial + 1) : 0) ^ ((u64)tf * 0xC2B2AE3D27D4EB4Full) ^ ((u64)wrap * 0x165667B19E3779F9ull);
+    u64 h = h0 ^ (repl ? 0x9E3779B97F4A7C15ull * (2 * (u64)repl->serial + 1) : 0) ^ ((u64)tf * 0xC2B2AE3D27D4EB4Full) ^ ((u64)wrap * 0x165667B19E3779F9ull);
     static u64 last;   /* (at most once a picture) */
     if ((g_ncached > NCACHE * 3 / 4 || g_tex_bytes > TEX_BUDGET) && g_pictures != last) {
         last = g_pictures;
@@ -964,16 +952,16 @@ static CTex *texture(const Poly *p, const GlFrame *f) {
     }
     CTex *c = cache_find(h);
     if (!c) return NULL;
-    if (!c->id && p->repl && !p->repl->rgba) {   /* (its picture was dropped since: the DS's own) */
+    if (!c->id && repl && !repl->rgba) {   /* (its picture was dropped since: the DS's own) */
         Poly q = *p; q.repl = NULL; return texture(&q, f);
     }
     if (!c->id) {
         int w = 8 << ((p->tex >> 20) & 7), hh = 8 << ((p->tex >> 23) & 7);
-        if (p->repl) { w = p->repl->w; hh = p->repl->h; }
+        if (repl) { w = repl->w; hh = repl->h; }
         size_t need = (size_t)w * hh * 4;
         if (need > g_decsz) { free(g_dec); g_dec = malloc(need); g_decsz = g_dec ? need : 0; if (!g_dec) return NULL; }
         u8 *d = g_dec;
-        if (p->repl) d = (u8 *)(p->repl->base ? p->repl->base->rgba : p->repl->rgba);   /* (sent as it is: every shade) */
+        if (repl) d = (u8 *)(repl->base ? repl->base->rgba : repl->rgba);   /* (sent as it is: every shade) */
         else {
             Poly tmp = *p; tmp.tex &= ~(0xFu << 16);   /* (no repeat: every texel as it is) */
             for (int y = 0; y < hh; y++)
@@ -983,7 +971,7 @@ static CTex *texture(const Poly *p, const GlFrame *f) {
                     o[0] = cc & 31; o[1] = (cc >> 5) & 31; o[2] = (cc >> 10) & 31; o[3] = (u8)a;
                 }
         }
-        c->big = p->repl != NULL; c->rim = (u8)soft_rim(p, f);
+        c->big = repl != NULL; c->rim = (u8)soft_rim(p, f);
         if (tf && hd_async() && (tf == TF_HD4 || tf == TF_HD6)) {   /* the HD filters run in the background: */
             int fmt = (p->tex >> 26) & 7;                                 /* the plain texture now, the HD one when ready */
             texfilter_async(tf, d, w, hh, fmt != 1 && fmt != 6, wrap, h);
@@ -996,14 +984,14 @@ static CTex *texture(const Poly *p, const GlFrame *f) {
             if (texfilter_run(tf, d, w, hh, fmt != 1 && fmt != 6, wrap, &big, &ow, &oh)) { d = big; w = ow; hh = oh; c->big = 1; tf_dump(d, w, hh, key, p->pltt, "out"); }
             { double d = (host_seconds() - t0) * 1e3; g_tf_ms += d; g_tf_frame_ms += d; } g_tf_n++;
         }
-        if (!p->repl) { widen(d, (size_t)w * hh); if (c->big) tex_bleed(d, w, hh); }
+        if (!repl) { widen(d, (size_t)w * hh); if (c->big) tex_bleed(d, w, hh); }
         qGenTextures(1, &c->id);
         qBindTexture(GL_TEXTURE_2D, c->id);
         c->bytes = 0;
         /* Stop near 1/8 of the original DS dimensions, even for a 16x meadow
          * or 8x rail. The existing per-polygon atlas limits still apply. */
         int last_mip = c->big ? 5 : 0;
-        if (p->repl && p->repl->terrain) {
+        if (repl && repl->terrain) {
             int ds_w = 8 << ((p->tex >> 20) & 7), ds_h = 8 << ((p->tex >> 23) & 7);
             for (int k = 8; w >= ds_w*k && hh >= ds_h*k; k *= 2) last_mip++;
         }
@@ -1012,7 +1000,7 @@ static CTex *texture(const Poly *p, const GlFrame *f) {
         g_ncached++; g_uploads++;
     }
     c->used = g_pictures;
-    g_memo[k].key = mkey; g_memo[k].pltt = p->pltt; g_memo[k].frame = g_frames + 1; g_memo[k].repl = p->repl; g_memo[k].t = c;
+    g_memo[k].key = mkey; g_memo[k].pltt = p->pltt; g_memo[k].frame = g_pictures; g_memo[k].repl = repl; g_memo[k].t = c;
     return c;
 }
 
@@ -1021,7 +1009,6 @@ static float *g_vtx;
 static int g_vtxcap;
 static int g_prev_mask;
 
-static inline u16 reg16(const GlFrame *f, u32 a) { u16 v; memcpy(&v, &f->regs[a - 0x300], 2); return v; }
 static inline u32 reg32(const GlFrame *f, u32 a) { u32 v; memcpy(&v, &f->regs[a - 0x300], 4); return v; }
 
 /* What the card was last told while one picture is drawn: most polygons repeat the
@@ -1065,574 +1052,13 @@ static inline void s_bfunc(GLenum a, GLenum b, GLenum c, GLenum d) {
 
 /* the state for one draw of a polygon */
 enum { D_OPAQUE, D_BLEND, D_FILL, D_ATTR, D_STENCIL, D_REPLACE, D_MARK = 7, D_SEAM };
-/* ---- round models (textures/fx/modelos.bin, made by remaster/modelos.py) ----
- * The characters are made of few polygons and their outline shows it. For the ones in that file each polygon is drawn
- * as 16 small triangles on a curve through the same corners. The file says how far each point of the curve lies from
- * the flat triangle, in the triangle's own axes: it holds in any pose. The polygon is found by its texture coordinates
- * and its shape (and, for the models that list them, its texture). One of four corners is two triangles. Along a side two
- * polygons share, both use the mean of their two curves, so nothing opens at a joint. Their light, which the DS works out
- * at the corners, follows a curve too: the edge of a cartoon shade was cut straight at every polygon. */
-#define RN 4                             /* pieces along a side */
-#define RP ((RN + 1) * (RN + 2) / 2)     /* points */
-#define RV (RN * RN * 3)                 /* corners drawn */
-#define RMAX 1024                        /* models in modelos.bin */
-typedef struct { s16 uv[6]; u16 v[3], model; float side[3], d[RP][3]; u16 flat, mat; float rest[3][3]; } Round;   /* v: which corners of the model; rest: where, standing still */
-typedef struct { Vtx v; u32 at; u8 bad; } Corner;    /* where each of a model's corners is in this picture */
-typedef struct { u64 tex; u32 model, swells; } RoundTex;   /* a texture a model wears, in order; model + WHEEL: it is that of its wheels; swells: the game blows it up */
-#define WHEEL 0x10000u
-static Corner *g_corner[RMAX]; static u32 g_cornerat;
-static int g_rfirst[RMAX + 1]; static u8 g_rworn[RMAX], g_rswells[RMAX]; static RoundTex *g_rtex; static int g_nrtex;   /* each model's triangles; whether its textures are known */
-static Round *g_round; static int g_nround; static int *g_rhash; static int g_rmask;   /* g_rhash: the first with those texture coordinates */
-typedef struct { float l[3], g; u16 v[3], model; } Form;   /* its sides over their sum, the sum, its corners: next to each other, thousands are looked through for a picture */
-static Form *g_rform;
-static int *g_rnext, *g_rskip;       /* the next one with the same coordinates, in order, and the next of another model; -1: none. (Thousands share theirs: a plain colour is one point of a picture) */
-static u8 g_rtri[RV]; static u8 g_rw[RP][3], g_rcorner[3]; static float g_rcub[RP][10];   /* the small triangles; the points' weights; the three corners */
 static int *g_first, *g_count, g_firstcap;   /* each polygon's corners in the buffer */
-int g_round_models = 1;
-static u32 round_key(const s16 *uv, int k) {   /* from corner k on */
-    u32 h = 2166136261u;
-    for (int i = 0; i < 6; i++) h = (h ^ (u16)uv[(2 * k + i) % 6]) * 16777619u;
-    return h ^ h >> 15;
-}
-static void round_load(void) {
-    static int done; if (done) return; done = 1;
-    { const char *e = getenv("PH_MODELOS"); if (e) g_round_models = atoi(e); }
-    char path[1300]; snprintf(path, sizeof path, "%sfx/modelos.bin", texpack_dir());
-    FILE *f = fopen(path, "rb"); if (!f) return;
-    char m[4]; u32 n = 0, nt = 0;
-    if (fread(m, 1, 4, f) == 4 && !memcmp(m, "MOD4", 4) && fread(&n, 4, 1, f) == 1 && n && n < 400000 && (g_round = malloc(n * sizeof(Round)))
-        && fread(g_round, sizeof(Round), n, f) == n && fread(&nt, 4, 1, f) == 1 && nt < 100000 && (g_rtex = malloc((nt + 1) * sizeof(RoundTex)))
-        && fread(g_rtex, sizeof(RoundTex), nt, f) == nt) { g_nround = (int)n; g_nrtex = (int)nt; }
-    fclose(f);
-    for (int i = 0; i < g_nround; i++) if (g_round[i].model >= RMAX || (i && g_round[i].model < g_round[i - 1].model)) { g_nround = 0; return; }
-    for (int i = 0, k = 0; k <= RMAX; k++) { while (i < g_nround && g_round[i].model < k) i++; g_rfirst[k] = i; }
-    for (int i = 0; i < g_nrtex; i++) if (g_rtex[i].model < RMAX) { g_rworn[g_rtex[i].model] = 1; g_rswells[g_rtex[i].model] = g_rtex[i].swells != 0; }
-    if (!g_nround) return;
-    for (g_rmask = 1024; g_rmask < g_nround * 4; g_rmask *= 2) {}
-    g_rhash = malloc((size_t)g_rmask * sizeof(int)); g_rnext = malloc((size_t)g_nround * 2 * sizeof(int)); if (!g_rhash || !g_rnext) { g_nround = 0; return; }
-    g_rskip = g_rnext + g_nround; if (!(g_rform = malloc((size_t)g_nround * sizeof *g_rform))) { g_nround = 0; return; }
-    for (int i = 0; i < g_nround; i++) { const float *l = g_round[i].side; float g = l[0] + l[1] + l[2]; for (int k = 0; k < 3; k++) { g_rform[i].l[k] = l[k] / g; g_rform[i].v[k] = g_round[i].v[k] & 1023; } g_rform[i].g = g; g_rform[i].model = g_round[i].model; }
-    for (int i = 0; i < g_rmask; i++) g_rhash[i] = -1;
-    g_rmask--;
-    for (int i = g_nround - 1; i >= 0; i--) {   /* (backwards: each goes before the ones already there) */
-        u32 h = round_key(g_round[i].uv, 0); while (g_rhash[h & g_rmask] >= 0 && memcmp(g_round[g_rhash[h & g_rmask]].uv, g_round[i].uv, sizeof g_round[i].uv)) h++;
-        int j = g_rnext[i] = g_rhash[h & g_rmask]; g_rskip[i] = j >= 0 && g_round[j].model == g_round[i].model ? g_rskip[j] : j; g_rhash[h & g_rmask] = i;
-    }
-    int at[RN + 1][RN + 1], k = 0, c = 0;
-    for (int i = 0; i <= RN; i++) for (int j = 0; j <= RN - i; j++) { g_rw[k][0] = (u8)i; g_rw[k][1] = (u8)j; g_rw[k][2] = (u8)(RN - i - j); at[i][j] = k++; }
-    for (k = 0; k < RP; k++) {   /* (of a cubic: the corners, two points along each side, the middle) */
-        float a = g_rw[k][0] / (float)RN, b = g_rw[k][1] / (float)RN, d = g_rw[k][2] / (float)RN;
-        const float q[10] = { a * a * a, b * b * b, d * d * d, 3 * a * a * b, 3 * a * b * b, 3 * b * b * d, 3 * b * d * d, 3 * d * d * a, 3 * d * a * a, 6 * a * b * d };
-        memcpy(g_rcub[k], q, sizeof q);
-    }
-    for (int i = 0; i < RN; i++) for (int j = 0; j < RN - i; j++) {
-        g_rtri[c++] = (u8)at[i][j]; g_rtri[c++] = (u8)at[i + 1][j]; g_rtri[c++] = (u8)at[i][j + 1];
-        if (i == 0 && j == 0) { g_rcorner[0] = (u8)at[RN][0]; g_rcorner[1] = (u8)at[0][RN]; g_rcorner[2] = (u8)at[0][0]; }
-        if (i + j < RN - 1) { g_rtri[c++] = (u8)at[i + 1][j]; g_rtri[c++] = (u8)at[i + 1][j + 1]; g_rtri[c++] = (u8)at[i][j + 1]; }
-    }
-}
-/* one polygon's curve, for a picture being drawn. The DS leaves out the polygons turned away from the camera, but once
- * curved a strip of them can show past the outline and at a bent joint: those whose corners are all known from the
- * polygons drawn are added beside one of their neighbours (host), and of them only what faces the camera is drawn. */
-typedef struct { int host, next; const Round *m; Vtx v[3]; float d[RP][3], rgb[10][3]; u8 back, line, met; } Bend;   /* d: in the view; rgb: its light, a cubic; line: the sides along which it goes straight; met: the ones it shares with another */
-static const Round g_rnone = { .side = {1, 1, 1}, .model = 0xFFFF, .flat = 1 };   /* (half of a polygon of four corners whose other half is a curve) */
-static Bend *g_bend; static int g_nbend, g_bendcap;
-static int *g_bendof;                                /* per polygon: its first Bend, or -1 */
-typedef struct { s32 a[4], b[4]; int bend, side; } Side;
-static Side *g_side; static int g_sidecap;
-static void cross3(const float *a, const float *b, float *o) { o[0] = a[1] * b[2] - a[2] * b[1]; o[1] = a[2] * b[0] - a[0] * b[2]; o[2] = a[0] * b[1] - a[1] * b[0]; }
-static float unit3(float *a) { float l = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]); if (l > 0) for (int i = 0; i < 3; i++) a[i] /= l; return l; }
-static int round_side(int side, int k) { /* the k-th point along side 0 (corner 0 to 1), 1 (1 to 2), 2 (2 to 0) */
-    int w[3]; w[side] = RN - k; w[(side + 1) % 3] = k; w[(side + 2) % 3] = 0;
-    for (int i = 0; i < RP; i++) if (g_rw[i][0] == w[0] && g_rw[i][1] == w[1]) return i;
-    return 0;
-}
-static u32 side_key(const Vtx *a, const Vtx *b) { u32 h = (u32)(a->x + b->x) * 73856093u ^ (u32)(a->y + b->y) * 19349663u ^ (u32)(a->w + b->w) * 83492791u; return h ^ h >> 13; }
-static int vnear(const Vtx *a, const Vtx *b) { return abs(a->x - b->x) < 12 && abs(a->y - b->y) < 12 && abs(a->w - b->w) < 12; }
-static float round_shape(const Vtx *v, const float *L, float o[3][3], float *len) {   /* its corners in the view, its sides; the sum of them */
-    for (int k = 0; k < 3; k++) { o[k][0] = v[k].x / 4096.0f / L[0]; o[k][1] = v[k].y / 4096.0f / L[5]; o[k][2] = -v[k].w / 4096.0f; }
-    for (int k = 0; k < 3; k++) { const float *a = o[k], *b = o[(k + 1) % 3]; len[k] = sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])); }
-    return len[0] + len[1] + len[2];
-}
-static Bend *round_add(int host, const Round *m, const Vtx *v, const float *L, int back) {
-    if (g_nbend == g_bendcap) { int c = g_bendcap ? g_bendcap * 2 : 1024; Bend *b = realloc(g_bend, (size_t)c * sizeof *b); if (!b) return NULL; g_bend = b; g_bendcap = c; }
-    float o[3][3], len[3], size = round_shape(v, L, o, len) / (m->side[0] + m->side[1] + m->side[2]);
-    Bend *b = &g_bend[g_nbend]; b->host = host; b->next = g_bendof[host]; g_bendof[host] = g_nbend++; b->m = m; b->back = (u8)back; b->line = b->met = 0;
-    memcpy(b->v, v, sizeof b->v);
-    float x[3], y[3], z[3], e[3]; for (int k = 0; k < 3; k++) { x[k] = o[1][k] - o[0][k]; e[k] = o[2][k] - o[0][k]; }
-    cross3(x, e, z); unit3(x); unit3(z); cross3(z, x, y);
-    for (int j = 0; j < RP; j++) for (int k = 0; k < 3; k++) b->d[j][k] = (m->d[j][0] * x[k] + m->d[j][1] * y[k] + m->d[j][2] * z[k]) * size;
-    return b;
-}
-static void round_corners(const Round *m, const Vtx *v) {
-    if (!g_corner[m->model] && !(g_corner[m->model] = calloc(1024, sizeof(Corner)))) return;
-    for (int k = 0; k < 3; k++) {
-        Corner *c = &g_corner[m->model][m->v[k] & 1023];
-        if (c->at != g_cornerat) { c->at = g_cornerat; c->bad = 0; c->v = v[k]; }
-        else if (!vnear(&c->v, &v[k])) c->bad = 1;   /* (two of them in the picture) */
-    }
-}
-static int round_agrees(const Form *m, const Vtx *v, int r) {   /* corners already placed (v's from r on): -1 one is elsewhere, else how many coincide */
-    int n = 0; const Corner *at = g_corner[m->model];
-    if (!at) return 0;
-    for (int k = 0; k < 3; k++) { const Corner *c = &at[m->v[k]]; if (c->at != g_cornerat || c->bad) continue; if (!vnear(&c->v, &v[(r + k) % 3])) return -1; n++; }
-    return n;
-}
-/* the triangles of the picture that could be one of a model's */
-typedef struct { int host, may, nmay; Vtx v[3]; s16 uv[6]; u8 done, half, nfit; u16 fit[6]; } Piece;   /* half: 1, 2 of a polygon of four corners; fit: the models it could be of */
-static Piece *g_piece; static int g_npiece, g_piececap;
-typedef struct { int round, turn; float err, size; } May;   /* a triangle of a model a piece could be, from its corner `turn` on (may, nmay: the piece's) */
-static May *g_may; static int g_maycap;
-static int round_first(const s16 *uv, int r) {   /* the first with these texture coordinates from corner r on, or -1 */
-    for (u32 h = round_key(uv, r); g_rhash[h & g_rmask] >= 0; h++) {
-        const Round *m = &g_round[g_rhash[h & g_rmask]]; int same = 1;
-        for (int k = 0; k < 6 && same; k++) same = m->uv[k] == uv[(2 * r + k) % 6];
-        if (same) return g_rhash[h & g_rmask];
-    }
-    return -1;
-}
-static int round_known(const s16 *uv) { return round_first(uv, 0) >= 0 || round_first(uv, 1) >= 0 || round_first(uv, 2) >= 0; }
-static u64 round_tex(const Poly *p, const GlFrame *f) {
-    static struct { u32 key, pltt; u64 h, at; } memo[64];
-    u32 key = p->tex & 0x3FF0FFFFu, k = ((key * 2654435761u) ^ (p->pltt * 40503u)) >> 26;
-    if (memo[k].at != g_pictures + 1 || memo[k].key != key || memo[k].pltt != p->pltt) { memo[k].at = g_pictures + 1; memo[k].key = key; memo[k].pltt = p->pltt; memo[k].h = f->hash(p); }
-    return memo[k].h;
-}
-static const RoundTex *round_worn(u64 h, u32 model) {   /* the first at or after (h, model) with that texture */
-    int a = 0, b = g_nrtex;
-    while (a < b) { int c = (a + b) / 2; if (g_rtex[c].tex < h || (g_rtex[c].tex == h && g_rtex[c].model < model)) a = c + 1; else b = c; }
-    return a < g_nrtex && g_rtex[a].tex == h ? &g_rtex[a] : NULL;
-}
-static void round_pieces(const Poly *const *order, int n, const GlFrame *f) {
-    g_npiece = 0;
-    for (int i = 0; i < n; i++) {
-        const Poly *p = order[i];
-        if (p->nin != p->nv || (p->nv != 3 && p->nv != 4) || !(p->tex >> 26 & 7) || ((p->attr >> 4) & 3) == 3) continue;
-        if (g_npiece + 2 > g_piececap) { int c = g_piececap ? g_piececap * 2 : 2048; Piece *q = realloc(g_piece, (size_t)c * sizeof *q); if (!q) return; g_piece = q; g_piececap = c; }
-        int any = 0;
-        for (int t = 0; t < p->nv - 2; t++) {
-            Piece *q = &g_piece[g_npiece + t]; q->host = i; q->done = 0; q->half = (u8)(p->nv == 4 ? t + 1 : 0);
-            q->v[0] = p->v[0]; q->v[1] = p->v[t + 1]; q->v[2] = p->v[t + 2];   /* (v, not in: in a picture made in between, in is the newer one's) */
-            for (int k = 0; k < 3; k++) { q->uv[2 * k] = (s16)q->v[k].s; q->uv[2 * k + 1] = (s16)q->v[k].t; }
-            any |= round_known(q->uv);
-        }
-        if (any || (p->nv == 4 && round_worn(round_tex(p, f), WHEEL))) g_npiece += p->nv - 2;
-    }
-}
-static int round_wears(const Round *m, const Poly *p, const GlFrame *f) {   /* is this polygon's texture one of the model's? */
-    if (!g_rworn[m->model]) return 1;
-    const RoundTex *t = round_worn(round_tex(p, f), m->model); return t && t->model == m->model;
-}
-/* The light along each curve: at every corner, how it changes along the surface (from all the triangles that meet there with
- * the same light); from that, a cubic over each triangle. */
-typedef struct { s32 k[6]; float a[6], b[3][3], g[3][3]; int used; } Shade;
-static Shade *g_shade; static int g_shadecap;
-static Shade *shade_at(const Vtx *v) {
-    const s32 k[6] = { v->x, v->y, v->w, v->r, v->g, v->b }; u32 h = 0;
-    for (int i = 0; i < 6; i++) h = (h ^ (u32)k[i]) * 16777619u;
-    for (h ^= h >> 15;; h++) {
-        Shade *s = &g_shade[h & (u32)(g_shadecap - 1)];
-        if (!s->used) { memset(s, 0, sizeof *s); memcpy(s->k, k, sizeof k); s->used = 1; return s; }
-        if (!memcmp(s->k, k, sizeof k)) return s;
-    }
-}
-static void round_light(const float *L) {
-    int cap = 1024; while (cap < g_nbend * 6) cap *= 2;
-    if (cap > g_shadecap) { free(g_shade); g_shade = malloc((size_t)cap * sizeof *g_shade); g_shadecap = g_shade ? cap : 0; }
-    int on = g_shade != NULL;
-    if (on) for (int i = 0; i < g_shadecap; i++) g_shade[i].used = 0;
-    for (int turn = on ? 0 : 1; turn < 2; turn++) {
-        for (int i = 0; i < g_nbend; i++) {
-            Bend *b = &g_bend[i]; float o[3][3], len[3], col[3][3]; round_shape(b->v, L, o, len);
-            for (int k = 0; k < 3; k++) { col[k][0] = (float)b->v[k].r; col[k][1] = (float)b->v[k].g; col[k][2] = (float)b->v[k].b; }
-            int flat = 1; for (int c = 0; c < 3; c++) if (col[0][c] != col[1][c] || col[0][c] != col[2][c]) flat = 0;
-            for (int k = 0; k < 3; k++) {
-                Shade *s = on ? shade_at(&b->v[k]) : NULL;
-                for (int e = 1; e < 3; e++) {
-                    int j = (k + e) % 3; float d[3] = { o[j][0] - o[k][0], o[j][1] - o[k][1], o[j][2] - o[k][2] };
-                    if (!turn) {
-                        float l = unit3(d); if (l <= 0) continue;
-                        s->a[0] += d[0] * d[0]; s->a[1] += d[0] * d[1]; s->a[2] += d[0] * d[2]; s->a[3] += d[1] * d[1]; s->a[4] += d[1] * d[2]; s->a[5] += d[2] * d[2];
-                        for (int c = 0; c < 3; c++) for (int x = 0; x < 3; x++) s->b[c][x] += d[x] * (col[j][c] - col[k][c]) / l;
-                        continue;
-                    }
-                    int side = e == 1 ? k : j, at = e == 1 ? 3 + 2 * k : 4 + 2 * j;   /* (side j goes from j to j + 1) */
-                    for (int c = 0; c < 3; c++) {
-                        float q = 0; if (s && !flat && !(b->line >> side & 1)) q = (s->g[c][0] * d[0] + s->g[c][1] * d[1] + s->g[c][2] * d[2] - (col[j][c] - col[k][c])) / 3.0f;
-                        b->rgb[at][c] = (2 * col[k][c] + col[j][c]) / 3.0f + (q > 4 ? 4 : q < -4 ? -4 : q);
-                    }
-                }
-            }
-            if (turn) for (int c = 0; c < 3; c++) {
-                float m = 0, v = (col[0][c] + col[1][c] + col[2][c]) / 3.0f; for (int k = 3; k < 9; k++) m += b->rgb[k][c] / 6.0f;
-                b->rgb[9][c] = m + (m - v) * 0.5f; for (int k = 0; k < 3; k++) b->rgb[k][c] = col[k][c];
-            }
-        }
-        if (!turn) for (int i = 0; i < g_shadecap; i++) {
-            Shade *s = &g_shade[i]; if (!s->used) continue;
-            float r = 0.03f * (s->a[0] + s->a[3] + s->a[5]) + 1e-9f, a = s->a[0] + r, b = s->a[1], c = s->a[2], d = s->a[3] + r, e = s->a[4], g = s->a[5] + r;
-            float A = d * g - e * e, B = c * e - b * g, C = b * e - c * d, D = a * g - c * c, E = b * c - a * e, G = a * d - b * b, det = a * A + b * B + c * C;
-            if (det <= 0) continue;
-            for (int k = 0; k < 3; k++) { const float *y = s->b[k]; s->g[k][0] = (A * y[0] + B * y[1] + C * y[2]) / det; s->g[k][1] = (B * y[0] + D * y[1] + E * y[2]) / det; s->g[k][2] = (C * y[0] + E * y[1] + G * y[2]) / det; }
-        }
-    }
-}
-static void round_find(const Poly *const *order, int n, const GlFrame *f) {
-    round_load(); g_nbend = 0;
-    for (int i = 0; i < n; i++) g_bendof[i] = -1;
-    const SceneCam *cam = &g_scene_cam[f->slot];
-    if (!g_nround || !g_round_models || g_compare_ds || g_game_ph || !cam->ok) return;
-    static u8 edge[3][RN + 1], *seen; static int ready;
-    if (!ready) {
-        ready = 1; for (int s = 0; s < 3; s++) for (int k = 0; k <= RN; k++) edge[s][k] = (u8)round_side(s, k);
-        seen = malloc((size_t)g_nround); if (!seen) { g_nround = 0; return; }
-    }
-    memset(seen, 0, (size_t)g_nround); g_cornerat++;
-    const float *L = cam->p;
-    static float msize[RMAX]; float sum[RMAX] = {0}; int nsum[RMAX] = {0};   /* each model's size in this scene */
-    int votes[RMAX] = {0}, uniq[RMAX] = {0}; u8 active[RMAX] = {0};
-    /* which of the models are in this picture (told apart when two share polygons, such as Link's two outfits) */
-    round_pieces(order, n, f);
-    for (int i = 0; i < g_npiece; i++) {
-        Piece *p = &g_piece[i]; const s16 *uv = p->uv; p->nfit = 0;
-        u8 hit[RMAX / 8] = {0}; int nhit = 0, lastm = -1;
-        for (int r = 0; r < 3; r++)
-            for (int j = round_first(uv, r), to, md = -1; j >= 0; j = to) {
-                const Round *m = &g_round[j]; to = g_rskip[j];
-                if (hit[m->model >> 3] & (1u << (m->model & 7))) continue;
-                if (md != m->model) { if (!round_wears(m, order[p->host], f)) continue; md = m->model; }
-                to = g_rnext[j];
-                Vtx v[3] = { p->v[r], p->v[(r + 1) % 3], p->v[(r + 2) % 3] };
-                float o[3][3], len[3], q = round_shape(v, L, o, len), g = m->side[0] + m->side[1] + m->side[2], err = 0;
-                if (q <= 0) continue;
-                for (int k = 0; k < 3; k++) err += fabsf(len[k] / q - m->side[k] / g);
-                if (err < 0.1f) { hit[m->model >> 3] |= (u8)(1u << (m->model & 7)); votes[m->model]++; nhit++; lastm = m->model; if (p->nfit < 6) p->fit[p->nfit++] = m->model; }
-            }
-        if (nhit == 1) uniq[lastm]++;
-    }
-    int any_active = 0;
-    for (int m = 0; m < RMAX; m++) if ((votes[m] >= 4 && uniq[m] >= 2) || (votes[m] >= 8 && uniq[m] >= 1)) { active[m] = 1; any_active = 1; }
-    /* two models that are the same but for a few corners have no polygon of their own, and neither would be taken: of those
-     * that fit what is left, the one that explains most of it, and so on */
-    for (int more = 0; more < 12; more++) {
-        int left[RMAX] = {0}, best = -1;
-        for (int i = 0; i < g_npiece; i++) {
-            const Piece *p = &g_piece[i]; int known = 0;
-            for (int k = 0; k < p->nfit; k++) known |= active[p->fit[k]];
-            if (!known) for (int k = 0; k < p->nfit; k++) left[p->fit[k]]++;
-        }
-        for (int m = 0; m < RMAX; m++) if (left[m] >= 6 && (best < 0 || left[m] > left[best])) best = m;
-        if (best < 0) break;
-        active[best] = 1; any_active = 1;
-    }
-    if (!any_active) return;
-    /* first the polygons only one triangle of an active model can be; from them, neighbour by neighbour, the ones two could be (the
-     * left leg and the right), told apart by the corners already placed; last (turn 2) what is left, without placing it */
-    int nmay = 0;
-    for (int turn = 0, placed = 1; turn < 3; turn += turn != 1 || !placed) {
-    placed = 0;
-    for (int i = 0; i < g_npiece; i++) {
-        Piece *p = &g_piece[i]; const s16 *uv = p->uv; if (p->done) continue;
-        if (!turn) {   /* (which ones by its shape: the same in every turn) */
-            p->may = nmay;
-            for (int r = 0; r < 3; r++) {
-                int j = round_first(uv, r); if (j < 0) continue;
-                Vtx v[3] = { p->v[r], p->v[(r + 1) % 3], p->v[(r + 2) % 3] };
-                float o[3][3], len[3], q = round_shape(v, L, o, len); if (q <= 0) continue;
-                for (int k = 0; k < 3; k++) len[k] /= q;
-                for (int to, md = -1; j >= 0; j = to) {
-                    int model = md >= 0 && j < g_rfirst[md + 1] ? md : g_rform[j].model; to = g_rskip[j];
-                    if (!active[model]) continue;
-                    if (md != model) { if (!round_wears(&g_round[j], order[p->host], f)) continue; md = model; }
-                    to = g_rnext[j];
-                    const float *l = g_rform[j].l; float err = 0, g = g_rform[j].g, sz = msize[model], big = g_rswells[model] ? 12.0f : 2.2f;
-                    for (int k = 0; k < 3; k++) err += fabsf(len[k] - l[k]);
-                    /* a joint stretches its triangles as it bends; a polygon of something else with the same texture
-                     * coordinates would have another shape and another size */
-                    if (err > (g_rswells[model] ? 1.2f : 0.9f) || (err > 0.1f && sz > 0 && (q / g < sz * 0.3f || q / g > sz * big))) continue;
-                    if (nmay == g_maycap) { int c = g_maycap ? g_maycap * 2 : 8192; May *a = realloc(g_may, (size_t)c * sizeof *a); if (!a) return; g_may = a; g_maycap = c; }
-                    g_may[nmay++] = (May){ j, r, err, q / g };
-                }
-            }
-            p->nmay = nmay - p->may;
-        }
-        const Round *best = NULL; float berr = 1e9f, bsize = 1; int nfit = p->nmay, a1 = -2, a2 = -2, br = 0; const Round *fit[4];
-        if (!nfit || (turn == 0 && nfit > 1)) continue;
-        for (int k = 0; k < nfit; k++) {
-            const May *y = &g_may[p->may + k];
-            int a = round_agrees(&g_rform[y->round], p->v, y->turn); float err = y->err;
-            if (k < 4) fit[k] = &g_round[y->round];
-            if (a > a1) { a2 = a1; a1 = a; } else if (a > a2) a2 = a;
-            err += (a < 0 ? 2.0f : -0.5f * a);
-            if (err < berr) { berr = err; best = &g_round[y->round]; bsize = y->size; br = y->turn; }
-        }
-        Vtx bv[3] = { p->v[br], p->v[(br + 1) % 3], p->v[(br + 2) % 3] };
-        if (!best || (turn == 0 && nfit > 1) || (turn == 1 && (a1 < 1 || a1 == a2))) continue;
-        if (berr < 0.02f && berr >= 0) { sum[best->model] += bsize; nsum[best->model]++; }
-        if (!round_add(p->host, best, bv, L, 0)) return;
-        p->done = 1;
-        if (turn == 2) for (int k = 0; k < nfit && k < 4; k++) seen[fit[k] - g_round] = 1;
-        else if (berr < 1) { seen[best - g_round] = 1; round_corners(best, bv); placed = 1; }
-    }
-    }
-    for (int m = 0; m < RMAX; m++) if (nsum[m]) msize[m] = sum[m] / nsum[m];
-    /* a wheel turns by moving its picture, so its texture coordinates are never those of the file: it is known by its picture
-     * and its shape */
-    for (int i = 0; i < g_npiece; i++) {
-        Piece *p = &g_piece[i]; if (p->done || !p->half) continue;
-        u64 h = round_tex(order[p->host], f); const Round *best = NULL; float berr = 0.08f; Vtx bv[3];
-        for (const RoundTex *t = round_worn(h, WHEEL); t && t < g_rtex + g_nrtex && t->tex == h; t++) {
-            u32 md = t->model - WHEEL; if (md >= RMAX || !active[md]) continue;
-            for (int j = g_rfirst[md]; j < g_rfirst[md + 1]; j++) for (int r = 0; r < 3 && (g_round[j].flat & 2); r++) {
-                const Round *m = &g_round[j]; Vtx v[3] = { p->v[r], p->v[(r + 1) % 3], p->v[(r + 2) % 3] };
-                float o[3][3], len[3], q = round_shape(v, L, o, len), g = m->side[0] + m->side[1] + m->side[2], err = 0, sz = msize[md];
-                if (q <= 0 || (sz > 0 && (q / g < sz * 0.8f || q / g > sz * 1.25f))) continue;
-                for (int k = 0; k < 3; k++) err += fabsf(len[k] / q - m->side[k] / g);
-                if (err < berr) { berr = err; best = m; memcpy(bv, v, sizeof v); }
-            }
-        }
-        if (best) { if (!round_add(p->host, best, bv, L, 0)) return; p->done = 1; }
-    }
-    if (!g_nbend) return;
-    for (int i = 0; i < g_npiece; i++) if (!g_piece[i].done && g_bendof[g_piece[i].host] >= 0 && !round_add(g_piece[i].host, &g_rnone, g_piece[i].v, L, 0)) return;
-    /* the ones the DS left out */
-    int shown = g_nbend;
-    for (int md = 0; md < RMAX; md++) if (active[md] && g_corner[md]) for (int i = g_rfirst[md]; i < g_rfirst[md + 1]; i++) {
-        const Round *m = &g_round[i]; if (seen[i] || m->flat) continue;
-        Vtx v[3]; int lost = -1, many = 0;
-        for (int k = 0; k < 3; k++) { const Corner *c = &g_corner[m->model][m->v[k] & 1023]; if (c->at != g_cornerat || c->bad) { lost = k; many++; continue; } v[k] = c->v; v[k].s = m->uv[2 * k]; v[k].t = m->uv[2 * k + 1]; }
-        if (many > 1) continue;
-        const Bend *by = NULL;
-        for (int j = 0; j < shown && !by; j++) {
-            const Round *o = g_bend[j].m; if (o->model != m->model || o->mat != m->mat) continue;
-            int c = 0, near_ok = 1;
-            for (int a = 0; a < 3; a++) for (int b = 0; b < 3; b++) if (o->v[a] == m->v[b]) {
-                c++;
-                if (b != lost && !vnear(&g_bend[j].v[a], &v[b])) near_ok = 0;
-            }
-            if (c >= 2 && near_ok) by = &g_bend[j];
-        }
-        if (!by) continue;
-        if (lost >= 0) {   /* a corner none of the polygons drawn has: where it would be if this one and its neighbour didn't bend */
-            float o[3][3], len[3], size_ = round_shape(by->v, L, o, len) / (by->m->side[0] + by->m->side[1] + by->m->side[2]), A[3][3], B[3][3], e[3], q[3] = {0};
-            for (int k = 0; k < 3; k++) { A[0][k] = o[1][k] - o[0][k]; e[k] = o[2][k] - o[0][k]; } cross3(A[0], e, A[2]); unit3(A[0]); unit3(A[2]); cross3(A[2], A[0], A[1]);
-            const float (*t)[3] = by->m->rest;
-            for (int k = 0; k < 3; k++) { B[0][k] = t[1][k] - t[0][k]; e[k] = t[2][k] - t[0][k]; } cross3(B[0], e, B[2]); unit3(B[0]); unit3(B[2]); cross3(B[2], B[0], B[1]);
-            for (int a = 0; a < 3; a++) { float w = 0; for (int k = 0; k < 3; k++) w += (m->rest[lost][k] - t[0][k]) * B[a][k]; for (int k = 0; k < 3; k++) q[k] += w * A[a][k] * size_; }
-            Vtx *c = &v[lost]; *c = by->v[0];
-            c->x += (s32)(q[0] * L[0] * 4096); c->y += (s32)(q[1] * L[5] * 4096); c->z += (s32)(q[2] * L[10] * 4096); c->w -= (s32)(q[2] * 4096);
-            c->s = m->uv[2 * lost]; c->t = m->uv[2 * lost + 1];
-            if (c->w < 1) continue;
-        }
-        {
-            float bo[3][3], blen[3], bq = round_shape(v, L, bo, blen), bg = m->side[0] + m->side[1] + m->side[2], berr = 0;
-            float bsz = msize[m->model];
-            if (bq <= 0 || (bsz > 0 && (bq / bg < bsz * 0.4f || bq / bg > bsz * (g_rswells[m->model] ? 10.0f : 1.8f)))) continue;
-            for (int k = 0; k < 3; k++) berr += fabsf(blen[k] / bq - m->side[k] / bg);
-            if (berr > 0.7f) continue;
-        }
-        if (!round_add(by->host, m, v, L, 1)) return;
-    }
-    /* the sides two of them share */
-    int cap = 1024; while (cap < g_nbend * 8) cap *= 2;
-    if (cap > g_sidecap) { free(g_side); g_side = malloc((size_t)cap * sizeof(Side)); g_sidecap = g_side ? cap : 0; if (!g_side) { g_nbend = 0; for (int i = 0; i < n; i++) g_bendof[i] = -1; return; } }
-    cap = g_sidecap;
-    for (int i = 0; i < cap; i++) g_side[i].bend = -1;
-    for (int i = 0; i < g_nbend; i++) {
-        Bend *b = &g_bend[i];
-        for (int s = 0; s < 3; s++) {
-            const Vtx *A = &b->v[s], *B = &b->v[(s + 1) % 3];
-            Side *other = NULL;   /* (one of another piece: two sheets one over the other, Malladus's seal, have the same sides) */
-            for (u32 h = side_key(A, B);; h++) {
-                Side *e = &g_side[h & (cap - 1)];
-                if (e->bend < 0) {
-                    if (!other) { *e = (Side){{A->x, A->y, A->z, A->w}, {B->x, B->y, B->z, B->w}, i, s}; break; }
-                    e = other;
-                } else
-                if (e->a[0] != B->x || e->a[1] != B->y || e->a[3] != B->w || e->b[0] != A->x || e->b[1] != A->y || e->b[3] != A->w) continue;
-                Bend *o = &g_bend[e->bend];
-                if (e != other && (o->m->model != b->m->model || o->m->mat != b->m->mat)) { if (!other && !(o->met >> e->side & 1)) other = e; continue; }
-                float half = b->m == &g_rnone || o->m == &g_rnone ? 0.0f : 0.5f;
-                for (int k = 1; k < RN; k++) {
-                    float *u = b->d[edge[s][k]], *w = o->d[edge[e->side][RN - k]];
-                    for (int c = 0; c < 3; c++) u[c] = w[c] = (u[c] + w[c]) * half;
-                }
-                b->met |= (u8)(1u << s); o->met |= (u8)(1u << e->side);
-                break;
-            }
-        }
-    }
-    /* beside a polygon that stays flat, the side stays straight */
-    for (int i = 0; i < n; i++) {
-        if (g_bendof[i] >= 0) continue;
-        const Poly *p = order[i];
-        for (int s = 0; s < p->nv; s++) {
-            const Vtx *A = &p->v[s], *B = &p->v[(s + 1) % p->nv];
-            for (u32 h = side_key(A, B); g_side[h & (cap - 1)].bend >= 0; h++) {
-                Side *e = &g_side[h & (cap - 1)];
-                if (e->a[0] != B->x || e->a[1] != B->y || e->a[3] != B->w || e->b[0] != A->x || e->b[1] != A->y || e->b[3] != A->w) continue;
-                for (int k = 1; k < RN; k++) memset(g_bend[e->bend].d[edge[e->side][k]], 0, 12);
-                g_bend[e->bend].line |= (u8)(1u << e->side);
-            }
-        }
-    }
-    round_light(L);
-}
-/* The lights of a dark room and the round shadows are closed shapes with few sides (the DS's shadow volumes), and their outline
- * showed it. The sides that turn (a wall) are curved along with the rim they share with the flat ends, so the shape stays closed;
- * the ends stay flat. Each edge is bent once, from the walls' normals at its two corners. */
-typedef struct { const Vtx *v; float n[3]; } VolCorner;
-typedef struct { int a, b, face[4], nf; } VolEdge;
-#define VOL 512
-#define VOLN 10   /* (cut by the edges of the screen a side has more corners) */
-static int persp(const Poly *p);
-static int vol_corner(VolCorner *c, int *n, const Vtx *v) {
-    for (int i = 0; i < *n; i++) if (c[i].v->x == v->x && c[i].v->y == v->y && c[i].v->w == v->w) return i;
-    if (*n == VOL) return -1;
-    c[*n].v = v; c[*n].n[0] = c[*n].n[1] = c[*n].n[2] = 0; return (*n)++;
-}
-static int vol_edge(VolEdge *e, int *n, int a, int b, int face) {   /* face -1: only look */
-    if (a > b) { int t = a; a = b; b = t; }
-    int i = 0; while (i < *n && (e[i].a != a || e[i].b != b)) i++;
-    if (face < 0) return i < *n ? i : -1;
-    if (i == *n) { if (*n == VOL * 2) return -1; e[i].a = a; e[i].b = b; e[i].nf = 0; (*n)++; }
-    if (e[i].nf < 4) e[i].face[e[i].nf++] = face;
-    return i;
-}
-static void vol_at(const Vtx *v, const float *L, float *o) { o[0] = v->x / 4096.0f / L[0]; o[1] = v->y / 4096.0f / L[5]; o[2] = -v->w / 4096.0f; }
-static void round_volumes(const Poly *const *order, int n, const GlFrame *f) {
-    static VolCorner c[VOL]; static VolEdge e[VOL * 2]; static int host[VOL], at[VOL][VOLN]; static float fn[VOL][3]; static u8 wall[VOL];
-    const SceneCam *cam = &g_scene_cam[f->slot]; const float *L = cam->p; int nc = 0, ne = 0, nf = 0;
-    if (!g_round_models || g_compare_ds || g_game_ph || !cam->ok) return;
-    for (int i = 0; i < n; i++) {
-        const Poly *p = order[i]; if (((p->attr >> 4) & 3) != 3 || p->nv < 3 || p->nv > VOLN || !persp(p) || g_bendof[i] >= 0) continue;
-        if (nf == VOL) return;
-        float *m = fn[nf], o[VOLN][3]; m[0] = m[1] = m[2] = 0;
-        for (int k = 0; k < p->nv; k++) { if ((at[nf][k] = vol_corner(c, &nc, &p->v[k])) < 0) return; vol_at(&p->v[k], L, o[k]); }
-        for (int k = 0; k < p->nv; k++) { const float *a = o[k], *b = o[(k + 1) % p->nv]; for (int x = 0; x < 3; x++) m[x] += (a[(x + 1) % 3] - b[(x + 1) % 3]) * (a[(x + 2) % 3] + b[(x + 2) % 3]); }
-        if (unit3(m) < 1e-6f) continue;
-        for (int k = 0; k < p->nv; k++) { int a = at[nf][k], b = at[nf][(k + 1) % p->nv]; if (a != b && vol_edge(e, &ne, a, b, nf) < 0) return; }
-        host[nf] = i; wall[nf++] = 0;
-    }
-    for (int i = 0; i < ne; i++) for (int j = 0; j < e[i].nf; j++) for (int k = 0; k < j; k++) {   /* a wall: it turns a little into the next one */
-        const float *a = fn[e[i].face[j]], *b = fn[e[i].face[k]]; float d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-        if (d > 0.5f && d < 0.998f) wall[e[i].face[j]] = wall[e[i].face[k]] = 1;
-    }
-    for (int i = 0; i < nf; i++) if (wall[i]) for (int k = 0; k < order[host[i]]->nv; k++) for (int x = 0; x < 3; x++) c[at[i][k]].n[x] += fn[i][x];
-    for (int i = 0; i < nc; i++) unit3(c[i].n);
-    for (int i = 0; i < nf; i++) for (int t = 0; t < order[host[i]]->nv - 2; t++) {
-        const Poly *p = order[host[i]]; int id[3] = { at[i][0], at[i][t + 1], at[i][t + 2] };
-        if (id[0] == id[1] || id[1] == id[2] || id[0] == id[2]) continue;
-        const Vtx v[3] = { p->v[0], p->v[t + 1], p->v[t + 2] }; float o[3][3], q[10][3] = {{0}};
-        Bend *b = round_add(host[i], &g_rnone, v, L, 0); if (!b) return;
-        for (int k = 0; k < 3; k++) vol_at(&v[k], L, o[k]);
-        for (int k = 0; k < 3; k++) {   /* (as in g_rcub: 3 + 2k and 4 + 2k are the points along the side from k to k + 1) */
-            int j = (k + 1) % 3, g = vol_edge(e, &ne, id[k], id[j], -1), bent = 0;
-            if (g < 0) bent = wall[i];   /* (the diagonal of a wall) */
-            else for (int z = 0; z < e[g].nf; z++) bent |= wall[e[g].face[z]] && e[g].nf > 1;
-            if (!bent) continue;
-            const float *nk = c[id[k]].n, *nj = c[id[j]].n; float dk = 0, dj = 0;
-            for (int x = 0; x < 3; x++) { dk += (o[j][x] - o[k][x]) * nk[x]; dj += (o[k][x] - o[j][x]) * nj[x]; }
-            for (int x = 0; x < 3; x++) { q[3 + 2 * k][x] = -dk * nk[x] / 3.0f; q[4 + 2 * k][x] = -dj * nj[x] / 3.0f; }
-        }
-        for (int x = 0; x < 3; x++) { for (int k = 3; k < 9; k++) q[9][x] += q[k][x] / 4.0f; }
-        for (int j = 0; j < RP; j++) for (int x = 0; x < 3; x++) { b->d[j][x] = 0; for (int k = 3; k < 10; k++) b->d[j][x] += g_rcub[j][k] * q[k][x]; }
-        for (int k = 0; k < 10; k++) { b->rgb[k][0] = (float)v[0].r; b->rgb[k][1] = (float)v[0].g; b->rgb[k][2] = (float)v[0].b; }
-    }
-}
-/* a cartoon shade's light may dip below its corners', but not past the darkest of the game's 32 shades: the ones before it may be
- * of any colour (Zelda's ghost has a bright green there, which showed as a patch on her hair) */
-static float g_shade_low;
-static void shade_low(const GlFrame *f) {
-    int best = 0, dark = 999;
-    for (int i = 0; i < 32; i++) { int t = reg16(f, 0x380 + i * 2), l = (t & 31) + (t >> 5 & 31) + (t >> 10 & 31); if (l < dark) { dark = l; best = i; } }
-    g_shade_low = best ? best + 0.25f : 0;
-}
-static float *round_put(const Bend *b, const Poly *p, const float *L, float *q) {
-    const Vtx *v = b->v;
-    float pt[RP][12];
-    float low[3] = {0};
-    if ((p->attr >> 4 & 3) == 2) for (int c = 0; c < 3; c++) { low[c] = g_shade_low; for (int k = 0; k < 3; k++) if (b->rgb[k][c] < low[c]) low[c] = b->rgb[k][c]; }
-    for (int j = 0; j < RP; j++) {
-        float w0 = g_rw[j][0] / (float)RN, w1 = g_rw[j][1] / (float)RN, w2 = g_rw[j][2] / (float)RN;
-        #define MIX3(f) (v[0].f * w0 + v[1].f * w1 + v[2].f * w2)
-        const float *d = b->d[j];
-        float x = MIX3(x) + d[0] * L[0] * 4096.0f, y = MIX3(y) + d[1] * L[5] * 4096.0f, z = MIX3(z) + d[2] * L[10] * 4096.0f, w = MIX3(w) - d[2] * 4096.0f;
-        if (w < 1) w = 1;
-        float *o = pt[j];
-        o[0] = (x + w) * p->vw / (2.0f * w) + p->vx0; o[1] = (-y + w) * p->vh / (2.0f * w) + p->vy0;
-        if (p->wbuffer) o[2] = w; else { float c = (z * 16384.0f / w + 16383.0f) * 512.0f; o[2] = c < 0 ? 0 : c > 16777215.0f ? 16777215.0f : c; }
-        o[3] = w;
-        for (int c = 0; c < 3; c++) { float t = 0; for (int k = 0; k < 10; k++) t += g_rcub[j][k] * b->rgb[k][c]; o[4 + c] = t < low[c] ? low[c] : t > 31 ? 31 : t; }
-        o[7] = MIX3(s); o[8] = MIX3(t);
-        o[9] = x / 4096.0f; o[10] = y / 4096.0f; o[11] = w / 4096.0f;
-        #undef MIX3
-    }
-    /* a straight side with a polygon drawn whole beyond it (the train's beam, cut by the edge of the picture): the points along it
-     * don't fall exactly on that one's side, and dots of what is behind showed. They go a hair past it. */
-    int fmt = p->tex >> 26 & 7, clear = fmt == 1 || fmt == 6 || (p->attr >> 16 & 31) != 31;   /* (only see-through ones: a solid outline stays put) */
-    for (int s = 0; clear && s < 3; s++) if (!(b->met >> s & 1)) {
-        const float *A = pt[g_rcorner[s]], *B = pt[g_rcorner[(s + 1) % 3]], *C = pt[g_rcorner[(s + 2) % 3]];
-        float nx = B[1] - A[1], ny = A[0] - B[0], l = sqrtf(nx * nx + ny * ny); if (l < 1) continue;
-        if (nx * (C[0] - A[0]) + ny * (C[1] - A[1]) > 0) l = -l;
-        for (int k = 1; k < RN; k++) {
-            int j = round_side(s, k); const float *d = b->d[j]; if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > 1e-10f) continue;
-            float far_ = k == RN / 2 ? 0.1f : 0.2f; pt[j][0] += nx / l * far_; pt[j][1] += ny / l * far_;   /* (in pixels of the DS) */
-        }
-    }
-    /* (of one turned away, the pieces that face the camera: counter-clockwise on the screen, whose y goes down) */
-    #define TURN(A, B, C) (((B)[0] - (A)[0]) * ((C)[1] - (A)[1]) - ((C)[0] - (A)[0]) * ((B)[1] - (A)[1]))
-    int none = b->back && TURN(pt[g_rcorner[0]], pt[g_rcorner[1]], pt[g_rcorner[2]]) < 0;   /* (it does face it: the game hides it) */
-    for (int i = 0; i < RV; i += 3) {
-        const float *A = pt[g_rtri[i]], *B = pt[g_rtri[i + 1]], *C = pt[g_rtri[i + 2]];
-        if (none || (b->back && TURN(A, B, C) >= 0)) B = C = A;
-        memcpy(q, A, sizeof pt[0]); memcpy(q + 12, B, sizeof pt[0]); memcpy(q + 24, C, sizeof pt[0]); q += 36;
-    }
-    #undef TURN
-    return q;
-}
-
 static void draw(const Poly *p, int i, int pass, GLenum prim) {   /* i: its place in the order */
     g_draws++; (void)p;
-    u1(K_PASS, U.pass, pass);
+    u1(K_PASS, g_poly_uniforms.pass, pass);
     qDrawArrays(g_count[i] >= RV && prim == GL_TRIANGLE_FAN ? GL_TRIANGLES : prim, g_first[i], g_count[i]);
 }
 
-/* ---- the sun's shadows (Settings > Display > Sun shadows; off by default) ----
- * The DS has no such thing: its characters stand on round "shadow polygons" (mode 3). Here a
- * sun at a fixed place above and to the left of the view casts every solid polygon's shadow on
- * the others, as in the remasters people make: the polygons are drawn once more from the sun
- * (orthographic, depth only: a shadow map), then each pixel of the picture looks up whether
- * the sun reaches it (5 x 5 looks, for soft edges) and is darkened where it doesn't. The DS's
- * round shadows are then left out.
- * Where: the polygons' clip coordinates (x, y, w before the divide). The game's camera and
- * lens map the world into them by a linear map, which keeps straight lines straight and
- * parallel ones parallel, so a sun's parallel rays there are parallel rays in the world too:
- * the shadows come out right without knowing the game's matrices. Polygons drawn with a flat
- * (orthographic) lens, w = 1 everywhere (2D-like parts), neither cast nor receive. */
-int g_sun_shadows;
-/* A game layer may steer the sun each frame (PH: assist.c sun_frame): g_sun_clip, the way the light goes in clip
- * space (x, y, w), worked out from a fixed direction in the world through the game's camera, so shadows stay put
- * when the camera turns; and g_sun_reach, how far from the camera (clip w) shadows are cast and received, so the
- * sky and the far sea are left alone (fitted to everything, the sun's view at sea took in the sky: dark wedges
- * across it, and a coarse map). g_sun_game 0: the fixed default below. */
-float g_sun_clip[3], g_sun_reach; int g_sun_game;
-/* (a game layer that keeps gl3d.c's own sun may still give a reach: Spirit Tracks on the train, where the sun's view
- * fitted to the whole realm out to the horizon put a coarse map's stray shading on the far cliffs and the sky, playtest
- * 2026-12-21: "lighting while on the train is very buggy, weird shaded geometry is visible in the sky") */
-float g_sun_reach_own;
-/* A game layer may also say where a fixed point of the world is in clip space this frame (Spirit Tracks: assist_st.c); the
- * map's texel grid is then laid from it, so it moves with the world as the camera follows the player (else it stays put
- * on the screen while the world slides through it, and shadows' edges crawl) */
-int (*g_sun_anchor)(float clip[3]);
-/* and a game layer may give the sun's way in clip space this frame, from a way kept in the world (Spirit Tracks:
- * assist_st.c), so shadows stay put when the camera turns; else the fixed way below, across the picture */
-int (*g_sun_dir)(float clip[3]);
-enum { SMAP = 2048 };
-SceneCam g_scene_cam[3];
-int g_new_light = 1, g_living = 1;   /* settings: New lighting; Living water and meadows */
-static GLuint g_sfbo, g_stex;
-static float g_lm[12];
 /* A see-through sheet right in front of the camera (the blizzard's veil) made to cover the DS's screen: on a wider one its sides
  * showed. The same sheet, its picture (which repeats) carried on to both sides. */
 static int velo(const Poly *p, int ext, Vtx *o) {
@@ -1641,7 +1067,10 @@ static int velo(const Poly *p, int ext, Vtx *o) {
     float W = 256.0f + 2 * ext, x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
     for (int k = 0; k < 4; k++) {
         const Vtx *v = &p->v[k]; if (v->w != p->v[0].w || v->w > 1024) return 0;
-        if (v->sx < x0) x0 = v->sx; if (v->sx > x1) x1 = v->sx; if (v->sy < y0) y0 = v->sy; if (v->sy > y1) y1 = v->sy;
+        if (v->sx < x0) x0 = v->sx;
+        if (v->sx > x1) x1 = v->sx;
+        if (v->sy < y0) y0 = v->sy;
+        if (v->sy > y1) y1 = v->sy;
     }
     if (y0 > 0.5f || y1 < 191.5f || x0 > ext + 0.5f || x1 < ext + 255.5f || (x0 <= 0 && x1 >= W)) return 0;
     for (int k = 0; k < 4; k++) if ((fabsf(p->v[k].sx - x0) > 0.1f && fabsf(p->v[k].sx - x1) > 0.1f) || (fabsf(p->v[k].sy - y0) > 0.1f && fabsf(p->v[k].sy - y1) > 0.1f)) return 0;
@@ -1654,631 +1083,51 @@ static int velo(const Poly *p, int ext, Vtx *o) {
     }
     return 1;
 }
-static int persp(const Poly *p) { for (int k = 0; k < p->nv; k++) if (p->v[k].w != 4096) return 1; return 0; }
 
-/* Polygons wholly outside the view, kept as sun-shadow casters (gpu3d.c hands each one here as it drops it). The DS
- * drops them, so a house just off the picture cast no shadow, and parts of it came and went as the camera moved: its
- * shadow on the ground in view changed shape near the picture's edges (playtest 2026-12-19, walking in Castle Town).
- * Kept per polygon list (the game builds one while the other is drawn), only while sun shadows are on, and drawn into
- * the shadow map only; the picture, the DS's counts and everything else never see them. */
-#define OFFMAX 6144
-static Poly *g_off[2]; static int g_noff[2], g_off_use = -1;
-/* (and the sun's way and the world's origin for each list, taken from the game's camera when the list is finished (the
- * swap), not when it is drawn: by then the game may have moved its camera on for the next picture, and a shadow map
- * placed by the next picture's camera but filled with this picture's polygons slid by the camera's step, back and forth
- * as Link walked: the shadows' edges jumped) */
-static float g_list_dir[2][3], g_list_anchor[2][3]; static int g_list_has[2];
-void gl3d_offview_begin(int list) {
-    list &= 1; g_noff[list] = 0;
-    int prev = list ^ 1; g_list_has[prev] = 0;   /* (the list just finished: its camera now) */
-    if (g_sun_shadows && !getenv("PH_SUNLATE")) {
-        if (g_sun_dir && g_sun_dir(g_list_dir[prev])) g_list_has[prev] |= 1;
-        if (g_sun_anchor && g_sun_anchor(g_list_anchor[prev])) g_list_has[prev] |= 2;
-    }
-}
-void gl3d_offview_use(int list) { g_off_use = list & 1; }
-void gl3d_offview(const Vtx *in, int n, u32 attr, u32 tex, u32 pltt, int list) {
-    list &= 1;
-    if (!g_sun_shadows || n < 3 || n > 4 || g_noff[list] >= OFFMAX) return;
-    int alpha = (attr >> 16) & 31, mode = (attr >> 4) & 3;
-    if (alpha != 31 || mode == 3) return;   /* (only what would cast: solid, not the DS's own shadows) */
-    int flat = 1; for (int k = 0; k < n; k++) if (in[k].w != 4096) flat = 0;
-    if (flat) return;
-    /* (only what lies beside the view, in front of the camera and before the far plane, within three times the view's
-     * width: never what is behind the camera (a room's wall behind it would shade the whole room) nor far away) */
-    for (int k = 0; k < n; k++) {
-        s32 w = in[k].w;
-        if (w <= 0 || in[k].z < -w || in[k].z > w) return;
-        if (in[k].x > 3 * w || in[k].x < -3 * w || in[k].y > 3 * w || in[k].y < -3 * w) return;
-    }
-    if (!g_off[list] && !(g_off[list] = calloc(OFFMAX, sizeof(Poly)))) return;
-    Poly *p = &g_off[list][g_noff[list]++];
-    p->nv = 0; p->nin = (u8)n; memcpy(p->in, in, sizeof(Vtx) * (size_t)n);
-    p->attr = attr; p->tex = tex; p->pltt = pltt; p->repl = NULL; p->clipped = 1; p->translucent = 0;
-}
-#ifndef GL_TEXTURE_COMPARE_MODE
-#define GL_TEXTURE_COMPARE_MODE 0x884C
-#define GL_TEXTURE_COMPARE_FUNC 0x884D
-#define GL_COMPARE_REF_TO_TEXTURE 0x884E
-#endif
-static CTex *texture(const Poly *p, const GlFrame *f);
-/* The see-through net over the sea beside a beach: the widest level piece of it in the picture, how its picture lies
- * on the world (u and v from x, z) and its colour, so that the surf carries it on under its foam. */
-static const Poly *sea_find(const Poly *const *order, int n, const float m[12], float uv[2][3], float col[4]) {
-    const Poly *best = NULL; float top = 1.0f; int surf = 0;
-    for (int i = 0; i < n && !surf; i++) surf = order[i]->repl && order[i]->repl->mat == 7;
-    for (int i = 0; i < n && surf; i++) {
-        const Poly *p = order[i];
-        if (!p->repl || p->repl->mat != 2 || ((p->attr >> 16) & 31) == 31 || !persp(p)) continue;
-        const Vtx *v = p->nin >= 3 ? p->in : p->v; float w[3][3];
-        for (int k = 0; k < 3; k++) for (int j = 0; j < 3; j++) w[k][j] = (m[j * 4] * v[k].x + m[j * 4 + 1] * v[k].y + m[j * 4 + 2] * v[k].w) / 4096.0f + m[j * 4 + 3];
-        float ax = w[1][0] - w[0][0], az = w[1][2] - w[0][2], bx = w[2][0] - w[0][0], bz = w[2][2] - w[0][2], d = ax * bz - az * bx;
-        if (fabsf(d) <= top || fabsf(w[1][1] - w[0][1]) + fabsf(w[2][1] - w[0][1]) > 0.05f) continue;
-        top = fabsf(d); best = p;
-        for (int c = 0; c < 2; c++) {
-            float z = 16.0f * (float)(8 << ((p->tex >> (c ? 23 : 20)) & 7)), t[3];
-            for (int k = 0; k < 3; k++) t[k] = (float)(c ? v[k].t : v[k].s) / z;
-            uv[c][0] = ((t[1] - t[0]) * bz - (t[2] - t[0]) * az) / d; uv[c][1] = ((t[2] - t[0]) * ax - (t[1] - t[0]) * bx) / d;
-            uv[c][2] = t[0] - uv[c][0] * w[0][0] - uv[c][1] * w[0][2];
-        }
-        col[0] = v[0].r / 31.0f; col[1] = v[0].g / 31.0f; col[2] = v[0].b / 31.0f; col[3] = ((p->attr >> 16) & 31) / 31.0f;
-    }
-    return best;
-}
-/* A room in the dark: the game covers it all in a black fog, and each light is one of the DS's shadow
- * volumes, which takes the fog away inside it. With the sun's shadows those volumes are left out, and the lights went with them. */
-static int dark_room(const Poly *const *order, int n, const GlFrame *f) {
-    if (!(f->disp3d & 0x80)) return 0;
-    for (int i = 0; i < n; i++) { u32 a = order[i]->attr; if (((a >> 4) & 3) == 3 && ((a >> 24) & 63) && !(a & 0x8000)) return 1; }
-    return 0;
-}
-static int sun_pass(const Poly *const *order, int n, const GlFrame *f) {
-    static float L[3] = { 0.85f, -0.65f, 0.45f }; static int got;   /* the way the light goes (PH_SUNDIR=x,y,z for tests) */
-    if (!got) { got = 1; const char *e = getenv("PH_SUNDIR"); if (e) sscanf(e, "%f,%f,%f", &L[0], &L[1], &L[2]); }
-    float Lw[3]; int lu = g_off_use;
-    const float *Ls = g_sun_game ? g_sun_clip : lu >= 0 && (g_list_has[lu] & 1) ? g_list_dir[lu] : g_sun_dir && g_sun_dir(Lw) ? Lw : L;
-    float reach = g_sun_game && g_sun_reach > 0 ? g_sun_reach * 1.3f : !g_sun_game && g_sun_reach_own > 0 ? g_sun_reach_own * 1.3f : 0;
-    float ln = sqrtf(Ls[0] * Ls[0] + Ls[1] * Ls[1] + Ls[2] * Ls[2]); if (ln < 1e-6f) return 0;
-    float d[3] = { Ls[0] / ln, Ls[1] / ln, Ls[2] / ln };
-    float up0[3] = { 0, 1, 0 }; if (fabsf(d[1]) > 0.95f) { up0[0] = 1; up0[1] = 0; }
-    float r[3] = { d[1] * up0[2] - d[2] * up0[1], d[2] * up0[0] - d[0] * up0[2], d[0] * up0[1] - d[1] * up0[0] };
-    float rn = sqrtf(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]); r[0] /= rn; r[1] /= rn; r[2] /= rn;
-    float u[3] = { r[1] * d[2] - r[2] * d[1], r[2] * d[0] - r[0] * d[2], r[0] * d[1] - r[1] * d[0] };
-    float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
-    int any = 0;
-    for (int i = 0; i < n; i++) {
-        const Poly *p = order[i];
-        if (!persp(p)) continue;
-        for (int k = 0; k < p->nv; k++) {
-            float P[3] = { p->v[k].x / 4096.0f, p->v[k].y / 4096.0f, p->v[k].w / 4096.0f };
-            if (reach > 0 && P[2] > reach) continue;   /* (beyond the shadows' reach) */
-            float a[3] = { P[0] * r[0] + P[1] * r[1] + P[2] * r[2], P[0] * u[0] + P[1] * u[1] + P[2] * u[2], P[0] * d[0] + P[1] * d[1] + P[2] * d[2] };
-            for (int j = 0; j < 3; j++) { if (a[j] < lo[j]) lo[j] = a[j]; if (a[j] > hi[j]) hi[j] = a[j]; }
-            any = 1;
-        }
-    }
-    if (!any) return 0;
-    /* Casters are drawn whole, as they were before the DS clipped them to the view (Poly.in): a thing half out of the
-     * picture (the train's front, a pillar at the edge) still casts all of its shadow, which stays the same while the
-     * camera moves. Clipped, its shadow changed shape with every step of the camera and vanished with the thing
-     * (playtest: "jittery and flickering", the left side of the train's shadow in the Tower). Where the map lies across
-     * the sun's view stays fitted to what is seen (a shadow falls along the sun's way, so the casters that matter are
-     * over it); its depth takes in the whole casters over it. */
-    int whole = !getenv("PH_SUNCLIPPED");
-    if (whole)
-        for (int i = 0; i < n; i++) {
-            const Poly *p = order[i];
-            if (p->nin < 3 || !p->clipped || !persp(p)) continue;
-            for (int k = 0; k < p->nin; k++) {
-                float P[3] = { p->in[k].x / 4096.0f, p->in[k].y / 4096.0f, p->in[k].w / 4096.0f };
-                float a[3] = { P[0] * r[0] + P[1] * r[1] + P[2] * r[2], P[0] * u[0] + P[1] * u[1] + P[2] * u[2], P[0] * d[0] + P[1] * d[1] + P[2] * d[2] };
-                if (a[0] < lo[0] || a[0] > hi[0] || a[1] < lo[1] || a[1] > hi[1]) continue;
-                if (a[2] < lo[2]) lo[2] = a[2]; if (a[2] > hi[2]) hi[2] = a[2];
-            }
-        }
-    int noff = g_off_use >= 0 && g_off[g_off_use] && !getenv("PH_SUNNOOFF") ? g_noff[g_off_use] : 0;
-    const Poly *off = noff ? g_off[g_off_use] : NULL;
-    for (int i = 0; i < noff; i++)   /* (the casters outside the view: the same for the depth) */
-        for (int k = 0; k < off[i].nin; k++) {
-            float P[3] = { off[i].in[k].x / 4096.0f, off[i].in[k].y / 4096.0f, off[i].in[k].w / 4096.0f };
-            float a[3] = { P[0] * r[0] + P[1] * r[1] + P[2] * r[2], P[0] * u[0] + P[1] * u[1] + P[2] * u[2], P[0] * d[0] + P[1] * d[1] + P[2] * d[2] };
-            if (a[0] < lo[0] || a[0] > hi[0] || a[1] < lo[1] || a[1] > hi[1]) continue;
-            if (a[2] < lo[2]) lo[2] = a[2]; if (a[2] > hi[2]) hi[2] = a[2];
-        }
-    const float *ax[3] = { r, u, d };
-    /* The map's square across the sun's view, kept steady (playtest, Spirit Tracks' Tower by the train: "the shadows are
-     * very jittery and flickering"). Fitted afresh to the polygons each frame, the map's size and place followed every
-     * polygon that came or went and every step of the camera, so each shadow's edge was cut from a different grid of
-     * map texels every frame: edges crawled and stepped. Now one size for both directions, changed only when what is
-     * drawn no longer fits or has shrunk well inside it (steps of 15%), and the square's middle moved in whole texels,
-     * so a still scene keeps its grid and a moving one slides by whole texels. */
-    /* (2026-12-19, playtest in Castle Town: "the shadows jumping near the edges of the screen" while walking. Each change
-     * of size moves every shadow edge by part of a texel, and walking among the town's houses brought things in and out
-     * of the picture's edges, so the size stepped up and down every few seconds. Now it grows at once when what is drawn
-     * needs it, and shrinks only after 4 seconds of needing less than half: once a place has been walked about a little
-     * the size stays) */
-    static float s_half[2]; static int s_small[2]; float exd[2];
-    float A[3], an[3] = {0, 0, 0}, texel[2];
-    for (int j = 0; j < 2; j++) {
-        float ex = (hi[j] - lo[j]) * 0.5f * 1.02f + 1e-3f; exd[j] = ex;
-        s_small[j] = s_half[j] > 0 && ex < s_half[j] * 0.5f ? s_small[j] + 1 : 0;
-        if (s_half[j] <= 0 || ex > s_half[j] || s_small[j] > 240) {   /* (the next of the steps 1.15^n at or above it; no new maths
-                                                                            * imports: they would move the save states' memory, twin-notes 111) */
-            s_small[j] = 0;
-            float q = 1.0f;
-            while (q < ex) q *= 1.15f;
-            while (q / 1.15f >= ex) q /= 1.15f;
-            s_half[j] = q;
-        }
-        texel[j] = 2.0f * s_half[j] / SMAP;
-    }
-    if (lu >= 0 && (g_list_has[lu] & 2) && !getenv("PH_SUNNOANCHOR")) { for (int j = 0; j < 2; j++) an[j] = g_list_anchor[lu][0] * ax[j][0] + g_list_anchor[lu][1] * ax[j][1] + g_list_anchor[lu][2] * ax[j][2]; }
-    else if (g_sun_anchor && !getenv("PH_SUNNOANCHOR") && g_sun_anchor(A))
-        for (int j = 0; j < 2; j++) an[j] = A[0] * ax[j][0] + A[1] * ax[j][1] + A[2] * ax[j][2];
-    for (int j = 0; j < 3; j++) {
-        float c = (lo[j] + hi[j]) * 0.5f, h = (hi[j] - lo[j]) * 0.5f * 1.02f + 1e-3f;
-        if (j < 2 && !getenv("PH_SUNFREE")) { h = s_half[j]; c = an[j] + (float)lrintf((c - an[j]) / texel[j]) * texel[j]; }
-        if (j == 2 && !getenv("PH_SUNFREE")) {   /* (the depth range held the same way: every change of it moved where each surface's
-                                                  * depth fell between the map's steps, and the self-shadowing pattern swam) */
-            static float s_dh, s_dc; static int s_dsmall;
-            s_dsmall = s_dh > 0 && h < s_dh * 0.5f ? s_dsmall + 1 : 0;
-            if (s_dh <= 0 || h > s_dh || s_dsmall > 240) {
-                s_dsmall = 0;
-                float q = 1.0f; while (q < h * 1.1f) q *= 1.15f; while (q / 1.15f >= h * 1.1f) q /= 1.15f;
-                s_dh = q; s_dc = c;
-            }
-            if (c - h < s_dc - s_dh || c + h > s_dc + s_dh) { s_dc = c; }   /* (what is drawn left the range: centred again) */
-            h = s_dh; c = s_dc;
-        }
-        g_lm[j * 4] = ax[j][0] / h; g_lm[j * 4 + 1] = ax[j][1] / h; g_lm[j * 4 + 2] = ax[j][2] / h; g_lm[j * 4 + 3] = -c / h;
-    }
-    { static int dbg = -1; if (dbg < 0) { const char *e = getenv("PH_SUNDBG"); dbg = e ? atoi(e) : 0; }
-      if (dbg > 1) { float A2[3] = {0, 0, 0}; if (g_sun_anchor) g_sun_anchor(A2);
-          fprintf(stderr, "[sunfit] f%llu need %.3f %.3f half %.3f %.3f list %d anchor %.3f %.3f %.3f now %.3f %.3f %.3f\n", (unsigned long long)g_frames, exd[0], exd[1], s_half[0], s_half[1], lu,
-                  lu >= 0 ? g_list_anchor[lu][0] : 0, lu >= 0 ? g_list_anchor[lu][1] : 0, lu >= 0 ? g_list_anchor[lu][2] : 0, A2[0], A2[1], A2[2]); } }
-    if (!g_sfbo) {
-        qGenTextures(1, &g_stex); qBindTexture(GL_TEXTURE_2D, g_stex);
-        qTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, SMAP, SMAP, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
-        qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
-        qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-        qGenFramebuffers(1, &g_sfbo); qBindFramebuffer(GL_FRAMEBUFFER, g_sfbo);
-        qFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, g_stex, 0);
-        GLenum none = GL_NONE; qDrawBuffers(1, &none);
-        if (qCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { fprintf(stderr, "[gl3d] no shadow map on this card\n"); g_sun_shadows = 0; return 0; }
-    }
-    qBindFramebuffer(GL_FRAMEBUFFER, g_sfbo);
-    qViewport(0, 0, SMAP, SMAP);
-    qDisable(GL_SCISSOR_TEST); qDisable(GL_CULL_FACE); qDisable(GL_BLEND); qDisable(GL_STENCIL_TEST); qDisable(GL_MULTISAMPLE);
-    qEnable(GL_DEPTH_TEST); qDepthFunc(GL_LESS); qDepthMask(1);
-    qClear(GL_DEPTH_BUFFER_BIT);
-    /* (depths pushed back by the polygon's slope: surfaces facing away from the sun no longer shadow themselves in a dotted,
-     * crawling pattern) */
-    if (qPolygonOffset) { qEnable(0x8037 /* GL_POLYGON_OFFSET_FILL */); qPolygonOffset(2.0f, 4.0f); }
+void gl3d_shadow_begin(const float *lm) {
     qUseProgram(g_prog);
     gs_reset();
-    qUniform1i(U.light, g_game_ph ? 1 : 2); qUniform1i(U.sun, 0); qUniform4fv(U.lm, 3, g_lm);
-    qUniform1i(U.tex, 0); qUniform4i(U.strect, 1, 0, 0, 0); qUniform2f(U.raya, 0, 0); qUniform2f(U.yr, -1e9f, 1e9f);
+    qUniform1i(g_poly_uniforms.light, g_game_ph ? 1 : 2); qUniform1i(g_poly_uniforms.sun, 0); qUniform4fv(g_poly_uniforms.lm, 3, lm);
+    qUniform4i(g_poly_uniforms.strect, 1, 0, 0, 0); qUniform2f(g_poly_uniforms.raya, 0, 0); qUniform2f(g_poly_uniforms.yr, -1e9f, 1e9f);
     qActiveTexture(GL_TEXTURE0);
-    u32 disp = f->disp3d;
-    /* the casters' corners (whole where the DS clipped them) in a buffer of their own */
-    static GLuint svao, svbo; static float *sv; static int svcap;
-    if (!svao) {
-        qGenVertexArrays(1, &svao); qBindVertexArray(svao);
-        qGenBuffers(1, &svbo); qBindBuffer(GL_ARRAY_BUFFER, svbo);
-        qVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, VTXF * 4, (void *)0);
-        qVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, VTXF * 4, (void *)(4 * 4));
-        qVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, VTXF * 4, (void *)(7 * 4));
-        qVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, VTXF * 4, (void *)(9 * 4));
-        qEnableVertexAttribArray(0); qEnableVertexAttribArray(1); qEnableVertexAttribArray(2); qEnableVertexAttribArray(3);
-    }
-    int ns = 0;
-    for (int i = 0; i < n; i++) ns += order[i]->nv > 4 ? order[i]->nv : 4;
-    ns += noff * 4;
-    if (ns * VTXF > svcap) { free(sv); svcap = ns * VTXF + VTXF * 1024; sv = malloc((size_t)svcap * 4); if (!sv) { svcap = 0; qBindVertexArray(g_vao); qBindBuffer(GL_ARRAY_BUFFER, g_vbo); return 0; } }
-    static int *sfirst, *scount; static int scap;
-    if (n + noff > scap) { free(sfirst); free(scount); scap = n + noff + 1024; sfirst = malloc(sizeof(int) * (size_t)scap); scount = malloc(sizeof(int) * (size_t)scap); if (!sfirst || !scount) { scap = 0; return 0; } }
-    {
-        float *q = sv; int at = 0;
-        for (int i = 0; i < n + noff; i++) {
-            const Poly *p = i < n ? order[i] : &off[i - n];
-            int use_in = whole && p->clipped && p->nin >= 3;
-            const Vtx *vv = use_in ? p->in : p->v; int nv = use_in ? p->nin : p->nv;
-            sfirst[i] = at; scount[i] = nv;
-            for (int k = 0; k < nv; k++) {
-                const Vtx *v = &vv[k];
-                *q++ = v->sx; *q++ = v->sy; *q++ = v->sz; *q++ = (float)v->w;
-                *q++ = (float)v->r; *q++ = (float)v->g; *q++ = (float)v->b; *q++ = (float)v->s; *q++ = (float)v->t;
-                *q++ = (float)v->x / 4096.0f; *q++ = (float)v->y / 4096.0f; *q++ = (float)v->w / 4096.0f;
-            }
-            at += nv;
-        }
-        qBindVertexArray(svao); qBindBuffer(GL_ARRAY_BUFFER, svbo);
-        qBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)at * VTXF * 4, sv, GL_STREAM_DRAW);
-    }
-    int vao = 1;
-    for (int i = 0; i < n + noff; i++) {
-        const Poly *p = i < n ? order[i] : &off[i - n];
-        int alpha = (p->attr >> 16) & 31, mode = (p->attr >> 4) & 3;
-        if (alpha != 31 || mode == 3 || (i < n && !persp(p))) continue;   /* (solid ones cast: not see-through, not the DS's shadows) */
-        if (i >= n && !g_scene_cam[f->slot].outdoors) continue;   /* (under a roof what lies outside the view is mostly its walls: the same) */
-        if (p->repl && p->repl->mat == MAT_INSIDE && !g_scene_cam[f->slot].outdoors) continue;   /* (a cave's or a temple's own walls: under a roof the sun drew straight wedges of shade across its floors; people and things still cast) */
-        if (reach > 0) { int far_ = 0; const Vtx *rv = i < n ? p->v : p->in; int rn = i < n ? p->nv : p->nin;
-                         for (int k = 0; k < rn; k++) if (rv[k].w / 4096.0f > reach) far_ = 1; if (far_) continue; }
-        int fmt = (disp & 1) ? (p->tex >> 26) & 7 : 0;
-        /* (nor glows: a texture with see-through steps (A3I5, A5I3) is light or haze, as for taking shadows below. Its
-         * half-clear parts cast, so a fairy's glow put a round dark patch on the floor and on the wall behind it (PH,
-         * Ciela getting her memories back after Crayk, playtest 2026-12-22: "clouds having weird looking shadows") */
-        { static int all = -1; if (all < 0) all = getenv("PH_SUNALL") != NULL;
-          if (!all && (fmt == 1 || fmt == 6)) continue; }
-        CTex *t = NULL;
-        if (fmt) { int up = g_uploads; t = texture(p, f); if (g_uploads != up) GS.tex = 0xFFFFFFFFu; }
-        if (fmt && !t) fmt = 0;
-        u1(K_MODE, U.mode, mode); u1(K_ALPHA, U.alpha, alpha); u1(K_FMT, U.fmt, fmt); u1(K_NEDGE, U.nedge, 0);
-        if (t) {
-            if (GS.tex != t->id) { GS.tex = t->id; qBindTexture(GL_TEXTURE_2D, t->id); }
-            u2(K_TSIZE, U.tsize, 8 << ((p->tex >> 20) & 7), 8 << ((p->tex >> 23) & 7));
-            u2(K_RSIZE, U.rsize, t->big ? t->w : 0, t->big ? t->h : 0);
-            u1(K_WRAP, U.wrap, (int)((p->tex >> 16) & 15));
-            u1(K_SMOOTH, U.smooth, 0); u1(K_FILT, U.filt, 0);
-            u1(K_HARD, U.hard, 1);
-        }
-        /* (the rounded shapes and what the DS didn't clip from the picture's own corners; the clipped and those outside the view, whole, from theirs) */
-        int own = i >= n || (whole && p->clipped && p->nin >= 3 && g_bendof[i] < 0);
-        if (own != vao) { vao = own; qBindVertexArray(own ? svao : g_vao); }
-        if (own) { g_draws++; u1(K_PASS, U.pass, 6); qDrawArrays(GL_TRIANGLE_FAN, sfirst[i], scount[i]); } else draw(p, i, 6, GL_TRIANGLE_FAN);
-    }
-    qBindVertexArray(g_vao); qBindBuffer(GL_ARRAY_BUFFER, g_vbo);   /* (the picture's own corners again) */
-    qUniform1i(U.light, 0);
-    if (qPolygonOffset) qDisable(0x8037);
-    qEnable(GL_MULTISAMPLE);
-    { static int dbg = -1; if (dbg < 0) { const char *e = getenv("PH_SUNDBG"); dbg = e ? (atoi(e) > 1 ? 2 : 1) : 0; }
-      if (dbg && (dbg > 1 || g_frames % 60 == 0)) {
-          int na = 0, nm = 0, no = 0, nc = 0;
-          for (int i = 0; i < n; i++) { const Poly *p = order[i]; int alpha = (p->attr >> 16) & 31, mode = (p->attr >> 4) & 3;
-              if (alpha != 31) na++; else if (mode == 3) nm++; else if (!persp(p)) no++; else nc++;
-              if (dbg && p->v[0].sx > 110 && p->v[0].sx < 150 && p->v[0].sy > 60 && p->v[0].sy < 110)
-                  fprintf(stderr, "[sun] poly %d at %.0f,%.0f alpha %d mode %d w %d %d attr %08x\n", i, p->v[0].sx, p->v[0].sy, alpha, mode, p->v[0].w, p->v[1].w, p->attr); }
-          fprintf(stderr, "[sun] %d polys: %d see-through, %d DS shadows, %d flat lens, %d cast\n", n, na, nm, no, nc); } }
-    return 1;
 }
 
-static const char *k_ao_fs =
-    "#version 330 core\n"
-    "uniform sampler2DMS u_z; uniform float u_esc; uniform vec4 u_lens; uniform vec2 u_org; uniform int u_wb; uniform ivec2 u_dim;\n"
-    "out vec4 o;\n"
-    "float prof(ivec2 p) { float z = texelFetch(u_z, clamp(p, ivec2(0), u_dim - 1), 0).r * 16777216.0;\n"
-    "  return u_wb != 0 ? z / 4096.0 : u_lens.w / min((z / 512.0 - 16383.0) / 16384.0 + u_lens.z, -1e-5); }\n"
-    "vec3 pos(ivec2 p) { float w = prof(p); return vec3((vec2(p) + 0.5 - u_org) / u_org.y * w / u_lens.xy, w); }\n"
-    "void main() {\n"
-    "  ivec2 p = ivec2(gl_FragCoord.xy) * 2; vec3 P = pos(p);\n"
-    "  if (P.z > 55.0 || P.z <= 0.0) { o = vec4(1.0, 60.0, 0.0, 1.0); return; }\n"
-    "  vec3 a = pos(p + ivec2(2, 0)) - P, b = P - pos(p - ivec2(2, 0)), c = pos(p + ivec2(0, 2)) - P, d = P - pos(p - ivec2(0, 2));\n"
-    "  vec3 N = normalize(cross(abs(a.z) < abs(b.z) ? a : b, abs(c.z) < abs(d.z) ? c : d)); if (N.z > 0.0) N = -N;\n"
-    "  float R = 0.62 / u_esc, r = clamp(R * u_lens.y * u_org.y / P.z, 6.0, 110.0), s = 0.0;\n"
-    "  float g = fract(52.9829189 * fract(dot(vec2(ivec2(gl_FragCoord.xy) & 3), vec2(0.28, 0.137)) + 0.31)) * 6.2832 + float((int(gl_FragCoord.x) & 3) * 4 + (int(gl_FragCoord.y) & 3)) * 0.3927;\n"
-    "  for (int i = 0; i < 14; i++) {\n"
-    "    float k = (float(i) + 0.5) / 14.0, t = g + float(i) * 2.39996; vec3 v = pos(p + ivec2(vec2(cos(t), sin(t)) * k * r)) - P;\n"
-    "    float vv = dot(v, v); s += max(0.0, dot(v, N) - 0.00216 * P.z - 0.02 / u_esc) / (vv + 0.03 / (u_esc * u_esc)) * max(0.0, 1.0 - vv / (R * R));\n"
-    "  }\n"
-    "  float ao = clamp(1.0 - s * 2.0 * R / 14.0 * 1.15, 0.0, 1.0);\n"
-    "  o = vec4(mix(ao, 1.0, smoothstep(30.0, 55.0, P.z)), P.z, 0.0, 1.0);\n"
-    "}\n";
-static const char *k_aob_fs =
-    "#version 330 core\n"
-    "uniform sampler2D u_src; out vec4 o;\n"
-    "void main() {\n"
-    "  ivec2 p = ivec2(gl_FragCoord.xy), m = textureSize(u_src, 0) - 1; float z = texelFetch(u_src, p, 0).g, s = 0.0, ws = 0.0;\n"
-    "  for (int j = -2; j < 2; j++) for (int i = -2; i < 2; i++) { vec2 t = texelFetch(u_src, clamp(p + ivec2(i, j), ivec2(0), m), 0).rg; float w = abs(t.g - z) < 0.05 * z ? 1.0 : 0.02; s += t.r * w; ws += w; }\n"
-    "  o = vec4(s / ws, z, 0.0, 1.0);\n"
-    "}\n";
-static GLuint g_aoprog, g_aobprog, g_aofbo[2], g_aotex[2]; static int g_aow, g_aoh, g_aook = -1;
-static struct { GLint z, lens, org, wb, dim, src, esc; } AO;
-/* soft shade where things meet (a wall and the ground, feet, the train on its rails): half size, from the picture's depths */
-static int ao_pass(const GlFrame *f, int PW, int PH, int S, int wb) {
-    if (!g_aook) return 0;
-    if (g_aook < 0) {
-        g_aoprog = link(k_post_vs, k_ao_fs); g_aobprog = link(k_post_vs, k_aob_fs); g_aook = g_aoprog && g_aobprog;
-        if (!g_aook) return 0;
-        #define L(n) AO.n = qGetUniformLocation(g_aoprog, "u_" #n);
-        L(z) L(lens) L(org) L(wb) L(dim) L(esc)
-        #undef L
-        AO.src = qGetUniformLocation(g_aobprog, "u_src");
-    }
-    int w = (PW + 1) / 2, h = (PH + 1) / 2;
-    if (w != g_aow || h != g_aoh) {
-        if (g_aofbo[0]) { qDeleteFramebuffers(2, g_aofbo); qDeleteTextures(2, g_aotex); }
-        qGenFramebuffers(2, g_aofbo); qGenTextures(2, g_aotex);
-        for (int i = 0; i < 2; i++) {
-            qBindTexture(GL_TEXTURE_2D, g_aotex[i]);
-            qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_FLOAT, NULL);
-            qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-            qBindFramebuffer(GL_FRAMEBUFFER, g_aofbo[i]);
-            qFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_aotex[i], 0);
-            GLenum b0 = GL_COLOR_ATTACHMENT0; qDrawBuffers(1, &b0);
-            if (qCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { g_aook = 0; return 0; }
-        }
-        g_aow = w; g_aoh = h;
-    }
-    const float *p = g_scene_cam[f->slot].p;
-    qBindVertexArray(g_vao); qViewport(0, 0, w, h);
-    qBindFramebuffer(GL_FRAMEBUFFER, g_aofbo[0]); qUseProgram(g_aoprog);
-    qActiveTexture(GL_TEXTURE0); qBindTexture(GL_TEXTURE_2D_MULTISAMPLE, g_tz);
-    qUniform1i(AO.z, 0); qUniform1f(AO.esc, g_scene_cam[f->slot].outdoors == 2 ? 3.4f : 1.0f); qUniform4f(AO.lens, p[0] * 128.0f / 96.0f, p[5], p[10], p[14]); qUniform2f(AO.org, (float)PW * 0.5f, 96.0f * S); qUniform1i(AO.wb, wb); qUniform2i(AO.dim, PW, PH);
-    qDrawArrays(GL_TRIANGLES, 0, 3);
-    qBindFramebuffer(GL_FRAMEBUFFER, g_aofbo[1]); qUseProgram(g_aobprog);
-    qBindTexture(GL_TEXTURE_2D, g_aotex[0]); qUniform1i(AO.src, 0);
-    qDrawArrays(GL_TRIANGLES, 0, 3);
-    return 1;
+static CTex *draw_texture(const Poly *p, const GlFrame *f) {
+    int up = g_uploads;
+    CTex *t = texture(p, f);
+    if (g_uploads != up) GS.tex = 0xFFFFFFFFu;
+    return t;
 }
-/* the effects' own pictures (textures/fx): agua.png, the water's net of light and its waves; brotes.png, 4 x 2 tufts and flowers */
-unsigned char *stbi_load(const char *name, int *x, int *y, int *n, int want); void stbi_image_free(void *p);
-static GLuint g_fxtex[3]; static int g_fxok = -1;   /* suelo.png (optional): the relief of sand (r, g: its slope) and of snow (b, a) */
-static int fx_ready(void) {
-    if (g_fxok >= 0) return g_fxok;
-    g_fxok = 1;
-    static const char *const name[3] = {"agua", "brotes", "suelo"};
-    for (int i = 0; i < 3; i++) {
-        char p[1300]; snprintf(p, sizeof p, "%sfx/%s.png", texpack_dir(), name[i]);
-        int w, h, n; u8 *px = stbi_load(p, &w, &h, &n, 4);
-        if (!px && i == 2) break;
-        if (!px) { fprintf(stderr, "[gl3d] no %s: no living water or meadows\n", p); g_fxok = 0; return 0; }
-        if (i == 1) tex_bleed(px, w, h);
-        qGenTextures(1, &g_fxtex[i]); qActiveTexture(GL_TEXTURE0); qBindTexture(GL_TEXTURE_2D, g_fxtex[i]);
-        qPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
-        qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-        qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, i == 1 ? 5 : 8);
-        if (i != 1) qTexParameteri(GL_TEXTURE_2D, 0x84FE /* anisotropy */, 8);
-        qGenerateMipmap(GL_TEXTURE_2D); stbi_image_free(px);
-        while (qGetError() != GL_NO_ERROR) {}
+
+void gl3d_shadow_draw(const Poly *p, const GlFrame *f, int i, int fmt, int own, int first, int count) {
+    int mode = (p->attr >> 4) & 3, alpha = 31;
+    CTex *t = fmt ? draw_texture(p, f) : NULL;
+    if (!t) fmt = 0;
+    u1(K_MODE, g_poly_uniforms.mode, mode); u1(K_ALPHA, g_poly_uniforms.alpha, alpha); u1(K_FMT, g_poly_uniforms.fmt, fmt); u1(K_NEDGE, g_poly_uniforms.nedge, 0);
+    if (t) {
+        if (GS.tex != t->id) { GS.tex = t->id; qBindTexture(GL_TEXTURE_2D, t->id); }
+        u2(K_TSIZE, g_poly_uniforms.tsize, 8 << ((p->tex >> 20) & 7), 8 << ((p->tex >> 23) & 7));
+        u2(K_RSIZE, g_poly_uniforms.rsize, t->big ? t->w : 0, t->big ? t->h : 0);
+        u1(K_WRAP, g_poly_uniforms.wrap, (int)((p->tex >> 16) & 15));
+        u1(K_SMOOTH, g_poly_uniforms.smooth, 0); u1(K_FILT, g_poly_uniforms.filt, 0);
+        u1(K_HARD, g_poly_uniforms.hard, 1);
     }
-    return 1;
+    if (own) {
+        g_draws++;
+        u1(K_PASS, g_poly_uniforms.pass, 6);
+        qDrawArrays(GL_TRIANGLE_FAN, first, count);
+    } else draw(p, i, 6, GL_TRIANGLE_FAN);
 }
-/* clip (x, y, w) back to the world: rows of u_wm; the eye is where clip is 0 */
-static void cam_world(const SceneCam *k, float m[12], float eye[3]) {
-    const float *c = k->c, *p = k->p;
-    for (int i = 0; i < 3; i++) {
-        const float *r = c + i * 3;
-        m[i * 4] = r[0] / p[0]; m[i * 4 + 1] = r[1] / p[5]; m[i * 4 + 2] = -r[2];
-        eye[i] = m[i * 4 + 3] = -(c[9] * r[0] + c[10] * r[1] + c[11] * r[2]);
-    }
-}
-/* ---------------------------------------------------------------- glow
- * An enhancement (Settings > Display > Glow: Off / Soft / Strong; the graphics card only), after the remaster videos:
- * bright light softly lights up what is around it. The light that glows is the bright colour of see-through polygons
- * (the game draws its lights that way: fairies, sparkles, orbs, flames, magic, beams), kept in a third colour buffer as
- * the polygons are drawn (the attribute pass, GL_MAX; a solid polygon drawn in front puts it out). After the picture is
- * finished it is shrunk to a quarter, blurred twice each way (a wide and a narrow bell), and added back onto the
- * picture's colours, which are then packed again as the rest of the port reads them (RGB555 in red / green). */
-int g_glow;   /* setting: 0 off, 1 soft, 2 strong */
-static GLuint g_gfull, g_gfbo[3], g_gtex[3], g_gprog_b, g_gprog_blur, g_gprog_apply;
-static int g_gw, g_gh, g_gok = -1;
-static struct { GLint src, S; } GB;
-static struct { GLint src, dir, sz; } GL_;
-static struct { GLint pic, full, glow, k, gsz; } GA;
-static const char *k_glow_b_fs =
-    "#version 330 core\n"
-    "uniform sampler2DMS u_src; uniform int u_S;\n"
-    "out vec4 o;\n"
-    "void main() {\n"   /* a quarter-size picture of the light: the mean of a 4 x 4 block's samples */
-    "  ivec2 p = ivec2(gl_FragCoord.xy) * 4; vec3 a = vec3(0.0);\n"
-    "  for (int j = 0; j < 4; j += 1) for (int i = 0; i < 4; i += 1) a += texelFetch(u_src, p + ivec2(i, j), 0).rgb;\n"
-    "  o = vec4(a / 16.0, 1.0);\n"
-    "}\n";
-static const char *k_glow_blur_fs =
-    "#version 330 core\n"
-    "uniform sampler2D u_src; uniform vec2 u_dir, u_sz;\n"
-    "out vec4 o;\n"
-    "void main() {\n"   /* a bell 15 taps wide, sigma 4 (in quarter-size pixels) */
-    "  vec2 uv = gl_FragCoord.xy / u_sz; vec3 a = vec3(0.0); float ws = 0.0;\n"
-    "  for (int k = -7; k <= 7; k++) { float w = exp(-float(k * k) / 32.0); a += texture(u_src, uv + u_dir * float(k) / u_sz).rgb * w; ws += w; }\n"
-    "  o = vec4(a / ws, 1.0);\n"
-    "}\n";
-static const char *k_glow_apply_fs =
-    "#version 330 core\n"
-    "uniform sampler2D u_pic, u_full, u_glow; uniform float u_k; uniform vec2 u_gsz;\n"
-    "layout(location=0) out vec4 o; layout(location=1) out vec4 o_full;\n"
-    "void main() {\n"
-    "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
-    "  vec4 t = texelFetch(u_pic, p, 0);\n"
-    "  ivec4 b = ivec4(t * 255.0 + 0.5);\n"
-    "  int v = b.r | (b.g << 8);\n"
-    "  vec3 c = texelFetch(u_full, p, 0).rgb;\n"
-    "  if ((v & 0x8000) == 0) { o = t; o_full = vec4(c, 1.0); return; }\n"   /* (no 3D here: left as it is) */
-    "  vec3 g = texture(u_glow, (vec2(p) + 0.5) / u_gsz).rgb * u_k;\n"
-    "  c = 1.0 - (1.0 - c) * (1.0 - min(g, vec3(1.0)));\n"   /* (screen blend: bright areas don't burn out to white) */
-    "  o_full = vec4(c, 1.0);\n"
-    "  ivec3 q = clamp(ivec3(c * 31.0 + 0.5), 0, 31);\n"
-    "  int w = q.r | (q.g << 5) | (q.b << 10) | 0x8000;\n"
-    "  o = vec4(float(w & 255) / 255.0, float(w >> 8) / 255.0, t.b, t.a);\n"
-    "}\n";
-/* What fills a good part of the picture isn't a small light, however many small pieces it is made of (the sand of Skeldritch's
- * arena: its glow washed out the boulders and the catapults on it). The see-through polygons' areas on the screen, added up by texture */
-static struct { u32 tex, pal; float area; } g_wide[256];
-static int wide_at(const Poly *p) {
-    u32 h = (p->tex * 2654435761u ^ p->pltt * 40503u) >> 24;
-    for (int k = 0; k < 256; k++, h = (h + 1) & 255) if (!g_wide[h].area || (g_wide[h].tex == p->tex && g_wide[h].pal == p->pltt)) return (int)h;
-    return -1;
-}
-static void wide_find(const Poly *const *order, int n) {
-    memset(g_wide, 0, sizeof g_wide);
-    for (int i = 0; i < n; i++) {
-        const Poly *p = order[i]; int fmt = (p->tex >> 26) & 7, alpha = (p->attr >> 16) & 31;
-        if (fmt != 1 && fmt != 6 && (alpha == 31 || !alpha)) continue;
-        float a = 0; for (int k = 0; k < p->nv; k++) { const Vtx *v = &p->v[k], *w = &p->v[(k + 1) % p->nv]; a += v->sx * w->sy - w->sx * v->sy; }
-        int h = wide_at(p); if (h >= 0) { g_wide[h].tex = p->tex; g_wide[h].pal = p->pltt; g_wide[h].area += fabsf(a) * 0.5f + 1e-3f; }
-    }
-}
-static int wide(const Poly *p) { int h = wide_at(p); return h >= 0 && g_wide[h].area > 10000; }
-static int glow_ready(void) {
-    if (g_gok == 0) return 0;
-    if (g_gok < 0) {
-        g_gprog_b = link(k_post_vs, k_glow_b_fs); g_gprog_blur = link(k_post_vs, k_glow_blur_fs); g_gprog_apply = link(k_post_vs, k_glow_apply_fs);
-        if (!g_gprog_b || !g_gprog_blur || !g_gprog_apply) { fprintf(stderr, "[gl3d] the glow's shaders didn't compile: no glow\n"); g_gok = 0; return 0; }
-        GB.src = qGetUniformLocation(g_gprog_b, "u_src"); GB.S = qGetUniformLocation(g_gprog_b, "u_S");
-        GL_.src = qGetUniformLocation(g_gprog_blur, "u_src"); GL_.dir = qGetUniformLocation(g_gprog_blur, "u_dir"); GL_.sz = qGetUniformLocation(g_gprog_blur, "u_sz");
-        GA.pic = qGetUniformLocation(g_gprog_apply, "u_pic"); GA.full = qGetUniformLocation(g_gprog_apply, "u_full"); GA.glow = qGetUniformLocation(g_gprog_apply, "u_glow");
-        GA.k = qGetUniformLocation(g_gprog_apply, "u_k"); GA.gsz = qGetUniformLocation(g_gprog_apply, "u_gsz");
-        g_gok = 1;
-    }
-    if (g_gw != g_tw || g_gh != g_th) {   /* the picture between (full size) and two quarter-size ones */
-        if (g_gfbo[0]) { qDeleteFramebuffers(3, g_gfbo); qDeleteTextures(3, g_gtex); qDeleteTextures(1, &g_gfull); }
-        qGenFramebuffers(3, g_gfbo); qGenTextures(3, g_gtex);
-        for (int i = 0; i < 3; i++) {
-            int w = i ? (g_tw + 3) / 4 : g_tw, h = i ? (g_th + 3) / 4 : g_th;
-            qBindTexture(GL_TEXTURE_2D, g_gtex[i]);
-            qTexImage2D(GL_TEXTURE_2D, 0, i ? GL_RGBA16F : GL_RGBA8, w, h, 0, GL_RGBA, i ? GL_FLOAT : GL_UNSIGNED_BYTE, NULL);
-            qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, i ? GL_LINEAR : GL_NEAREST);
-            qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, i ? GL_LINEAR : GL_NEAREST);
-            qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-            qBindFramebuffer(GL_FRAMEBUFFER, g_gfbo[i]);
-            qFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_gtex[i], 0);
-            GLenum b0 = GL_COLOR_ATTACHMENT0; qDrawBuffers(1, &b0);
-            if (!i) { qGenTextures(1, &g_gfull); full_target(g_gfull, w, h); }
-            if (qCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { fprintf(stderr, "[gl3d] no glow buffers on this card: no glow\n"); g_gok = 0; return 0; }
-        }
-        g_gw = g_tw; g_gh = g_th;
-    }
-    return 1;
-}
-/* ---------------------------------------------------------------- focus in cutscenes
- * An enhancement (Settings > Display > Cutscene focus, Off by default; the graphics card only): in the game's own
- * letterboxed scenes (single.c says when: g_cine_now) what is far nearer or farther than the point the scene looks at
- * is softly blurred, as a film camera's focus does; play itself is never blurred. The focus is the depth at the middle
- * of the nearest thing over the middle of the picture (who the scene looks at); the blur grows with the distance
- * in depth from it. Done after the picture is finished (and after the glow): the picture is shrunk to a quarter and
- * blurred (the glow's own blur), then mixed back by each pixel's distance from the focus, and packed again as the
- * rest of the port reads it. Phantom Tracks has the same idea (cinema bars and depth of field); our widescreen
- * cutscenes already have the game's bars across the width (2.37:1), so only the focus is added. */
-int g_dof, g_cine_now;
-static GLuint g_dfbo, g_dtex, g_dprog_down, g_dprog_apply;
-static int g_dw, g_dh, g_dok = -1;
-static struct { GLint pic; } DD;
-static struct { GLint pic, blur, z, focus, k, gsz; } DA;
-static const char *k_dof_down_fs =
-    "#version 330 core\n"
-    "uniform sampler2D u_pic;\n"
-    "out vec4 o;\n"
-    "vec3 dec(vec4 t) { ivec4 b = ivec4(t * 255.0 + 0.5); int v = b.r | (b.g << 8); return vec3(v & 31, (v >> 5) & 31, (v >> 10) & 31) / 31.0; }\n"
-    "void main() {\n"   /* a quarter-size picture: the mean of a 4 x 4 block */
-    "  ivec2 p = ivec2(gl_FragCoord.xy) * 4; vec3 a = vec3(0.0);\n"
-    "  for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) a += dec(texelFetch(u_pic, p + ivec2(i, j), 0));\n"
-    "  o = vec4(a / 16.0, 1.0);\n"
-    "}\n";
-static const char *k_dof_apply_fs =
-    "#version 330 core\n"
-    "uniform sampler2D u_pic, u_blur; uniform sampler2DMS u_z; uniform ivec2 u_focus; uniform float u_k; uniform vec2 u_gsz;\n"
-    "out vec4 o;\n"
-    "void main() {\n"
-    "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
-    "  vec4 t = texelFetch(u_pic, p, 0);\n"
-    "  ivec4 b = ivec4(t * 255.0 + 0.5);\n"
-    "  int v = b.r | (b.g << 8);\n"
-    "  if ((v & 0x8000) == 0) { o = t; return; }\n"
-    "  vec3 c = vec3(v & 31, (v >> 5) & 31, (v >> 10) & 31) / 31.0;\n"
-    "  float z = texelFetch(u_z, p, 0).r, fz = 1.0;\n"
-    /* the focus: the nearest thing on a 5 x 5 grid over the middle of the picture (the sky and what the scene's
-     * clear depth leaves are skipped): whoever the scene is looking at is usually the nearest thing there */
-    "  for (int j = 0; j < 5; j++) for (int i = 0; i < 5; i++) {\n"
-    "    ivec2 q = ivec2(u_gsz * vec2(0.25 + 0.125 * float(i), 0.20 + 0.14 * float(j)));\n"
-    "    float d = texelFetch(u_z, q, 0).r; if (d < 0.999 && d < fz) fz = d;\n"
-    "  }\n"
-    "  if (fz >= 1.0) fz = texelFetch(u_z, u_focus, 0).r;\n"
-    "  float coc = clamp((abs(z - fz) - 0.002) * u_k, 0.0, 1.0);\n"
-    "  vec3 bl = texture(u_blur, (vec2(p) + 0.5) / u_gsz).rgb;\n"
-    "  c = mix(c, bl, coc);\n"
-    "  ivec3 q = clamp(ivec3(c * 31.0 + 0.5), 0, 31);\n"
-    "  int w = q.r | (q.g << 5) | (q.b << 10) | 0x8000;\n"
-    "  o = vec4(float(w & 255) / 255.0, float(w >> 8) / 255.0, t.b, t.a);\n"
-    "}\n";
-static int glow_ready(void);
-static int dof_ready(void) {
-    if (g_dok == 0 || !glow_ready()) return 0;   /* (the glow's quarter-size buffers and blur are shared) */
-    if (g_dok < 0) {
-        g_dprog_down = link(k_post_vs, k_dof_down_fs); g_dprog_apply = link(k_post_vs, k_dof_apply_fs);
-        if (!g_dprog_down || !g_dprog_apply) { fprintf(stderr, "[gl3d] the focus's shaders didn't compile: no cutscene focus\n"); g_dok = 0; return 0; }
-        DD.pic = qGetUniformLocation(g_dprog_down, "u_pic");
-        DA.pic = qGetUniformLocation(g_dprog_apply, "u_pic"); DA.blur = qGetUniformLocation(g_dprog_apply, "u_blur");
-        DA.z = qGetUniformLocation(g_dprog_apply, "u_z"); DA.focus = qGetUniformLocation(g_dprog_apply, "u_focus");
-        DA.k = qGetUniformLocation(g_dprog_apply, "u_k"); DA.gsz = qGetUniformLocation(g_dprog_apply, "u_gsz");
-        g_dok = 1;
-    }
-    if (g_dw != g_tw || g_dh != g_th) {   /* the finished picture, kept for the mix */
-        if (g_dfbo) { qDeleteFramebuffers(1, &g_dfbo); qDeleteTextures(1, &g_dtex); }
-        qGenFramebuffers(1, &g_dfbo); qGenTextures(1, &g_dtex);
-        qBindTexture(GL_TEXTURE_2D, g_dtex);
-        qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_tw, g_th, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-        qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-        qBindFramebuffer(GL_FRAMEBUFFER, g_dfbo);
-        qFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_dtex, 0);
-        GLenum b0 = GL_COLOR_ATTACHMENT0; qDrawBuffers(1, &b0);
-        if (qCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { fprintf(stderr, "[gl3d] no focus buffer on this card: no cutscene focus\n"); g_dok = 0; return 0; }
-        g_dw = g_tw; g_dh = g_th;
-    }
-    return 1;
-}
-static void dof_pass(GLuint dst, int PW, int PH, int S) {
-    int qw = (PW + 3) / 4, qh = (PH + 3) / 4;
-    qBindVertexArray(g_vao);
-    qBindFramebuffer(GL_FRAMEBUFFER, g_gfbo[1]); qViewport(0, 0, qw, qh);   /* a quarter the size */
-    qUseProgram(g_dprog_down);
-    qActiveTexture(GL_TEXTURE0); qBindTexture(GL_TEXTURE_2D, g_dtex); qUniform1i(DD.pic, 0);
-    qDrawArrays(GL_TRIANGLES, 0, 3);
-    qUseProgram(g_gprog_blur);   /* blurred, across then down (the glow's bell, a little narrower) */
-    qUniform1i(GL_.src, 0); qUniform2f(GL_.sz, (float)qw, (float)qh);
-    float k = (float)S / 4.0f; if (k < 0.5f) k = 0.5f;
-    qBindFramebuffer(GL_FRAMEBUFFER, g_gfbo[2]); qBindTexture(GL_TEXTURE_2D, g_gtex[1]); qUniform2f(GL_.dir, k, 0.0f); qDrawArrays(GL_TRIANGLES, 0, 3);
-    qBindFramebuffer(GL_FRAMEBUFFER, g_gfbo[1]); qBindTexture(GL_TEXTURE_2D, g_gtex[2]); qUniform2f(GL_.dir, 0.0f, k); qDrawArrays(GL_TRIANGLES, 0, 3);
-    qBindFramebuffer(GL_FRAMEBUFFER, dst); qViewport(0, 0, PW, PH);   /* mixed by the distance from the focus */
-    qUseProgram(g_dprog_apply);
-    qActiveTexture(GL_TEXTURE0); qBindTexture(GL_TEXTURE_2D, g_dtex);
-    qActiveTexture(GL_TEXTURE1); qBindTexture(GL_TEXTURE_2D, g_gtex[1]);
-    qActiveTexture(GL_TEXTURE2); qBindTexture(GL_TEXTURE_2D_MULTISAMPLE, g_tz);
+
+int gl3d_sea(const Poly *sea, const GlFrame *f) {
+    if (!sea) return 0;
     qActiveTexture(GL_TEXTURE0);
-    static float kk = -1; if (kk < 0) { const char *e = getenv("PH_DOFK"); kk = e ? (float)atof(e) : 40.0f; }
-    qUniform1i(DA.pic, 0); qUniform1i(DA.blur, 1); qUniform1i(DA.z, 2);
-    qUniform2i(DA.focus, PW / 2, PH * 45 / 100);   /* (GL rows start at the bottom: 55% down the picture) */
-    qUniform1f(DA.k, kk); qUniform2f(DA.gsz, (float)qw * 4.0f, (float)qh * 4.0f);
-    qDrawArrays(GL_TRIANGLES, 0, 3);
-}
-static void glow_pass(GLuint dst, int PW, int PH, int S) {
-    int qw = (PW + 3) / 4, qh = (PH + 3) / 4;
-    qBindVertexArray(g_vao);
-    /* the light, a quarter the size */
-    qBindFramebuffer(GL_FRAMEBUFFER, g_gfbo[1]); qViewport(0, 0, qw, qh);
-    qUseProgram(g_gprog_b);
-    qActiveTexture(GL_TEXTURE0); qBindTexture(GL_TEXTURE_2D_MULTISAMPLE, g_t2);
-    qUniform1i(GB.src, 0); qUniform1i(GB.S, S);
-    qDrawArrays(GL_TRIANGLES, 0, 3);
-    /* blurred: across, then down (the bell's width grows with the 3D's scale, so it covers the same part of the picture) */
-    qUseProgram(g_gprog_blur);
-    qUniform1i(GL_.src, 0); qUniform2f(GL_.sz, (float)qw, (float)qh);
-    float st = (float)S / 3.0f; if (st < 0.5f) st = 0.5f;
-    for (int pass = 0; pass < 2; pass++) {
-        float k = pass ? st * 0.45f : st;   /* (a wide bell, then a narrow one over it: a soft core and a long tail) */
-        qBindFramebuffer(GL_FRAMEBUFFER, g_gfbo[2]); qBindTexture(GL_TEXTURE_2D, g_gtex[1]);
-        qUniform2f(GL_.dir, k, 0.0f); qDrawArrays(GL_TRIANGLES, 0, 3);
-        qBindFramebuffer(GL_FRAMEBUFFER, g_gfbo[1]); qBindTexture(GL_TEXTURE_2D, g_gtex[2]);
-        qUniform2f(GL_.dir, 0.0f, k); qDrawArrays(GL_TRIANGLES, 0, 3);
-    }
-    /* added onto the picture */
-    qBindFramebuffer(GL_FRAMEBUFFER, dst); qViewport(0, 0, PW, PH);
-    qUseProgram(g_gprog_apply);
-    qActiveTexture(GL_TEXTURE0); qBindTexture(GL_TEXTURE_2D, g_gtex[0]);
-    qActiveTexture(GL_TEXTURE1); qBindTexture(GL_TEXTURE_2D, g_gtex[1]);
-    qActiveTexture(GL_TEXTURE2); qBindTexture(GL_TEXTURE_2D, g_gfull);
-    qActiveTexture(GL_TEXTURE0);
-    static float ks = -1, kg = -1;
-    if (ks < 0) { const char *e = getenv("PH_GLOWK"); ks = e ? (float)atof(e) : 1.0f; kg = ks * 1.8f; }
-    qUniform1i(GA.pic, 0); qUniform1i(GA.glow, 1); qUniform1i(GA.full, 2); qUniform1f(GA.k, g_glow >= 2 ? kg : ks); qUniform2f(GA.gsz, (float)qw * 4.0f, (float)qh * 4.0f);
-    qDrawArrays(GL_TRIANGLES, 0, 3);
+    CTex *st = texture(sea, f);
+    if (!st || !st->big) return 0;
+    qActiveTexture(GL_TEXTURE0 + 9);
+    qBindTexture(GL_TEXTURE_2D, st->id);
+    qBindSampler(9, g_samp[(sea->tex >> 18 & 1) + 1][(sea->tex >> 19 & 1) + 1]);
+    return 1;
 }
 
 /* the read-back picture into the software renderer's buffers, in bands of rows */
@@ -2352,15 +1201,15 @@ int gl3d_fetch_ds(int slot, int x, int y, int w, int h, u32 *out, size_t cap, in
 static int g_raya_ok, g_strect[4], g_corta;
 static void picture(const Poly *p, CTex *t, int fmt) {   /* the picture the next polygon is drawn with */
     if (GS.tex != t->id) { GS.tex = t->id; qBindTexture(GL_TEXTURE_2D, t->id); }
-    u2(K_TSIZE, U.tsize, 8 << ((p->tex >> 20) & 7), 8 << ((p->tex >> 23) & 7));
-    u2(K_RSIZE, U.rsize, t->big ? t->w : 0, t->big ? t->h : 0);
-    u1(K_WRAP, U.wrap, (int)((p->tex >> 16) & 15));
-    u1(K_SMOOTH, U.smooth, g_tex_filter != TF_OFF && !g_compare_ds);
-    u1(K_HARD, U.hard, fmt != 1 && fmt != 6);
-    u1(K_FILT, U.filt, t->big); samp_set(t->big, p->tex);
+    u2(K_TSIZE, g_poly_uniforms.tsize, 8 << ((p->tex >> 20) & 7), 8 << ((p->tex >> 23) & 7));
+    u2(K_RSIZE, g_poly_uniforms.rsize, t->big ? t->w : 0, t->big ? t->h : 0);
+    u1(K_WRAP, g_poly_uniforms.wrap, (int)((p->tex >> 16) & 15));
+    u1(K_SMOOTH, g_poly_uniforms.smooth, g_tex_filter != TF_OFF && !g_compare_ds);
+    u1(K_HARD, g_poly_uniforms.hard, fmt != 1 && fmt != 6);
+    u1(K_FILT, g_poly_uniforms.filt, t->big); samp_set(t->big, p->tex);
     {   const TexRepl *r = t->big && p->repl && p->repl->base ? p->repl : NULL; static const TexRepl *last;
-        if (r && (last != r || GS.u[K_TINT][0] != 1)) { last = r; qUniform4fv(U.tm, 3, r->tint); }
-        u1(K_TINT, U.tint, r != NULL); }
+        if (r && (last != r || GS.u[K_TINT][0] != 1)) { last = r; qUniform4fv(g_poly_uniforms.tm, 3, r->tint); }
+        u1(K_TINT, g_poly_uniforms.tint, r != NULL); }
     if ((g_tex_filter != TF_OFF && !g_compare_ds) || t->big) {   /* the texels this polygon covers, if within one tile */
         int s0 = p->v[0].s, s1 = s0, t0 = p->v[0].t, t1 = t0;
         for (int k = 1; k < p->nv; k++) { int a = p->v[k].s, b = p->v[k].t; if (a < s0) s0 = a; if (a > s1) s1 = a; if (b < t0) t0 = b; if (b > t1) t1 = b; }
@@ -2371,12 +1220,12 @@ static void picture(const Poly *p, CTex *t, int fmt) {   /* the picture the next
         int row = !one && t->big && p->repl && p->repl->mat == MAT_SKY && (p->tex >> 16 & 1) && t1 > t0 && FDIV(t0, TH) == FDIV(t1 - 1, TH);
         #undef FDIV
         if (row) { s0 = 0; s1 = TW; }
-        if (one || row) { g_strect[0] = s0; g_strect[1] = t0; g_strect[2] = s1; g_strect[3] = t1; qUniform4i(U.strect, s0, t0, s1, t1); }   /* (as the polygon's coordinates: wrapped after clamping) */
-        else { g_strect[2] = -1; g_strect[0] = 0; qUniform4i(U.strect, 0, 0, -1, -1); }
+        if (one || row) { g_strect[0] = s0; g_strect[1] = t0; g_strect[2] = s1; g_strect[3] = t1; qUniform4i(g_poly_uniforms.strect, s0, t0, s1, t1); }   /* (as the polygon's coordinates: wrapped after clamping) */
+        else { g_strect[2] = -1; g_strect[0] = 0; qUniform4i(g_poly_uniforms.strect, 0, 0, -1, -1); }
         /* one line of texels stretched over all of it (the top of the sky at the end, on the picture's border): that line
          * alone, as the DS draws it; it was mixed with the one beside it, there the picture's opposite side */
         static float rx = 0, ry = 0; float nx = !row && s0 == s1 ? (float)((s0 & ~15) + 8 - s0) : 0, ny = t0 == t1 ? (float)((t0 & ~15) + 8 - t0) : 0;
-        if (!g_raya_ok || nx != rx || ny != ry) { rx = nx; ry = ny; g_raya_ok = 1; qUniform2f(U.raya, rx, ry); }
+        if (!g_raya_ok || nx != rx || ny != ry) { rx = nx; ry = ny; g_raya_ok = 1; qUniform2f(g_poly_uniforms.raya, rx, ry); }
     }
 }
 /* ---- seams between tiles ----
@@ -2389,7 +1238,7 @@ static void picture(const Poly *p, CTex *t, int fmt) {   /* the picture the next
 typedef struct { int with, first, next; float to[4]; } Seam;   /* the polygon beside it; its corners in the buffer; the next of the same polygon */
 typedef struct { float w[4][3], n[3]; int i, nv; } Tile;
 static Seam *g_seam; static int g_nseam, g_seamcap, *g_seamof, g_seamofcap; static u8 *g_seamcut;   /* g_seamcut: this polygon's picture isn't read past its border */
-static Tile *g_tile; static int g_tilecap, *g_sidehash, *g_sidenext, g_sidecap;
+static Tile *g_tile; static int *g_sidehash, *g_sidenext;
 static float *g_jvtx; static int g_jcap, g_njvtx;
 static float dot3(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 static int seam_tile(const Poly *p, const GlFrame *f) {   /* a solid polygon with a picture that repeats both ways */
@@ -2484,7 +1333,7 @@ static int seam_find(const Poly *const *order, int n, const GlFrame *f) {
         if (!g_seamof || !g_seamcut || !g_tile || !g_sidenext || !g_sidehash) return 0;
         g_seamofcap = c;
     }
-    float m[12], eye[3]; cam_world(&g_scene_cam[f->slot], m, eye);
+    float m[12], eye[3]; gl3d_cam_world(&g_scene_cam[f->slot], m, eye);
     int nt = 0; memset(g_sidehash, -1, 4096 * sizeof *g_sidehash);
     for (int i = 0; i < n; i++) {
         const Poly *p = order[i]; g_seamof[i] = -1; g_seamcut[i] = 0;
@@ -2546,15 +1395,15 @@ static void seam_draw(const Poly *const *order, int i, CTex *own, const GlFrame 
         const Poly *q = order[g_seam[k].with]; int up = g_uploads; CTex *t = texture(q, f); if (g_uploads != up) GS.tex = 0xFFFFFFFFu;
         if (!t || !t->big) continue;
         if (!bound) {
-            bound = 1; qUniform4i(U.rect2, g_strect[0], g_strect[1], g_strect[2], g_strect[3]); qUniform2f(U.lado, (float)(8 << (p->tex >> 20 & 7)), (float)(8 << (p->tex >> 23 & 7)));
+            bound = 1; qUniform4i(g_poly_uniforms.rect2, g_strect[0], g_strect[1], g_strect[2], g_strect[3]); qUniform2f(g_poly_uniforms.lado, (float)(8 << (p->tex >> 20 & 7)), (float)(8 << (p->tex >> 23 & 7)));
             qActiveTexture(GL_TEXTURE0 + 10); qBindTexture(GL_TEXTURE_2D, own->id); qBindSampler(10, g_samp[(p->tex >> 18 & 1) + 1][(p->tex >> 19 & 1) + 1]); qActiveTexture(GL_TEXTURE0);
             qBindVertexArray(g_jvao); s_smask(0); s_dmask(0); s_cmask(15, 0); s_dfunc(GL_LEQUAL); s_sfunc(GL_ALWAYS, 0, 0x7F);
             s_blend(1); s_beq(GL_FUNC_ADD); s_bfunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
         }
-        picture(q, t, fmt); u1(K_FMT, U.fmt, q->tex >> 26 & 7);
-        qUniform2f(U.junta, log2f(2.0f * t->w / (8 << (q->tex >> 20 & 7))), log2f(2.0f * own->w / (8 << (p->tex >> 20 & 7))));
-        qUniform4fv(U.borde, 1, g_seam[k].to);
-        u1(K_PASS, U.pass, D_SEAM); g_draws++;
+        picture(q, t, fmt); u1(K_FMT, g_poly_uniforms.fmt, q->tex >> 26 & 7);
+        qUniform2f(g_poly_uniforms.junta, log2f(2.0f * t->w / (8 << (q->tex >> 20 & 7))), log2f(2.0f * own->w / (8 << (p->tex >> 20 & 7))));
+        qUniform4fv(g_poly_uniforms.borde, 1, g_seam[k].to);
+        u1(K_PASS, g_poly_uniforms.pass, D_SEAM); g_draws++;
         qDrawArrays(GL_TRIANGLE_FAN, g_seam[k].first, p->nv);
     }
     if (bound) { qBindVertexArray(g_vao); s_cmask(15, 15); s_blend(0); }
@@ -2587,37 +1436,30 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
         g_first = malloc(c); g_count = malloc(c); g_bendof = malloc(c); if (!g_first || !g_count || !g_bendof) goto out_fail;
         g_firstcap = n + 1024;
     }
-    round_find(order, n, f);
-    round_volumes(order, n, f);
+    gl3d_round(order, n, f);
     int nvtx = 0;
     for (int i = 0; i < n; i++) {
-        int c = 0; for (int b = g_bendof[i]; b >= 0; b = g_bend[b].next) c += RV;
+        int c = g_bendof[i] < 0 ? 0 : gl3d_round_count(i);
         g_first[i] = nvtx; nvtx += g_count[i] = c ? c : order[i]->nv;
     }
     if (nvtx * VTXF > g_vtxcap) { free(g_vtx); g_vtxcap = nvtx * VTXF + VTXF * 1024; g_vtx = malloc((size_t)g_vtxcap * 4); if (!g_vtx) { g_vtxcap = 0; goto out_fail; } }
     float *q = g_vtx;
-    shade_low(f);
     for (int i = 0; i < n; i++) {
-        if (g_bendof[i] >= 0) { for (int b = g_bendof[i]; b >= 0; b = g_bend[b].next) q = round_put(&g_bend[b], order[i], g_scene_cam[f->slot].p, q); continue; }
+        if (g_bendof[i] >= 0) {
+            q = gl3d_round_put(i, order[i], g_scene_cam[f->slot].p, q);
+            continue;
+        }
         Vtx vl[4]; const Vtx *vs = order[i]->v;
         if (f->ext > 0 && velo(order[i], f->ext, vl)) vs = vl;
-        for (int k = 0; k < order[i]->nv; k++) {
-            const Vtx *v = &vs[k];
-            *q++ = v->sx; *q++ = v->sy; *q++ = v->sz; *q++ = (float)v->w;
-            *q++ = (float)v->r; *q++ = (float)v->g; *q++ = (float)v->b; *q++ = (float)v->s; *q++ = (float)v->t;
-            *q++ = (float)v->x / 4096.0f; *q++ = (float)v->y / 4096.0f; *q++ = (float)v->w / 4096.0f;
-        }
+        for (int k = 0; k < order[i]->nv; k++) q = pack_vertex(q, &vs[k]);
     }
-    { static int dbg = -1; if (dbg < 0) dbg = getenv("PH_MODLOG") != NULL; if (dbg && g_pictures % 60 == 0) { int k = 0; for (int i = 0; i < g_nbend; i++) k += g_bend[i].back; fprintf(stderr, "[modelos] %d of %d polygons rounded, %d added\n", g_nbend - k, n, k); } }
     int seams = seam_find(order, n, f);
     qBindVertexArray(g_vao);
     qBindBuffer(GL_ARRAY_BUFFER, g_vbo);
     qBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nvtx * VTXF * 4, g_vtx, GL_STREAM_DRAW);
-    int sun = !g_compare_ds && f->ext <= 96 && g_sun_shadows && (g_game_ph || (g_sun_game && !dark_room(order, n, f))) && sun_pass(order, n, f);
+    int sun = !g_compare_ds && f->ext <= 96 && g_sun_shadows && gl3d_sun(order, n, f);
     { static int ge = -2; if (ge == -2) { const char *e = getenv("PH_GLOW"); ge = e ? atoi(e) : -1; if (ge >= 0) g_glow = ge; } }   /* (tests) */
-    int glow = !g_compare_ds && g_glow > 0 && glow_ready();
-
-    if (glow) wide_find(order, n);
+    int glow = !g_compare_ds && g_glow > 0 && gl3d_glow_ready(order, n);
 
     /* clear */
     qBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
@@ -2640,47 +1482,21 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
 
     /* the polygons, in the DS's order */
     qUseProgram(g_prog);
-    qUniform2f(U.size, (float)W, 192.0f);
-    qUniform1i(U.disp, (int)disp);
-    qUniform1i(U.ms, g_ns);
-    qUniform1i(U.aref, f->regs[0x340 - 0x300] & 31);
-    qUniform1i(U.S, S);
-    qUniform1i(U.tex, 0);
-    { GLint toon[32]; for (int i = 0; i < 32; i++) toon[i] = reg16(f, 0x380 + i * 2); qUniform1iv(U.toon, 32, toon); }
-    qUniform1i(U.light, 0);
-    qUniform1f(U.glowlo, 0.42f);
-    /* the effects worked out in the world (water, meadows, light): only with the game's camera known */
-    int fx = 0, lit = 0, wbuf = 0; float rim[2] = {0, 0};
-    if (!g_compare_ds && !g_game_ph && g_scene_cam[f->slot].ok) {
-        lit = g_new_light != 0 && f->ext <= 96;   /* (a half of a tall view: each would be lit by itself, with a step where they meet) */
-        fx = (g_living && fx_ready() ? 1 : 0) | (lit && sun ? 2 : 0); if ((fx & 1) && g_fxtex[2]) fx |= 4;
-        float m[12], eye[3], L[3] = {-0.66f, 1.0f, 0.38f}, l = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
-        for (int i = 0; i < 3; i++) L[i] /= l;
-        cam_world(&g_scene_cam[f->slot], m, eye);
-        qUseProgram(g_prog);
-        qUniform4fv(U.wm, 3, m); qUniform3fv(U.eye, 1, eye); qUniform3fv(U.sunw, 1, L); qUniform1f(U.time, (float)fmod(g_scene_cam[f->slot].t, 4096.0)); qUniform1i(U.out, g_scene_cam[f->slot].outdoors);
-        const float *c = g_scene_cam[f->slot].c; float vx = L[0] * c[0] + L[1] * c[3] + L[2] * c[6], vy = L[0] * c[1] + L[1] * c[4] + L[2] * c[7], vl = sqrtf(vx * vx + vy * vy);
-        if (vl > 0.05f) { rim[0] = vx / vl; rim[1] = -vy / vl; }
-        {   float uv[2][3] = {{0}}, mc[4] = {0}; const Poly *sea = fx & 1 ? sea_find(order, n, m, uv, mc) : NULL; CTex *st = NULL;
-            if (sea) { qActiveTexture(GL_TEXTURE0); st = texture(sea, f); }
-            if (st && st->big) { qActiveTexture(GL_TEXTURE0 + 9); qBindTexture(GL_TEXTURE_2D, st->id); qBindSampler(9, g_samp[(sea->tex >> 18 & 1) + 1][(sea->tex >> 19 & 1) + 1]); }
-            else mc[3] = 0;
-            qUniform3fv(U.maru, 1, uv[0]); qUniform3fv(U.marv, 1, uv[1]); qUniform4fv(U.marc, 1, mc); }
-        if (fx & 1) { qActiveTexture(GL_TEXTURE6); qBindTexture(GL_TEXTURE_2D, g_fxtex[0]); qActiveTexture(GL_TEXTURE7); qBindTexture(GL_TEXTURE_2D, g_fxtex[1]); qActiveTexture(GL_TEXTURE0 + 8); qBindTexture(GL_TEXTURE_2D, g_fxtex[2]); }
-    }
-    qUniform1i(U.propia, 10); qUniform1i(U.mar, 9); qUniform1i(U.suelo, 8); qUniform1i(U.agua, 6); qUniform1i(U.brotes, 7); qUniform1i(U.fx, 0);
-    if (sun) {   /* the shadow map, and how dark a shadow is */
-        static float dark = -1, bias = -1;
-        if (dark < 0) { const char *e = getenv("PH_SUNDARK"); dark = e ? (float)atof(e) : g_game_ph ? 0.55f : 0.64f; e = getenv("PH_SUNBIAS"); bias = e ? (float)atof(e) : g_game_ph ? 0.002f : 0.00025f; }
-        qActiveTexture(GL_TEXTURE5); qBindTexture(GL_TEXTURE_2D, g_stex);
-        qUniform1i(U.smap, 5); qUniform4fv(U.lm, 3, g_lm); qUniform1f(U.sdark, dark); qUniform1f(U.stex, 1.0f / SMAP); qUniform1f(U.sbias, bias);
-        qUniform1f(U.sreach, g_sun_game ? g_sun_reach : g_sun_reach_own);
-    }
+    qUniform2f(g_poly_uniforms.size, (float)W, 192.0f);
+    qUniform1i(g_poly_uniforms.disp, (int)disp);
+    qUniform1i(g_poly_uniforms.ms, g_ns);
+    qUniform1i(g_poly_uniforms.aref, f->regs[0x340 - 0x300] & 31);
+    qUniform1i(g_poly_uniforms.S, S);
+    { GLint toon[32]; for (int i = 0; i < 32; i++) toon[i] = reg16(f, 0x380 + i * 2); qUniform1iv(g_poly_uniforms.toon, 32, toon); }
+    qUniform1i(g_poly_uniforms.light, 0);
+    int lit = 0, wbuf = 0;
+    float rim[2] = {0, 0};
+    int fx = gl3d_world(order, n, f, sun, &lit, rim);
     qActiveTexture(GL_TEXTURE0);
     qEnable(GL_DEPTH_TEST); qEnable(GL_STENCIL_TEST);
     g_prev_mask = 0;
-    gs_reset(); g_raya_ok = 0; g_corta = 0; qUniform1i(U.corta, 0);
-    qUniform1i(U.sun, 0);
+    gs_reset(); g_raya_ok = 0; g_corta = 0; qUniform1i(g_poly_uniforms.corta, 0);
+    qUniform1i(g_poly_uniforms.sun, 0);
     for (int i = 0; i < n; i++) {
         const Poly *p = order[i];
         int alpha = (p->attr >> 16) & 31, mode = (p->attr >> 4) & 3, id = (p->attr >> 24) & 63;
@@ -2691,30 +1507,30 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
         /* (light and see-through things take no shadow: a glow, a beam or a haze is light itself, and what is behind a
          * see-through surface has had its own shadow already, so it was darkened twice. Playtest, the Tower: the glowing
          * light below the rim had the shadows of a pole and the rim across it. PH_SUNALL gives the old way) */
+        int perspective = persp(p);
         { static int all = -1; if (all < 0) all = getenv("PH_SUNALL") != NULL;
           int see = alpha != 31 || fmt == 1 || fmt == 6;
-          u1(K_SUN, U.sun, sun && persp(p) && (all || !see) ? (g_game_ph ? 1 : 2) : 0); }
-        int mat = p->repl && persp(p) && p->repl->mat != MAT_INSIDE ? p->repl->mat : 0;
-        u1(K_MAT, U.mat, mat); u1(K_FX, U.fx, persp(p) && mat != MAT_SKY ? fx : 0);
+          u1(K_SUN, g_poly_uniforms.sun, sun && perspective && (all || !see) ? (g_game_ph ? 1 : 2) : 0); }
+        int mat = p->repl && perspective && p->repl->mat != MAT_INSIDE ? p->repl->mat : 0;
+        u1(K_MAT, g_poly_uniforms.mat, mat); u1(K_FX, g_poly_uniforms.fx, perspective && mat != MAT_SKY ? fx : 0);
         if (p->wbuffer) wbuf = 1;
         int depth_eq = (p->attr >> 14) & 1;
         GLenum prim = wire ? GL_LINE_LOOP : GL_TRIANGLE_FAN;
-        u1(K_MODE, U.mode, mode); u1(K_ALPHA, U.alpha, alpha); u1(K_ID, U.polyid, id);
-        u1(K_WBUF, U.wbuf, p->wbuffer); u1(K_ZBIAS, U.zbias, depth_eq ? -0x200 : 0);
-        u1(K_NOFOG, U.nofog, (p->attr >> 15) & 1 ? 0 : 1);
+        u1(K_MODE, g_poly_uniforms.mode, mode); u1(K_ALPHA, g_poly_uniforms.alpha, alpha); u1(K_ID, g_poly_uniforms.polyid, id);
+        u1(K_WBUF, g_poly_uniforms.wbuf, p->wbuffer); u1(K_ZBIAS, g_poly_uniforms.zbias, depth_eq ? -0x200 : 0);
+        u1(K_NOFOG, g_poly_uniforms.nofog, (p->attr >> 15) & 1 ? 0 : 1);
         s_dfunc(depth_eq ? GL_LEQUAL : GL_LESS);
         /* texture */
-        CTex *t = NULL;
-        if (fmt) { int up = g_uploads; t = texture(p, f); if (g_uploads != up) GS.tex = 0xFFFFFFFFu; }   /* (an upload binds) */
+        CTex *t = fmt ? draw_texture(p, f) : NULL;
         if (fmt && !t) fmt = 0;
-        u1(K_FMT, U.fmt, fmt);
+        u1(K_FMT, g_poly_uniforms.fmt, fmt);
         if (t) {
             picture(p, t, fmt);
-            { int cut = seams && g_seamcut[i]; if (cut != g_corta) { g_corta = cut; qUniform1i(U.corta, cut); } }
+            { int cut = seams && g_seamcut[i]; if (cut != g_corta) { g_corta = cut; qUniform1i(g_poly_uniforms.corta, cut); } }
         }
         /* the polygon's edges (edge marking), inside positive, in DS pixels */
         if ((disp & 0x30) && g_count[i] >= RV) {   /* (a rounded polygon isn't inside its straight sides: marked whole, the outline is where the picture behind it differs) */
-            u1(K_NEDGE, U.nedge, 0); GS.yr_open = 0; qUniform2f(U.yr, 1e9f, -1e9f);
+            u1(K_NEDGE, g_poly_uniforms.nedge, 0); GS.yr_open = 0; qUniform2f(g_poly_uniforms.yr, 1e9f, -1e9f);
         } else if (disp & 0x30) {
             float area = 0, e[30];
             for (int k = 0; k < p->nv; k++) { const Vtx *a = &p->v[k], *b = &p->v[(k + 1) % p->nv]; area += a->sx * b->sy - b->sx * a->sy; }
@@ -2727,10 +1543,10 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
                 float sg = area > 0 ? 1.0f : -1.0f;
                 e[ne * 3] = A * sg / m; e[ne * 3 + 1] = B * sg / m; e[ne * 3 + 2] = C * sg / m; ne++;
             }
-            u1(K_NEDGE, U.nedge, ne);
-            if (ne) qUniform3fv(U.edge, ne, e);
-            GS.yr_open = 0; qUniform2f(U.yr, p->ymin, p->ymax);
-        } else { u1(K_NEDGE, U.nedge, 0); if (!GS.yr_open) { GS.yr_open = 1; qUniform2f(U.yr, -1e9f, 1e9f); } }
+            u1(K_NEDGE, g_poly_uniforms.nedge, ne);
+            if (ne) qUniform3fv(g_poly_uniforms.edge, ne, e);
+            GS.yr_open = 0; qUniform2f(g_poly_uniforms.yr, p->ymin, p->ymax);
+        } else { u1(K_NEDGE, g_poly_uniforms.nedge, 0); if (!GS.yr_open) { GS.yr_open = 1; qUniform2f(g_poly_uniforms.yr, -1e9f, 1e9f); } }
 
         if (is_mask) {   /* marks the stencil where it fails the depth test */
             if (!g_prev_mask) { s_smask(0x80); qClearStencil(0); qClear(GL_STENCIL_BUFFER_BIT); }
@@ -2792,9 +1608,9 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
                 float bx0 = 1e9f, bx1 = -1e9f;
                 for (int k = 0; k < p->nv; k++) { if (p->v[k].sx < bx0) bx0 = p->v[k].sx; if (p->v[k].sx > bx1) bx1 = p->v[k].sx; }
                 float bw = bx1 - bx0, bh = p->ymax - p->ymin;
-                float on = (bw <= 40 && bh <= 40 && bw * bh <= 1200 && !wide(p)) ? 1.0f : 0.0f;
+                float on = (bw <= 40 && bh <= 40 && bw * bh <= 1200 && !gl3d_wide(p)) ? 1.0f : 0.0f;
                 if (!fmt && alpha > 27 && mode == 0 && p->v[0].r == 31 && p->v[0].g == 31 && p->v[0].b == 31) on = 0;   /* (Link's white silhouette in the dark isn't a light: its glow washed out his eyes) */
-                if (on != GS.glowon) { GS.glowon = on; qUniform1f(U.glowon, on); }
+                if (on != GS.glowon) { GS.glowon = on; qUniform1f(g_poly_uniforms.glowon, on); }
                 s_gmask(1);
             }
             draw(p, i, D_ATTR, prim);
@@ -2809,21 +1625,19 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
     qDisable(GL_DEPTH_TEST); qDisable(GL_STENCIL_TEST); qDisable(GL_BLEND);
     qColorMask(1, 1, 1, 1);
     int slot = f->slot == 2 ? 2 : f->slot & 1;
-    int ao = lit && ao_pass(f, PW, PH, S, wbuf);
+    GLuint ao = lit ? gl3d_ao(f, PW, PH, S, wbuf) : 0;
     { static int de = -2; if (de == -2) { const char *e = getenv("PH_DOF"); de = e ? atoi(e) : -1; } if (de >= 0) { g_dof = de != 0; if (de == 2) g_cine_now = 1; } }   /* (tests; 2: as if a cutscene) */
-    int dof = g_dof && g_cine_now && dof_ready();
-    GLuint out1 = dof ? g_dfbo : g_ofbo[slot];   /* (with the focus: the finished picture goes to its buffer first, see dof_pass) */
-    qBindFramebuffer(GL_FRAMEBUFFER, glow ? g_gfbo[0] : out1);   /* (with the glow: a picture between, see glow_pass) */
+    int dof = g_dof && g_cine_now && gl3d_dof_ready();
+    qBindFramebuffer(GL_FRAMEBUFFER, gl3d_post_target(g_ofbo[slot], glow, dof));
     qViewport(0, 0, PW, PH);
     qUseProgram(g_post);
     qActiveTexture(GL_TEXTURE0); qBindTexture(GL_TEXTURE_2D_MULTISAMPLE, g_t0);
     qActiveTexture(GL_TEXTURE1); qBindTexture(GL_TEXTURE_2D_MULTISAMPLE, g_t1);
     qActiveTexture(GL_TEXTURE2); qBindTexture(GL_TEXTURE_2D_MULTISAMPLE, g_tz);
     qActiveTexture(GL_TEXTURE0);
-    qUniform1i(P.c0, 0); qUniform1i(P.c1, 1); qUniform1i(P.z, 2);
-    qUniform1i(P.ao, 3); qUniform1i(P.aoon, ao);
+    qUniform1i(P.aoon, ao != 0);
     if (ao) {
-        qActiveTexture(GL_TEXTURE3); qBindTexture(GL_TEXTURE_2D, g_aotex[1]); qActiveTexture(GL_TEXTURE0);
+        qActiveTexture(GL_TEXTURE3); qBindTexture(GL_TEXTURE_2D, ao); qActiveTexture(GL_TEXTURE0);
         qUniform1i(P.wb, wbuf); qUniform4f(P.lens, g_scene_cam[f->slot].p[0], g_scene_cam[f->slot].p[5], g_scene_cam[f->slot].p[10], g_scene_cam[f->slot].p[14]); qUniform2f(P.ldir, rim[0], rim[1]);
     }
     qUniform1i(P.ns, g_ns); qUniform1i(P.fino, !g_compare_ds); qUniform1i(P.S, S); qUniform1i(P.disp, (int)disp); qUniform1i(P.cid, cid);
@@ -2834,8 +1648,7 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
       u32 fc = reg32(f, 0x358); float c[4] = {fc & 31, (fc >> 5) & 31, (fc >> 10) & 31, (fc >> 16) & 31}; qUniform4fv(P.fogc, 1, c);
       qUniform1i(P.fogshift, (disp >> 8) & 15); qUniform1i(P.fogofs, reg16(f, 0x35C) & 0x7FFF); }
     qDrawArrays(GL_TRIANGLES, 0, 3);
-    if (glow) glow_pass(out1, PW, PH, S);
-    if (dof) dof_pass(g_ofbo[slot], PW, PH, S);
+    gl3d_finish(g_ofbo[slot], glow, dof, PW, PH, S);
 
     /* back to the CPU: row y of the picture is row y of the DS's screen */
     g_opic[slot].w = PW; g_opic[slot].h = PH; g_opic[slot].S = S; g_opic[slot].ext = f->ext; g_opic[slot].frame = g_frames;
@@ -2853,6 +1666,7 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
         if (err != GL_NO_ERROR) { char why[64]; snprintf(why, sizeof why, "OpenGL error %04x", err); fail(why); }
     }
     qBindFramebuffer(GL_FRAMEBUFFER, 0);
+    g_show_dirty = 1;
     perf_add(PF_GL_READ, host_seconds() - t_read);
     {   static int on = -1, k; static long up, dr; if (on < 0) on = getenv("PH_HDPROF") != NULL;
         if (on) { up += g_uploads; dr += g_draws; if (++k == 50) { fprintf(stderr, "[gl3d] per frame: %ld draws, %.1f texture uploads, %d cached; filter %.1f ms for %d textures in 50 frames\n", dr / 50, up / 50.0, g_ncached, g_tf_ms, g_tf_n); k = 0; up = dr = 0; g_tf_ms = 0; g_tf_n = 0; } }
@@ -2860,6 +1674,7 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
     if (before && before != g_ctx) SDL_GL_MakeCurrent(bwin, before);
     return g_state == 1 ? (did_read ? 1 : 2) : 0;   /* 2: drawn, kept on the card only */
 out_fail:
+    g_show_dirty = 1;
     if (before && before != g_ctx) SDL_GL_MakeCurrent(bwin, before);
     return 0;
 }
@@ -2876,488 +1691,5 @@ int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
     w.readback = 0;
     if (!gl3d_draw(order, n, &w)) g_opic[f->slot == 2 ? 2 : f->slot & 1].S = 0;
     return 2;
-}
-/* ================================================================ the window
- * See gpu3d_poly.h (glshow_*). Pictures are textures with row 0 at the top; the
- * window is addressed in pixels from its top-left corner. */
-static int g_show;                 /* the window is drawn here */
-static char g_show_err[160];
-static GLuint g_qprog, g_cprog, g_svao;
-static struct { GLint dst, screen, src, mode, alpha, color, tex; } Q;
-static struct { GLint hd, full, lo, mk, bl, S, ov, ovon, wt, wton; } C;
-static GLuint g_wttex; static u32 *g_wt; static int g_wton, g_wtnew, g_wtw;   /* how much of the 2D is laid over the 3D, where part of it is see-through (ui2d.c) */
-enum { NSLOT = 8 };
-static struct { GLuint id; int w, h; } g_st[NSLOT];
-static int g_ow, g_oh;
-static GLuint g_ctex, g_cfbo, g_lotex, g_mktex, g_bltex, g_ovtex;
-static const u32 *g_ov, *g_ovlo; static const u8 *g_ovmk; static u64 g_ovframe = ~0ull; static int g_ovw, g_ovh, g_ovtw, g_ovth, g_ovlive; static u32 g_ovver = ~0u, g_ovup = ~0u;   /* g_ov: to send; g_ovlive: the card's copy is this 2D's */
-static int g_cw_, g_ch_, g_low, g_cS; static u64 g_cframe = ~0ull;
-
-static const char *k_quad_vs =
-    "#version 330 core\n"
-    "uniform vec4 u_dst, u_src; uniform vec2 u_screen;\n"
-    "out vec2 v_uv;\n"
-    "void main() {\n"
-    "  vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1);\n"
-    "  vec2 p = u_dst.xy + c * u_dst.zw;\n"
-    "  v_uv = u_src.xy + c * u_src.zw;\n"
-    "  gl_Position = vec4(p.x / u_screen.x * 2.0 - 1.0, 1.0 - p.y / u_screen.y * 2.0, 0.0, 1.0);\n"
-    "}\n";
-static const char *k_quad_fs =
-    "#version 330 core\n"
-    "uniform sampler2D u_tex; uniform int u_mode; uniform float u_alpha; uniform vec4 u_color;\n"
-    "in vec2 v_uv; out vec4 o;\n"
-    "void main() {\n"
-    "  if (u_mode == 3) { o = u_color; return; }\n"
-    "  vec4 c = texture(u_tex, v_uv);\n"
-    "  if (u_mode == 0) o = vec4(c.rgb, 1.0);\n"
-    "  else if (u_mode == 1) o = vec4(c.rgb, c.a * u_alpha);\n"
-    "  else o = c * u_alpha;\n"
-    "}\n";
-/* gpu2d.c hd_band, per pixel of the high-resolution picture: the 2D picture where
- * the 3D layer isn't on top, else the 3D colour, blended and brightened as the 2D
- * engine would (5-bit arithmetic, the same steps) */
-static const char *k_comp_fs =
-    "#version 330 core\n"
-    "uniform sampler2D u_hd, u_full, u_lo, u_mk, u_bl, u_ov, u_wt; uniform int u_S, u_ovon, u_wton;\n"
-    "out vec4 o;\n"
-    "vec3 bright(vec3 c, int ev, bool up) { float k = float(min(ev, 16)) / 16.0; return up ? c + (31.0 - c) * k : c - c * k; }\n"
-    "void main() {\n"
-    "  ivec2 p = ivec2(gl_FragCoord.xy), q = p / u_S;\n"
-    "  ivec4 mk = ivec4(texelFetch(u_mk, q, 0) * 255.0 + 0.5);\n"
-    "  if (mk.r == 0 && u_ovon != 0) {\n"   /* the 2D filter: its picture over the 3D under this 2D (else the 2D as it was) */
-    "    ivec4 t = ivec4(texelFetch(u_hd, p, 0) * 255.0 + 0.5); int h = t.r | (t.g << 8);\n"
-    "    vec3 base = (h & 0x8000) != 0 ? texelFetch(u_full, p, 0).rgb : texelFetch(u_lo, q, 0).rgb;\n"
-    "    vec4 v = texture(u_ov, (vec2(p) + 0.5) / vec2(textureSize(u_lo, 0) * u_S));\n"
-    "    if (u_wton != 0) v.a *= texelFetch(u_wt, q, 0).r;\n"
-    "    o = vec4(mix(base, v.rgb, v.a), 1.0); return;\n"
-    "  }\n"
-    "  if (mk.r == 0) { o = vec4(texelFetch(u_lo, q, 0).rgb, 1.0); return; }\n"
-    "  ivec4 bl = ivec4(texelFetch(u_bl, q, 0) * 255.0 + 0.5);\n"
-    "  int below = bl.r | (bl.g << 8);\n"
-    "  vec3 b3 = vec3(float(below & 31), float((below >> 5) & 31), float((below >> 10) & 31));\n"
-    "  ivec4 t = ivec4(texelFetch(u_hd, p, 0) * 255.0 + 0.5);\n"
-    "  int h = t.r | (t.g << 8), a = t.b, k = mk.r;\n"
-    "  vec3 c = texelFetch(u_full, p, 0).rgb * 31.0;\n"
-    "  if ((h & 0x8000) == 0) c = b3;\n"
-    "  else if (k == 2 || (k == 1 && a < 31 && a > 0)) { if (a < 31) c = (c * float(a + 1) + b3 * float(31 - a)) / 32.0; }\n"
-    "  else if (k == 3) c = min((c * float(mk.b) + b3 * float(mk.a)) / 16.0, 31.0);\n"
-    "  if (mk.g != 0) c = bright(c, mk.g & 31, (mk.g & 0x20) != 0);\n"
-    "  if (bl.a == 1) c = bright(c, bl.b, true);\n"
-    "  else if (bl.a == 2) c = bright(c, bl.b, false);\n"
-    "  o = vec4(c / 31.0, 1.0);\n"
-    "  if (u_ovon != 0) { vec4 v = texture(u_ov, (vec2(p) + 0.5) / vec2(textureSize(u_lo, 0) * u_S)); if (u_wton != 0) v.a *= texelFetch(u_wt, q, 0).r; o.rgb = mix(o.rgb, v.rgb, v.a); }\n"   /* (the smooth outline of the 2D beside reaches in) */
-    "}\n";
-
-/* ---------------------------------------------------------------- screen filters (Settings > Display)
- * The window is drawn into a picture of its own size, then onto the window through one pass: edge smoothing (an
- * FXAA-style blend along edges at the window's pixels; the DS's own pixel steps are the 2D and texture filters'
- * work), DS screen colours, and a screen look over the DS pixel grid (scanlines, an LCD grid or a CRT's lines, mask,
- * glow and darker corners). Written for the port. All off by default; the graphics card's
- * window only (Compatible shows none). The grid comes from the frontend (glshow_post_grid): where the game's picture
- * starts and how many window pixels a DS pixel is, so the lines follow the DS's 192 rows however the picture is sized. */
-int g_screen_fx, g_screen_fx_k = 75, g_ds_colors, g_edge_aa;   /* look 0 off / 1 scanlines / 2 LCD grid / 3 CRT; strength %; 0/1; 0/1 */
-static GLuint g_pprog, g_ptex, g_pfbo; static int g_ptw, g_pth, g_pon, g_pdone;
-static struct { GLint src, size, fx, k, aa, ds, grid, st; } SF;
-static float g_grid[3] = {0, 0, 4};
-void glshow_post_grid(float ox, float oy, float pitch) { g_grid[0] = ox; g_grid[1] = oy; g_grid[2] = pitch > 0.5f ? pitch : 4; }
-static const char *k_screen_fs =
-    "#version 330 core\n"
-    "uniform sampler2D u_src; uniform vec2 u_size; uniform int u_fx, u_aa, u_ds; uniform float u_k, u_st; uniform vec3 u_grid;\n"
-    "out vec4 o;\n"
-    "vec3 at(vec2 p) { return texture(u_src, p / u_size).rgb; }\n"
-    "float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }\n"
-    /* edge smoothing: where the contrast round a pixel is high, blend along the edge's direction (the direction from the
-     * diagonal neighbours' lightness, the blend kept inside the neighbourhood's range so text and thin lines hold) */
-    "vec3 smoothed(vec2 p) {\n"
-    "  vec3 c = at(p); float l = lum(c), t = u_st;\n"
-    "  float n = lum(at(p + vec2(0, t))), s = lum(at(p - vec2(0, t))), e = lum(at(p + vec2(t, 0))), w = lum(at(p - vec2(t, 0)));\n"
-    "  float lo = min(l, min(min(n, s), min(e, w))), hi = max(l, max(max(n, s), max(e, w)));\n"
-    "  if (hi - lo < max(0.05, hi * 0.125)) return c;\n"
-    "  float nw = lum(at(p + vec2(-t, t))), ne = lum(at(p + vec2(t, t))), sw = lum(at(p + vec2(-t, -t))), se = lum(at(p + vec2(t, -t)));\n"
-    "  vec2 d = vec2((sw + se) - (nw + ne), (nw + sw) - (ne + se));\n"
-    "  float r = 1.0 / (min(abs(d.x), abs(d.y)) + max((nw + ne + sw + se) * 0.03, 0.008));\n"
-    "  d = clamp(d * r, vec2(-6.0), vec2(6.0)) * t;\n"
-    "  vec3 a = 0.5 * (at(p - d / 6.0) + at(p + d / 6.0));\n"
-    "  vec3 b = 0.5 * a + 0.25 * (at(p - d * 0.5) + at(p + d * 0.5));\n"
-    "  float lb = lum(b);\n"
-    "  return (lb < lo || lb > hi) ? a : b;\n"
-    "}\n"
-    /* the DS's screen: its colours in light (gamma 2.2) mixed a little into each other and the range narrowed (a
-     * backlit TN screen of 2004-08: duller reds and greens, greyer blacks, whites not quite white), shown again at a
-     * flatter gamma. An approximation by eye, not a measured profile. */
-    "vec3 ds(vec3 c) {\n"
-    "  vec3 l = pow(c, vec3(2.2));\n"
-    "  l = mat3(0.86, 0.04, 0.02,  0.10, 0.86, 0.08,  0.04, 0.10, 0.90) * l;\n"
-    "  vec3 o = pow(clamp(l, 0.0, 1.0), vec3(1.0 / 2.15));\n"
-    "  o = mix(vec3(dot(o, vec3(0.299, 0.587, 0.114))), o, 0.88);\n"   /* a little less saturated */
-    "  return 0.025 + 0.95 * o;\n"
-    "}\n"
-    "void main() {\n"
-    "  vec2 p = gl_FragCoord.xy;\n"
-    "  vec3 c = u_aa != 0 ? smoothed(p) : at(p);\n"
-    "  if (u_ds != 0) c = ds(c);\n"
-    "  if (u_fx != 0) {\n"
-    "    float pitch = u_grid.z, k = u_k * clamp((pitch - 1.5) / 1.5, 0.0, 1.0);\n"   /* (fades out where a DS pixel is under 3 window pixels) */
-    "    vec2 g = (vec2(p.x, u_size.y - p.y) - u_grid.xy) / pitch;\n"   /* DS pixels from the picture's top-left */
-    "    vec2 f = fract(g);\n"
-    "    if (u_fx == 2) {\n"   /* LCD grid: thin dark lines between the DS's pixels, both ways */
-    "      vec2 e = min(f, 1.0 - f) * pitch;\n"
-    "      float lw = max(0.7, pitch * 0.11), m = smoothstep(0.0, lw, min(e.x, e.y));\n"
-    "      c *= mix(1.0, 0.45 + 0.55 * m, k) * (1.0 + 0.10 * k);\n"
-    "    } else {\n"   /* scanlines: each DS row bright in the middle, dark at its edges */
-    "      float s = max(sin(3.14159265 * f.y), 0.0);\n"
-    "      float kl = k * (u_fx == 3 ? 0.85 : 0.9), line = mix(1.0, 0.18 + 0.82 * sqrt(s), kl), mean = 1.0 - kl * 0.1035;\n"
-    "      vec3 lit = c;\n"
-    "      if (u_fx == 3) {\n"   /* CRT: a little glow of the neighbouring light, an aperture-grille mask, darker corners */
-    "        vec3 glow = (at(p + vec2(2, 0)) + at(p - vec2(2, 0)) + at(p + vec2(0, 2)) + at(p - vec2(0, 2))) * 0.25;\n"
-    "        lit = c + max(glow - 0.35, 0.0) * 0.35 * k;\n"
-    "        int i = int(mod(p.x, 3.0));\n"
-    "        vec3 mask = i == 0 ? vec3(1.0, 0.72, 0.72) : i == 1 ? vec3(0.72, 1.0, 0.72) : vec3(0.72, 0.72, 1.0);\n"
-    "        lit *= mix(vec3(1.0), mask, 0.55 * k) / (1.0 - 0.55 * k * 0.1867);\n"
-    "        vec2 q = p / u_size - 0.5;\n"
-    "        lit *= 1.0 - 0.35 * k * pow(clamp(length(q * vec2(1.0, 1.25)) * 1.25, 0.0, 1.0), 3.0);\n"
-    "      }\n"
-    "      c = lit * line / mean;\n"
-    "    }\n"
-    "  }\n"
-    "  o = vec4(clamp(c, 0.0, 1.0), 1.0);\n"
-    "}\n";
-static void tex_params_post(void);
-static int post_wanted(void) { return g_pprog && (g_screen_fx || g_ds_colors || g_edge_aa); }
-/* the window's own picture, while a filter is on (size kept with the window) */
-static void post_target(void) {
-    { static int te = 0; if (!te) { te = 1; const char *e = getenv("PH_SCREENFX");   /* (tests: look,colours,smoothing,strength) */
-        if (e) { int v[4] = {0, 0, 0, 75}; sscanf(e, "%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3]); g_screen_fx = v[0] & 3; g_ds_colors = v[1]; g_edge_aa = v[2]; g_screen_fx_k = v[3] < 25 ? 25 : v[3] > 100 ? 100 : v[3]; } } }
-    if (!post_wanted()) { g_pon = 0; return; }
-    static int fail_w = -1, fail_h = -1;
-    if (g_ow == fail_w && g_oh == fail_h) { g_pon = 0; return; }   /* (that size failed: the plain window, no retry each frame) */
-    if (!g_ptex || g_ptw != g_ow || g_pth != g_oh) {
-        if (!g_ptex) { qGenTextures(1, &g_ptex); qGenFramebuffers(1, &g_pfbo); }
-        qActiveTexture(GL_TEXTURE0);
-        qBindTexture(GL_TEXTURE_2D, g_ptex);
-        qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_ow, g_oh, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
-        tex_params_post();
-        qBindFramebuffer(GL_FRAMEBUFFER, g_pfbo);
-        qFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_ptex, 0);
-        if (qCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            qBindFramebuffer(GL_FRAMEBUFFER, 0); g_pon = 0; g_ptw = 0;
-            if (g_ow > 0 && g_oh > 0) fprintf(stderr, "[show] no screen filters at %dx%d (the card took no picture that size)\n", g_ow, g_oh);
-            fail_w = g_ow; fail_h = g_oh; return;
-        }
-        g_ptw = g_ow; g_pth = g_oh;
-    }
-    g_pon = 1;
-}
-/* the picture through the filters onto the window (once a frame: before it is read or shown) */
-static void post_finish(void) {
-    if (!g_pon || g_pdone) return;
-    g_pdone = 1;
-    qBindFramebuffer(GL_FRAMEBUFFER, 0);
-    qViewport(0, 0, g_ow, g_oh);
-    qDisable(GL_BLEND); qDisable(GL_DEPTH_TEST); qDisable(GL_STENCIL_TEST); qDisable(GL_SCISSOR_TEST);
-    qColorMask(1, 1, 1, 1);
-    qBindVertexArray(g_svao);
-    qUseProgram(g_pprog);
-    qActiveTexture(GL_TEXTURE0);
-    qBindTexture(GL_TEXTURE_2D, g_ptex);
-    qUniform1i(SF.src, 0);
-    qUniform2f(SF.size, (float)g_ow, (float)g_oh);
-    qUniform1i(SF.fx, g_screen_fx & 3);
-    qUniform1f(SF.k, (float)(g_screen_fx_k < 10 ? 10 : g_screen_fx_k > 100 ? 100 : g_screen_fx_k) / 100.0f);
-    qUniform1i(SF.aa, g_edge_aa != 0);
-    qUniform1f(SF.st, 1.0f);   /* (the step in window pixels: wider steps speckle text and don't round the DS's own pixel steps) */
-    qUniform1i(SF.ds, g_ds_colors != 0);
-    qUniform3fv(SF.grid, 1, g_grid);
-    qDrawArrays(GL_TRIANGLES, 0, 3);
-    qColorMask(1, 1, 1, 0);
-}
-
-int glshow_active(void) { return g_show; }
-const char *glshow_error(void) { return g_show_err; }
-int glshow_start(void *sdl_window) {
-    SDL_Window *w = sdl_window;
-    static int env = -2; if (env == -2) { const char *e = getenv("PH_GLSHOW"); env = e ? atoi(e) : -1; }
-    if (env == 0) { snprintf(g_show_err, sizeof g_show_err, "switched off (PH_GLSHOW=0)"); return 0; }
-    SDL_GL_ResetAttributes();
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
-    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
-    SDL_GLContext c = SDL_GL_CreateContext(w);
-    SDL_GL_ResetAttributes();
-    if (!c) { snprintf(g_show_err, sizeof g_show_err, "no OpenGL 3.3 (%s)", SDL_GetError()); return 0; }
-    SDL_GL_MakeCurrent(w, c);
-    if (!load_funcs()) { snprintf(g_show_err, sizeof g_show_err, "OpenGL is missing %s", g_missing); SDL_GL_DeleteContext(c); return 0; }
-    g_qprog = link(k_quad_vs, k_quad_fs);
-    g_cprog = link(k_post_vs, k_comp_fs);
-    if (!g_qprog || !g_cprog) { snprintf(g_show_err, sizeof g_show_err, "the window's shaders didn't compile"); SDL_GL_DeleteContext(c); return 0; }
-    g_pprog = link(k_post_vs, k_screen_fs);   /* (the screen filters: none without it) */
-    if (g_pprog) {
-#define L(f) SF.f = qGetUniformLocation(g_pprog, "u_" #f);
-        L(src) L(size) L(fx) L(k) L(aa) L(ds) L(grid) L(st)
-#undef L
-    } else fprintf(stderr, "[show] the screen filters' shader didn't compile: no screen filters\n");
-#define L(f) Q.f = qGetUniformLocation(g_qprog, "u_" #f);
-    L(dst) L(screen) L(src) L(mode) L(alpha) L(color) L(tex)
-#undef L
-#define L(f) C.f = qGetUniformLocation(g_cprog, "u_" #f);
-    L(hd) L(full) L(lo) L(mk) L(bl) L(S) L(ov) L(ovon) L(wt) L(wton)
-#undef L
-    qGenVertexArrays(1, &g_svao);
-    SDL_GL_SetSwapInterval(0);   /* (the frame loop paces itself) */
-    g_swin = w; g_sctx = c; g_show = 1;
-    fprintf(stderr, "[show] the window is drawn with OpenGL: %s, %s\n", (const char *)qGetString(GL_RENDERER), (const char *)qGetString(GL_VERSION));
-    return 1;
-}
-/* the state every draw here relies on (the 3D renderer leaves its own behind) */
-static void show_state(void) {
-    qBindFramebuffer(GL_FRAMEBUFFER, g_pon ? g_pfbo : 0);
-    qViewport(0, 0, g_ow, g_oh);
-    qDisable(GL_DEPTH_TEST); qDisable(GL_STENCIL_TEST); qDisable(GL_SCISSOR_TEST); qDisable(GL_CULL_FACE); qDisable(GL_MULTISAMPLE);
-    qColorMask(1, 1, 1, 0); qDepthMask(0);
-    qBindVertexArray(g_svao);
-    qUseProgram(g_qprog);
-    qActiveTexture(GL_TEXTURE0);
-    qUniform1i(Q.tex, 0);
-    qUniform2f(Q.screen, (float)g_ow, (float)g_oh);
-    qBlendEquation(GL_FUNC_ADD);
-}
-void glshow_begin(int ow, int oh) {
-    g_ow = ow; g_oh = oh;
-    post_target(); g_pdone = 0;
-    show_state();
-    qDisable(GL_BLEND);
-    qColorMask(1, 1, 1, 1);
-    qClearColor(0, 0, 0, 1);
-    qClear(GL_COLOR_BUFFER_BIT);
-    qColorMask(1, 1, 1, 0);   /* (the window stays opaque whatever the pictures' alpha: some desktops show through it) */
-}
-static void tex_params_post(void) {
-    qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-}
-static void tex_params(int smooth) {
-    qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, smooth ? GL_LINEAR : GL_NEAREST);
-    qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, smooth ? GL_LINEAR : GL_NEAREST);
-    qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-}
-int glshow_texture(int slot, int w, int h) {
-    if (slot < 0 || slot >= NSLOT) return 0;
-    if (g_st[slot].id && g_st[slot].w == w && g_st[slot].h == h) return 0;
-    if (!g_st[slot].id) qGenTextures(1, &g_st[slot].id);
-    qActiveTexture(GL_TEXTURE0);
-    qBindTexture(GL_TEXTURE_2D, g_st[slot].id);
-    qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
-    tex_params(1);
-    g_st[slot].w = w; g_st[slot].h = h;
-    return 1;
-}
-void glshow_upload(int slot, int x, int y, int w, int h, const u32 *argb, int stride) {
-    if (slot < 0 || slot >= NSLOT || !g_st[slot].id || w <= 0 || h <= 0) return;
-    qActiveTexture(GL_TEXTURE0);
-    qBindTexture(GL_TEXTURE_2D, g_st[slot].id);
-    qPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    qPixelStorei(GL_UNPACK_ROW_LENGTH, stride);
-    qTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_BGRA, GL_UNSIGNED_BYTE, argb);
-    qPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-}
-static void quad(GLuint tex, int tw, int th, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh, int blend, int alpha, int smooth) {
-    show_state();
-    qBindTexture(GL_TEXTURE_2D, tex);
-    qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, smooth ? GL_LINEAR : GL_NEAREST);
-    qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, smooth ? GL_LINEAR : GL_NEAREST);
-    if (blend == 0) qDisable(GL_BLEND);
-    else {
-        qEnable(GL_BLEND);
-        if (blend == 1) qBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-        else qBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    }
-    qUniform1i(Q.mode, blend);
-    qUniform1f(Q.alpha, (float)alpha / 255.0f);
-    qUniform4f(Q.dst, dx, dy, dw, dh);
-    qUniform4f(Q.src, sx / tw, sy / th, sw / tw, sh / th);
-    qDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-}
-void glshow_draw(int slot, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh, int blend, int alpha, int smooth) {
-    if (slot < 0 || slot >= NSLOT || !g_st[slot].id) return;
-    quad(g_st[slot].id, g_st[slot].w, g_st[slot].h, sx, sy, sw, sh, dx, dy, dw, dh, blend, alpha, smooth);
-}
-void glshow_fill(float x, float y, float w, float h, u32 argb) {
-    show_state();
-    float a = (float)(argb >> 24) / 255.0f;
-    if (a >= 0.999f) qDisable(GL_BLEND);
-    else { qEnable(GL_BLEND); qBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA); }
-    qUniform1i(Q.mode, 3);
-    qUniform4f(Q.color, (float)((argb >> 16) & 255) / 255.0f, (float)((argb >> 8) & 255) / 255.0f, (float)(argb & 255) / 255.0f, a);
-    qUniform4f(Q.dst, x, y, w, h);
-    qDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-}
-void glshow_present(void) { post_finish(); SDL_GL_SwapWindow(g_swin); }
-int glshow_read(u32 *argb, int w, int h) {
-    if (!g_show || w != g_ow || h != g_oh) return 0;
-    post_finish();
-    qBindFramebuffer(GL_FRAMEBUFFER, 0);
-    qReadBuffer(GL_BACK);
-    qPixelStorei(GL_PACK_ALIGNMENT, 4);
-    qReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_BYTE, argb);
-    for (int y = 0; y < h / 2; y++)   /* (the window's rows run bottom-up) */
-        for (int x = 0; x < w; x++) { u32 t = argb[y * w + x]; argb[y * w + x] = argb[(h - 1 - y) * w + x]; argb[(h - 1 - y) * w + x] = t; }
-    for (int i = 0; i < w * h; i++) argb[i] |= 0xFF000000u;
-    return 1;
-}
-
-/* a DS-size helper texture for the composition (RGBA8, nearest) */
-static void small_tex(GLuint *id, int unit, int w, int h, int realloc, GLenum fmt, const void *px) {
-    qActiveTexture(GL_TEXTURE0 + (GLenum)unit);
-    if (!*id) { qGenTextures(1, id); realloc = 1; }
-    qBindTexture(GL_TEXTURE_2D, *id);
-    qPixelStorei(GL_UNPACK_ALIGNMENT, 4); qPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-    if (realloc) { qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, fmt, GL_UNSIGNED_BYTE, px); tex_params(0); }
-    else qTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, fmt, GL_UNSIGNED_BYTE, px);
-}
-/* The 2D filter (Settings > Display > 2D filter, single.c): the 2D where the 3D isn't on top (the
- * notes' kind 0) enlarged by the HD filter to this picture's scale and laid over it, edges blended
- * into the 3D under them. Worked out here from the composition's own inputs, so the 2D engine's
- * code (gpu2d.c, part of the save states' fixed core) is unchanged. NULL when off, or with "all
- * but the HUD" while playing (then this picture holds the field HUD). */
-const u32 *single_hd2d(const u32 *src, int w, int h, int k, int hud, int *k_out, u32 *version);
-int gs_mode(void);
-int ui2d_see_through(u32 *src, const u32 *lo, int W, u32 *wt);   /* ui2d.c */
-static void glshow_hd_overlay(const u32 *ov, int w, int h, u32 version);
-static void hd2d_overlay(const u32 *lo, const u8 *mk, int W, int S) {
-    extern int g_hd2d; int tf_active(void);
-    static u32 *src; static int cap;
-    const u32 *ov = NULL; int k = 0; u32 ver = 0; g_wton = 0;
-    if (((g_hd2d && !g_compare_ds) || tf_active()) && S >= 2) {
-        if (W * 192 > cap) { free(src); free(g_wt); src = malloc((size_t)W * 192 * 4); g_wt = malloc((size_t)W * 192 * 4); cap = src && g_wt ? W * 192 : 0; }
-        if (src) {
-            for (int i = 0; i < W * 192; i++) src[i] = mk[i * 4] ? 0 : (lo[i] | 0xFF000000u);
-            int see = g_hd2d && !g_compare_ds && !(g_hd2d == 2 && gs_mode() == 2) ? ui2d_see_through(src, lo, W, g_wt) : 0;
-            extern u32 *g_tf_wt; extern int g_tf_wtw; g_tf_wt = see ? g_wt : NULL; g_tf_wtw = W;
-            ov = single_hd2d(src, W, 192, S, gs_mode() == 2, &k, &ver); g_tf_wt = NULL;
-            g_wton = g_wtnew = see && ov;
-        }
-    }
-    glshow_hd_overlay(ov, ov ? W * k : 0, ov ? 192 * k : 0, ver);
-}
-static void glshow_hd_overlay(const u32 *ov, int w, int h, u32 version) { g_ov = ov; g_ovlive = ov != NULL; if (ov) { g_ovw = w; g_ovh = h; g_ovver = version; } }
-/* THE TALL VIEW (single.c, "stitched"): the two screens' pictures, drawn in turn, one over the other in the composition's
- * own texture. `half` (0 top) is copied from output picture `slot`; 1 when both are there. */
-static int g_stk, g_stkw, g_stkh; static u64 g_stkframe;   /* which halves, their size, when */
-int glshow_hd_stack(int half, int slot, int ds_w, int *w, int *h) {
-    slot &= 1;
-    if (!g_show || g_state != 1) return 0;
-    if (g_frames - g_stkframe > 6) g_stk = 0;
-    if (half >= 0) {
-        int S = g_opic[slot].S, PW = g_opic[slot].w, PH = g_opic[slot].h;
-        if (S < 2 || PW != ds_w * S) { g_stk = 0; return 0; }
-        if (!g_ctex) { qGenTextures(1, &g_ctex); qGenFramebuffers(1, &g_cfbo); }
-        if (g_cw_ != PW || g_ch_ != PH * 2) {
-            qActiveTexture(GL_TEXTURE0); qBindTexture(GL_TEXTURE_2D, g_ctex);
-            qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, PW, PH * 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL); tex_params(1);
-            qBindFramebuffer(GL_FRAMEBUFFER, g_cfbo); qFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_ctex, 0);
-            g_stk = 0; g_cw_ = 0;
-            if (qCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { qBindFramebuffer(GL_FRAMEBUFFER, 0); return 0; }
-            g_cw_ = PW; g_ch_ = PH * 2;
-        }
-        if (g_stkw != PW || g_stkh != PH) { g_stk = 0; g_stkw = PW; g_stkh = PH; }
-        qDisable(GL_SCISSOR_TEST); qColorMask(1, 1, 1, 1);
-        qBindFramebuffer(GL_READ_FRAMEBUFFER, g_ofbo[slot]); qReadBuffer(GL_COLOR_ATTACHMENT1);
-        qBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_cfbo);
-        qBlitFramebuffer(0, 0, PW, PH, 0, half ? PH : 0, PW, half ? PH * 2 : PH, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        qReadBuffer(GL_COLOR_ATTACHMENT0);
-        qBindFramebuffer(GL_FRAMEBUFFER, 0);
-        g_stk |= half ? 2 : 1; g_stkframe = g_frames;
-    }
-    if (g_stk != 3) return 0;
-    *w = g_stkw; *h = g_stkh * 2;
-    return 1;
-}
-int glshow_hd_compose(int slot, const u32 *lo, int W, int ext, const u8 *mk, const u8 *bl, int *w, int *h, int *scale) {
-    slot = slot == 2 ? 2 : slot & 1;
-    if (g_stk && g_frames - g_stkframe <= 1) return 0;   /* (the frontend's pictures in between would draw over the tall view) */
-    g_stk = 0;
-    if (!g_show || g_state != 1) { if (getenv("PH_GLDBG")) fprintf(stderr, "[show] hd: show %d state %d\n", g_show, g_state); return 0; }
-    int S = g_opic[slot].S;
-    if (S < 2 || g_opic[slot].w != W * S || g_opic[slot].ext != ext) {
-        if (getenv("PH_GLDBG")) fprintf(stderr, "[show] hd slot %d: S %d w %d (want %d) ext %d (want %d) age %d\n", slot, S, g_opic[slot].w, W * S, g_opic[slot].ext, ext, (int)(g_frames - g_opic[slot].frame));
-        return 0;
-    }
-    double t0 = host_seconds();
-    int PW = W * S, PH = 192 * S;
-    if (!g_ctex || g_cw_ != PW || g_ch_ != PH) {
-        if (!g_ctex) { qGenTextures(1, &g_ctex); qGenFramebuffers(1, &g_cfbo); }
-        qActiveTexture(GL_TEXTURE0);
-        qBindTexture(GL_TEXTURE_2D, g_ctex);
-        qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, PW, PH, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-        tex_params(1);
-        qBindFramebuffer(GL_FRAMEBUFFER, g_cfbo);
-        qFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_ctex, 0);
-        if (qCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { g_cw_ = 0; return 0; }
-        g_cw_ = PW; g_ch_ = PH;
-    }
-    if (lo != g_ovlo || mk != g_ovmk || g_frames != g_ovframe) { hd2d_overlay(lo, mk, W, S); g_ovlo = lo; g_ovmk = mk; g_ovframe = g_frames; }   /* (once per composition: the pictures in between reuse it) */
-    int re = g_low != W;
-    small_tex(&g_lotex, 1, W, 192, re, GL_BGRA, lo);
-    small_tex(&g_mktex, 2, W, 192, re, GL_RGBA, mk);
-    small_tex(&g_bltex, 3, W, 192, re, GL_RGBA, bl);
-    g_low = W;
-    qBindFramebuffer(GL_FRAMEBUFFER, g_cfbo);
-    qViewport(0, 0, PW, PH);
-    qDisable(GL_DEPTH_TEST); qDisable(GL_STENCIL_TEST); qDisable(GL_SCISSOR_TEST); qDisable(GL_CULL_FACE); qDisable(GL_BLEND);
-    qColorMask(1, 1, 1, 1);
-    qBindVertexArray(g_svao);
-    qUseProgram(g_cprog);
-    qActiveTexture(GL_TEXTURE0); qBindTexture(GL_TEXTURE_2D, g_otex[slot]);
-    qActiveTexture(GL_TEXTURE6); qBindTexture(GL_TEXTURE_2D, g_ofull[slot]); qActiveTexture(GL_TEXTURE0);
-    qUniform1i(C.hd, 0); qUniform1i(C.full, 6); qUniform1i(C.lo, 1); qUniform1i(C.mk, 2); qUniform1i(C.bl, 3); qUniform1i(C.S, S);
-    if (g_ov) {   /* the 2D filter's picture (glshow_hd_overlay), sent again only when it changed */
-        qActiveTexture(GL_TEXTURE4);
-        if (!g_ovtex) qGenTextures(1, &g_ovtex);
-        qBindTexture(GL_TEXTURE_2D, g_ovtex);
-        qPixelStorei(GL_UNPACK_ALIGNMENT, 4); qPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-        if (g_ovtw != g_ovw || g_ovth != g_ovh) {
-            qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_ovw, g_ovh, 0, GL_BGRA, GL_UNSIGNED_BYTE, g_ov);
-            qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-            g_ovtw = g_ovw; g_ovth = g_ovh; g_ovup = g_ovver;
-        } else if (g_ovup != g_ovver) { qTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, g_ovw, g_ovh, GL_BGRA, GL_UNSIGNED_BYTE, g_ov); g_ovup = g_ovver; }
-        g_ov = NULL;   /* (sent: the pictures in between use the card's copy; the memory may go) */
-    } else if (g_ovlive) { qActiveTexture(GL_TEXTURE4); qBindTexture(GL_TEXTURE_2D, g_ovtex); }
-    if (g_wton && g_wtnew) { small_tex(&g_wttex, 5, W, 192, g_wtw != W, GL_RGBA, g_wt); g_wtw = W; g_wtnew = 0; }
-    else if (g_wton) { qActiveTexture(GL_TEXTURE5); qBindTexture(GL_TEXTURE_2D, g_wttex); }
-    qUniform1i(C.wt, 5); qUniform1i(C.wton, g_wton);
-    qUniform1i(C.ov, 4); qUniform1i(C.ovon, g_ovlive);
-    qDrawArrays(GL_TRIANGLES, 0, 3);
-    qBindFramebuffer(GL_FRAMEBUFFER, 0);
-    qActiveTexture(GL_TEXTURE0);
-    g_cframe = g_frames; g_cS = S;
-    *w = PW; *h = PH; *scale = S;
-    perf_add(PF_HDPIC, host_seconds() - t0);
-    return 1;
-}
-void glshow_hd_draw(float dx, float dy, float dw, float dh, int smooth) {
-    if (!g_ctex || !g_cw_) return;
-    quad(g_ctex, g_cw_, g_ch_, 0, 0, (float)g_cw_, (float)g_ch_, dx, dy, dw, dh, 0, 255, smooth);
-}
-const u32 *glshow_hd_pixels(int *w, int *h) {
-    static u32 *buf; static size_t cap;
-    if (!g_show || !g_ctex || !g_cw_) return NULL;
-    size_t n = (size_t)g_cw_ * g_ch_;
-    if (n > cap) { free(buf); buf = malloc(n * 4); cap = buf ? n : 0; if (!buf) return NULL; }
-    qBindFramebuffer(GL_FRAMEBUFFER, g_cfbo);
-    qReadBuffer(GL_COLOR_ATTACHMENT0);
-    qPixelStorei(GL_PACK_ALIGNMENT, 4);
-    qReadPixels(0, 0, g_cw_, g_ch_, GL_BGRA, GL_UNSIGNED_BYTE, buf);
-    qBindFramebuffer(GL_FRAMEBUFFER, 0);
-    *w = g_cw_; *h = g_ch_;
-    return buf;
 }
 #endif

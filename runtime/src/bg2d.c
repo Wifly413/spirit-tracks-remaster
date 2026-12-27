@@ -33,12 +33,17 @@ static void *reader(void *a) {
         u8 *b = malloc((size_t)m->len + 1), *q = NULL; int w = 0, h = 0, n = 0; u32 *px = NULL;
         if (b && !fseek(f, (long)m->off, SEEK_SET) && fread(b, 1, m->len, f) == m->len) q = stbi_load_from_memory(b, (int)m->len, &w, &h, &n, 4);
         free(b);
+        int solid = 1;
         if (q && w == m->w * 32 && h == m->h * 32 && (px = malloc((size_t)w * h * 4)))
-            for (int i = 0; i < w * h; i++) px[i] = (u32)q[i * 4 + 3] << 24 | (u32)q[i * 4] << 16 | (u32)q[i * 4 + 1] << 8 | q[i * 4 + 2];
+            for (int i = 0; i < w * h; i++) {
+                u32 a = q[i * 4 + 3];
+                if (a != 255) solid = 0;
+                px[i] = a << 24 | (u32)q[i * 4] << 16 | (u32)q[i * 4 + 1] << 8 | q[i * 4 + 2];
+            }
         free(q);
         pthread_mutex_lock(&g_mx);
-        m->px = px; m->solid = n == 3; if (px) g_bytes += (size_t)w * h * 4;
-        m->state = px ? 2 : 3; g_gen++;
+        m->px = px; m->solid = solid; if (px) g_bytes += (size_t)w * h * 4;
+        __atomic_store_n(&m->state, px ? 2 : 3, __ATOMIC_RELEASE); g_gen++;
         pthread_mutex_unlock(&g_mx);
     }
     return NULL;
@@ -62,6 +67,7 @@ static void pack_open(void) {
             for (u32 i = 0; i < ni && ok; i++) { g_img[i].cell = c; c += g_img[i].w * g_img[i].h; }
             for (int i = 0; i < (int)ne && ok; i++) { int a, x, y; ent_at(i, &a, &x, &y); if (a >= (int)ni || x >= g_img[a].w || y >= g_img[a].h) ok = 0; else g_img[a].cell[y * g_img[a].w + x] = ent_hash(i); }
         }
+        if (!ok) { if (g_img) free(g_img[0].cell); free(g_img); free(g_ent); g_img = NULL; g_ent = NULL; }
         free(raw);
     }
     if (!ok) { fclose(f); return; }
@@ -172,14 +178,18 @@ static void line_art(Table *t, int slot) {
     t->hd = t->w * t->h;
 }
 static void forget(void) { g_snap[0].n[0] = g_snap[0].n[1] = g_snap[1].n[0] = g_snap[1].n[1] = 0; }
+static u64 g_bg_tick;
 void bg2d_snapshot(void) {
     if (!g_hd2d || g_compare_ds) { forget(); return; }
     if (g_nimg < 0) pack_open();
     if (g_nimg <= 0) return;
+    g_bg_tick++;
     if (g_ncell > NCELL * 3 / 4) { memset(g_cell, 0, sizeof g_cell); memset(g_tab, 0, sizeof g_tab); g_ncell = 0; forget(); }
-    if (g_bytes > (size_t)160 << 20) {
+    if (__atomic_load_n(&g_bytes, __ATOMIC_RELAXED) > (size_t)160 << 20) {
         pthread_mutex_lock(&g_mx);
-        for (int i = 0; i < g_nimg; i++) if (g_img[i].state == 2 && g_img[i].used + 120 < g_frames) { g_bytes -= (size_t)g_img[i].w * g_img[i].h * 4096; free(g_img[i].px); g_img[i].px = NULL; g_img[i].state = 0; }
+        if (g_bytes > (size_t)160 << 20) {
+            for (int i = 0; i < g_nimg; i++) if (g_img[i].state == 2 && g_img[i].used + 120 < g_bg_tick) { g_bytes -= (size_t)g_img[i].w * g_img[i].h * 4096; free(g_img[i].px); g_img[i].px = NULL; __atomic_store_n(&g_img[i].state, 0, __ATOMIC_RELEASE); }
+        }
         pthread_mutex_unlock(&g_mx);
     }
     const Snap *P = &g_snap[g_cur]; g_cur ^= 1; Snap *S = &g_snap[g_cur];
@@ -202,7 +212,14 @@ void bg2d_snapshot(void) {
                 if (!t->hd) line_art(t, e * 8 + bg * 2 + (t == &g_tab[e][bg][1]));
             }
             S->l[e][S->n[e]++] = (Lay){b, t, bg};
-            if (t->hd && t->r[0].img < g_nimg) for (int i = 0; i < w * h; i++) if (t->r[i].img >= 0) { S->pic[e] = 1; Img *m = &g_img[t->r[i].img]; m->used = g_frames; if (!m->state) { m->state = 1; ask = 1; } }
+            if (t->hd && t->r[0].img < g_nimg) for (int i = 0; i < w * h; i++) if (t->r[i].img >= 0) {
+                S->pic[e] = 1; Img *m = &g_img[t->r[i].img]; m->used = g_bg_tick;
+                if (__atomic_load_n(&m->state, __ATOMIC_ACQUIRE) == 0) {
+                    pthread_mutex_lock(&g_mx);
+                    if (m->state == 0) { __atomic_store_n(&m->state, 1, __ATOMIC_RELEASE); ask = 1; }
+                    pthread_mutex_unlock(&g_mx);
+                }
+            }
         }
     }
     if (ask) { pthread_mutex_lock(&g_mx); pthread_cond_signal(&g_cv); pthread_mutex_unlock(&g_mx); }
@@ -211,7 +228,7 @@ void bg2d_snapshot(void) {
 /* ---------------------------------------------------------------- drawn over a picture */
 static const u32 *g_src; static int g_sw, g_cx, g_cy, g_cw, g_ch, g_clear;
 static const Snap *g_s; static int g_e, g_layers;   /* g_layers: the ones the picture holds */
-static inline int ready(const Ref *r) { return r->img >= 0 && (r->img < g_nimg ? g_img[r->img].state == 2 : g_s->pic[g_e]); }   /* its HD picture can be drawn (one not read yet: as if it had none) */
+static inline int ready(const Ref *r) { return r->img >= 0 && (r->img < g_nimg ? __atomic_load_n(&g_img[r->img].state, __ATOMIC_ACQUIRE) == 2 : g_s->pic[g_e]); }   /* its HD picture can be drawn (one not read yet: as if it had none) */
 static inline u16 to15(u32 c) { return (u16)(((c >> 19) & 31) | ((c >> 11) & 31) << 5 | ((c >> 3) & 31) << 10); }
 /* the cell a layer shows at a DS pixel, and the pixel in it; NULL outside the layer */
 static inline const Ref *ref_at(const Lay *l, int x, int y, int *px, int *py) {
@@ -285,23 +302,36 @@ int bg2d_prepare(const u32 *src, int sw, int cx, int cy, int cw, int ch, u32 *si
 }
 static inline u32 over(u32 c, u32 o) {
     u32 a = c >> 24; if (a == 255) return c; if (!a) return o;
-    u32 oa = o >> 24, na = a + oa * (255 - a) / 255, wo = na - a;
+    u32 oa = o >> 24;
+    if (oa == 255) {
+        u32 ia = 255 - a;
+        u32 r = (((c >> 16) & 255) * a + ((o >> 16) & 255) * ia + 128) * 257 >> 16;
+        u32 g = (((c >> 8) & 255) * a + ((o >> 8) & 255) * ia + 128) * 257 >> 16;
+        u32 b = ((c & 255) * a + (o & 255) * ia + 128) * 257 >> 16;
+        return 0xFF000000u | (r << 16) | (g << 8) | b;
+    }
+    u32 na = a + oa * (255 - a) / 255, wo = na - a;
     return na << 24 | ((((c >> 16) & 255) * a + ((o >> 16) & 255) * wo) / na) << 16 | ((((c >> 8) & 255) * a + ((o >> 8) & 255) * wo) / na) << 8 | (((c & 255) * a + (o & 255) * wo) / na);
 }
 static inline u32 mix4(const Img *m, int u, int v) {   /* the HD picture at u, v (its pixels, 1/256ths), bilinear */
     int W = m->w * 32, H = m->h * 32, x = u >> 8, y = v >> 8, fx = u & 255, fy = v & 255;
+    if (!fx && !fy) {
+        if (x < 0) x = 0; else if (x >= W) x = W - 1;
+        if (y < 0) y = 0; else if (y >= H) y = H - 1;
+        return m->px[(size_t)y * W + x];
+    }
     int x1 = x + 1 < W ? x + 1 : W - 1, y1 = y + 1 < H ? y + 1 : H - 1; if (x < 0) x = 0; if (y < 0) y = 0; if (x >= W) x = W - 1; if (y >= H) y = H - 1;
     u32 p[4] = {m->px[y * W + x], m->px[y * W + x1], m->px[y1 * W + x], m->px[y1 * W + x1]};
     u32 w[4] = {(u32)((256 - fx) * (256 - fy)), (u32)(fx * (256 - fy)), (u32)((256 - fx) * fy), (u32)(fx * fy)};
-    if (m->solid) {
+    if (m->solid || ((p[0] & p[1] & p[2] & p[3]) >> 24) == 255) {
         u32 r = 32768, g = 32768, b = 32768;
         for (int i = 0; i < 4; i++) { r += w[i] * ((p[i] >> 16) & 255); g += w[i] * ((p[i] >> 8) & 255); b += w[i] * (p[i] & 255); }
         return 0xFF000000u | (r >> 16) << 16 | (g >> 16) << 8 | b >> 16;
     }
-    u64 a = 0, r = 0, g = 0, b = 0;
-    for (int i = 0; i < 4; i++) { u64 q = (u64)w[i] * (p[i] >> 24); a += q; r += q * ((p[i] >> 16) & 255); g += q * ((p[i] >> 8) & 255); b += q * (p[i] & 255); }
+    u32 a = 0, r = 0, g = 0, b = 0;
+    for (int i = 0; i < 4; i++) { u32 q = w[i] * (p[i] >> 24); a += q; r += q * ((p[i] >> 16) & 255); g += q * ((p[i] >> 8) & 255); b += q * (p[i] & 255); }
     if (a < 65536) return 0;
-    return (u32)((a + 32768) >> 16) << 24 | (u32)((r + a / 2) / a) << 16 | (u32)((g + a / 2) / a) << 8 | (u32)((b + a / 2) / a);
+    return ((a + 32768) >> 16) << 24 | ((r + a / 2) / a) << 16 | ((g + a / 2) / a) << 8 | ((b + a / 2) / a);
 }
 typedef struct { u32 *dst; int k; const u16 *own; u8 *done; } Job;
 static void band(void *ctx, int n, int of) {
@@ -324,6 +354,20 @@ static void band(void *ctx, int n, int of) {
         #define C8(q) ({ u16 q_ = (q); 0xFF000000u | (u32)((q_ & 31) * 255 / 31) << 16 | (u32)(((q_ >> 5) & 31) * 255 / 31) << 8 | (u32)(((q_ >> 10) & 31) * 255 / 31); })
         u32 flat = below >= 0 ? C8(at_col(&A, below)) : !g_clear || fx == 1 ? C8(g_s->back[g_e]) : 0;   /* under the first layer, where it has no picture */
         int bhd = below >= 0 && ready(r[below]);
+        if (hd && !bhd && !fringe && !fx && !F->mm && k == 4 && !L[top].b.kind) {
+            const Img *m = &g_img[r[top]->img];
+            int mw = m->w * 32, sx0 = (r[top]->cx * 8 + px[top]) * 4, sy0 = (r[top]->cy * 8 + py[top]) * 4;
+            if (m->solid) {
+                for (int yy = 0; yy < 4; yy++) memcpy(&d0[yy * W], &m->px[(size_t)(sy0 + yy) * mw + sx0], 16);
+            } else {
+                for (int yy = 0; yy < 4; yy++) {
+                    const u32 *sp = &m->px[(size_t)(sy0 + yy) * mw + sx0];
+                    u32 *dp = &d0[yy * W];
+                    for (int xx = 0; xx < 4; xx++) dp[xx] = over(sp[xx], flat);
+                }
+            }
+            continue;
+        }
         for (int yy = 0; yy < k; yy++) for (int xx = 0; xx < k; xx++) {
             u32 *d = &d0[yy * W + xx], o = *d;
             #define HD(i) ({ const BgInfo *b_ = &L[i].b; const Img *m_ = &g_img[r[i]->img]; int u_, v_; \

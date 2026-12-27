@@ -205,6 +205,14 @@ static void cap_write(int k, s32 val) {
     }
 }
 
+static inline s16 spu_limit(s64 v) {
+    /* Bit-exact up to 0x7000 (87.5% full scale); smooth soft knee above to avoid harsh digital clipping. */
+    const s64 k = 28672;
+    if (v > k) { s64 e = v - k; return (s16)(k + (e * 4095) / (e + 4095)); }
+    if (v < -k) { s64 e = -v - k; return (s16)(-(k + (e * 4095) / (e + 4095))); }
+    return (s16)v;
+}
+
 static void mix_one(void) {
     s32 lev[16];
     for (int i = 0; i < 16; i++) {
@@ -254,12 +262,8 @@ static void mix_one(void) {
     s32 mv = g_soundcnt & 0x7F; if (mv == 127) mv = 128;
     if (!(g_soundcnt & 0x8000)) mv = 0;
     outl = (outl * mv) >> 7; outr = (outr * mv) >> 7;
-    if (outl > 0x7FFF) outl = 0x7FFF;
-    if (outl < -0x8000) outl = -0x8000;
-    if (outr > 0x7FFF) outr = 0x7FFF;
-    if (outr < -0x8000) outr = -0x8000;
-    g_ring[g_ring_w % RING][0] = (s16)outl;
-    g_ring[g_ring_w % RING][1] = (s16)outr;
+    g_ring[g_ring_w % RING][0] = spu_limit(outl);
+    g_ring[g_ring_w % RING][1] = spu_limit(outr);
     g_ring_w++;
     if (g_ring_w - g_ring_r > RING) g_ring_r = g_ring_w - RING;   /* nobody is draining: drop oldest */
     g_spu_samples++;

@@ -213,33 +213,106 @@ static int g_volume = 100, g_mute_bg = 0, g_prompt_mode = 0, g_deadzone = 22, g_
 static void prompts_apply(void);
 static void settings_apply(void);
 
+static int g_audio_rate = 48000;
+static int g_audio_fade_in;
 static void audio_init(void) {
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) { LOG(0, "audio: %s\n", SDL_GetError()); return; }
     SDL_AudioSpec want = {0}, have;
-    want.freq = 32728;          /* the DS mixer rate (33.513982 MHz / 1024); SDL resamples */
+    want.freq = 48000;          /* native host rate; we resample cleanly from 32728.5 Hz with dynamic rate control */
     want.format = AUDIO_S16SYS;
     want.channels = 2;
     want.samples = 512;
     g_audio = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
     if (!g_audio) { LOG(0, "audio: %s\n", SDL_GetError()); return; }
+    g_audio_rate = have.freq > 0 ? have.freq : 48000;
+    g_audio_fade_in = 192;
     SDL_PauseAudioDevice(g_audio, 0);
 }
 
-/* Move this frame's samples to the device. Video pacing is the master clock;
- * the queue is kept between ~1 and ~4 frames deep by dropping samples when it
- * runs long (e.g. after a stall) so latency stays low. */
+/* Move this frame's samples to the device with Dynamic Rate Control (DRC) linear
+ * resampling from the DS mixer rate (33.513982 MHz / 1024 = 32728.5 Hz) to the
+ * host rate. Keeps queue depth steady around ~40 ms without dropping frames mid-wave
+ * or starving the device on 60/120/144 Hz monitors. */
 static void audio_pump(void) {
     static s16 buf[8192 * 2];
+    static s16 out[16384 * 2];
+    static s16 prev[2];
+    static double phase;
+    static float gain = 1.0f;
+    static int was_silent = 1;
     int n = spu_take(buf, 8192);
     { void clips_audio(const s16 *, int); clips_audio(buf, n); }   /* (a clip's export keeps the sound) */
-    if (!g_audio || g_mute || g_fast || clips_fast() || (g_mute_bg && g_focus_lost)) return;
-    u32 queued = SDL_GetQueuedAudioSize(g_audio) / 4;
-    if (queued > 547 * 4) return;
-    if (g_volume < 100) {   /* the settings menu's volume (a curve: half way sounds half as loud) */
-        float k = (g_volume / 100.0f) * (g_volume / 100.0f);
-        for (int i = 0; i < n * 2; i++) buf[i] = (s16)(buf[i] * k);
+    int silent = !g_audio || g_mute || g_fast || clips_fast() || (g_mute_bg && g_focus_lost);
+    if (silent || n <= 0) {
+        if (silent && !was_silent && g_audio) {
+            /* brief fade-out tail to avoid a click when muting / entering fast-forward */
+            s16 tail[128 * 2];
+            for (int i = 0; i < 128; i++) {
+                float k = (1.0f - (float)i / 128.0f) * gain;
+                tail[i * 2] = (s16)(prev[0] * k);
+                tail[i * 2 + 1] = (s16)(prev[1] * k);
+            }
+            SDL_QueueAudio(g_audio, tail, sizeof tail);
+            prev[0] = prev[1] = 0;
+            g_audio_fade_in = 192;
+        }
+        was_silent = silent ? 1 : was_silent;
+        return;
     }
-    SDL_QueueAudio(g_audio, buf, (u32)n * 4);
+    was_silent = 0;
+    u32 queued = SDL_GetQueuedAudioSize(g_audio) / 4;
+    const u32 target = (u32)(g_audio_rate / 25);        /* ~40 ms target buffer (~2.4 frames) */
+    const u32 max_q  = (u32)(g_audio_rate / 6);         /* ~166 ms emergency ceiling (after OS pause) */
+    if (queued > max_q) {
+        SDL_ClearQueuedAudio(g_audio);
+        queued = 0;
+        g_audio_fade_in = 192;
+    }
+    if (queued < 256) {
+        /* prime ~30 ms of silence when starting from empty (boot / Esc menu / state load) so
+         * the hardware callback has comfortable headroom before the next frame arrives */
+        static s16 zbuf[2048 * 2];
+        u32 pad = (u32)(g_audio_rate * 3 / 100);
+        if (pad > 2048) pad = 2048;
+        SDL_QueueAudio(g_audio, zbuf, pad * 4);
+        queued += pad;
+        g_audio_fade_in = 192;
+    }
+    /* DRC: gently steer queue depth toward target (<= +-0.5% pitch adjustment, inaudible) */
+    double err = ((double)target - (double)queued) / (double)target;
+    if (err < -1.0) err = -1.0; else if (err > 1.0) err = 1.0;
+    const double ds_rate = 33513982.0 / 1024.0;
+    double step = (ds_rate / (double)g_audio_rate) * (1.0 - 0.005 * err);
+    float want_gain = g_volume >= 100 ? 1.0f : (g_volume / 100.0f) * (g_volume / 100.0f);
+    int out_n = 0;
+    double pos = phase;
+    while (pos < (double)n && out_n < 16384) {
+        int idx = (int)pos;
+        double frac = pos - (double)idx;
+        s32 l0 = idx == 0 ? prev[0] : buf[(idx - 1) * 2];
+        s32 r0 = idx == 0 ? prev[1] : buf[(idx - 1) * 2 + 1];
+        s32 l1 = buf[idx * 2];
+        s32 r1 = buf[idx * 2 + 1];
+        double l = (double)l0 + ((double)l1 - (double)l0) * frac;
+        double r = (double)r0 + ((double)r1 - (double)r0) * frac;
+        gain += (want_gain - gain) * 0.04f;
+        float k = gain;
+        if (g_audio_fade_in > 0) {
+            k *= (float)(192 - g_audio_fade_in) / 192.0f;
+            g_audio_fade_in--;
+        }
+        s32 il = (s32)lrint(l * k), ir = (s32)lrint(r * k);
+        if (il > 32767) il = 32767; else if (il < -32768) il = -32768;
+        if (ir > 32767) ir = 32767; else if (ir < -32768) ir = -32768;
+        out[out_n * 2] = (s16)il;
+        out[out_n * 2 + 1] = (s16)ir;
+        out_n++;
+        pos += step;
+    }
+    phase = pos - (double)n;
+    prev[0] = buf[(n - 1) * 2];
+    prev[1] = buf[(n - 1) * 2 + 1];
+    if (out_n > 0) SDL_QueueAudio(g_audio, out, (u32)out_n * 4);
 }
 
 /* ---- game controllers ---- */
@@ -336,10 +409,13 @@ static void stick(SDL_GameController *p, SDL_GameControllerAxis ax, SDL_GameCont
 
 /* debug: PH_VPAD="A@100-110,LX=0.8@200-300,..." drives an SDL virtual controller,
  * so the controller path can be exercised without hardware. */
+typedef struct { u8 is_axis; int id; Sint16 val; long a0, a1; } VPadEv;
 static SDL_Joystick *g_vjoy;
+static VPadEv g_vpad_ev[64]; static int g_vpad_n;
 static void vpad_init(void) {
     { const char *l = getenv("PH_NSLAYOUT"); if (l) { g_ns_layout = atoi(l); padbind_set_ns_layout(g_ns_layout); } }   /* (tests: the Switch pad layout) */
-    if (!getenv("PH_VPAD")) return;
+    const char *spec = getenv("PH_VPAD");
+    if (!spec) return;
     int idx;
     unsigned vid = 0, pid = 0;   /* PH_VPAD_ID=057e:2009: a pad with those USB ids (a Switch Pro Controller), for its type */
     const char *id = getenv("PH_VPAD_ID");
@@ -351,25 +427,31 @@ static void vpad_init(void) {
     } else idx = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, SDL_CONTROLLER_AXIS_MAX, SDL_CONTROLLER_BUTTON_MAX, 0);
     if (idx < 0) { LOG(0, "vpad: %s\n", SDL_GetError()); return; }
     g_vjoy = SDL_JoystickOpen(idx);
-}
-static void vpad_drive(void) {
-    const char *spec = getenv("PH_VPAD");
-    if (!g_vjoy || !spec) return;
-    for (int a = 0; a < SDL_CONTROLLER_AXIS_MAX; a++) SDL_JoystickSetVirtualAxis(g_vjoy, a, 0);
-    for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; b++) SDL_JoystickSetVirtualButton(g_vjoy, b, 0);
+    if (!g_vjoy) return;
     char buf[1024]; snprintf(buf, sizeof buf, "%s", spec);
-    for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) {
-        char name[16]; float v = 1; long a0, a1;
+    g_vpad_n = 0;
+    for (char *t = strtok(buf, ","); t && g_vpad_n < 64; t = strtok(NULL, ",")) {
+        char name[16]; float v = 1.0f; long a0, a1;
         if (sscanf(t, "%15[^=@]=%f@%ld-%ld", name, &v, &a0, &a1) != 4 && sscanf(t, "%15[^@]@%ld-%ld", name, &a0, &a1) != 3) continue;
-        if ((long)g_frames < a0 || (long)g_frames > a1) continue;
+        if (v < -1.0f) v = -1.0f; else if (v > 1.0f) v = 1.0f;
         SDL_GameControllerAxis ax = SDL_GameControllerGetAxisFromString(!strcmp(name, "LX") ? "leftx" : !strcmp(name, "LY") ? "lefty" :
                                     !strcmp(name, "RX") ? "rightx" : !strcmp(name, "RY") ? "righty" : !strcmp(name, "LT") ? "lefttrigger" :
                                     !strcmp(name, "RT") ? "righttrigger" : "-");
-        if (ax != SDL_CONTROLLER_AXIS_INVALID) { SDL_JoystickSetVirtualAxis(g_vjoy, ax, (Sint16)(v * 32767)); continue; }
+        if (ax != SDL_CONTROLLER_AXIS_INVALID) { g_vpad_ev[g_vpad_n++] = (VPadEv){1, (int)ax, (Sint16)lrintf(v * 32767.0f), a0, a1}; continue; }
         SDL_GameControllerButton b = SDL_GameControllerGetButtonFromString(!strcmp(name, "A") ? "a" : !strcmp(name, "B") ? "b" :
                                      !strcmp(name, "X") ? "x" : !strcmp(name, "Y") ? "y" : !strcmp(name, "START") ? "start" :
                                      !strcmp(name, "LB") ? "leftshoulder" : !strcmp(name, "RB") ? "rightshoulder" : "-");
-        if (b != SDL_CONTROLLER_BUTTON_INVALID) SDL_JoystickSetVirtualButton(g_vjoy, b, 1);
+        if (b != SDL_CONTROLLER_BUTTON_INVALID) g_vpad_ev[g_vpad_n++] = (VPadEv){0, (int)b, 1, a0, a1};
+    }
+}
+static void vpad_drive(void) {
+    if (!g_vjoy) return;
+    for (int a = 0; a < SDL_CONTROLLER_AXIS_MAX; a++) SDL_JoystickSetVirtualAxis(g_vjoy, a, 0);
+    for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; b++) SDL_JoystickSetVirtualButton(g_vjoy, b, 0);
+    for (int i = 0; i < g_vpad_n; i++) {
+        if ((long)g_frames < g_vpad_ev[i].a0 || (long)g_frames > g_vpad_ev[i].a1) continue;
+        if (g_vpad_ev[i].is_axis) SDL_JoystickSetVirtualAxis(g_vjoy, g_vpad_ev[i].id, g_vpad_ev[i].val);
+        else SDL_JoystickSetVirtualButton(g_vjoy, g_vpad_ev[i].id, 1);
     }
     SDL_JoystickUpdate();
 }
@@ -449,7 +531,7 @@ static void pads_poll(void) {
     if (!any) { g_pad_keys = 0x3FF; g_pad_ext = 0x7F; g_pad_touch = 0; g_pad_fast = 0; memset(&g_pad_assist, 0, sizeof g_pad_assist); return; }
     g_pad_keys = keys; g_pad_ext = ext; g_pad_fast = fast;
     g_pad_assist = (AssistInput){wx, wy, act, slash, rollb, spinb, itemb, blowb, menub, camx, camy, partnerb,
-                                 trb_all[0], trb_all[1], trb_all[2], trb_all[3], trb_all[4], trb_all[5], trb_all[6]};
+                                 trb_all[0], trb_all[1], trb_all[2], trb_all[3], trb_all[4], trb_all[5], trb_all[6], 0};
     g_pad_lid = lid;
     { static int was; if (peek != was) { single_set_peek(peek); was = peek; } }
     g_pad_touch = 0;
@@ -679,7 +761,7 @@ void frontend_state_loaded(int slot) {
     if (!g_headless) settings_apply();
     char msg[64]; snprintf(msg, sizeof msg, "State %d loaded", slot + 1);
     single_toast(msg);
-    if (g_audio) SDL_ClearQueuedAudio(g_audio);
+    if (g_audio) { SDL_ClearQueuedAudio(g_audio); g_audio_fade_in = 192; }
     g_next_tick = SDL_GetPerformanceCounter();
 }
 
@@ -903,7 +985,8 @@ static void clip_replay_keys(u16 keys) {
 static void frontend_input_live(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     rumble_frame();
     if (g_headless) return;
-    if (getenv("PH_TOUCHLOG") && (g_mouse_touch || g_pad_touch)) LOG(0, "f%llu touch %d,%d\n", (unsigned long long)g_frames, g_pad_touch ? g_ptx : g_mtx, g_pad_touch ? g_pty : g_mty);
+    { static int tlog = -1; if (tlog < 0) tlog = getenv("PH_TOUCHLOG") != NULL;
+      if (tlog && (g_mouse_touch || g_pad_touch)) LOG(0, "f%llu touch %d,%d\n", (unsigned long long)g_frames, g_pad_touch ? g_ptx : g_mtx, g_pad_touch ? g_pty : g_mty); }
     *keys &= g_host_keys;
     *ext &= g_host_ext;
     *keys &= g_pad_keys;
@@ -960,9 +1043,10 @@ static void frontend_input_live(u16 *keys, u16 *ext, int *touch, int *tx, int *t
     else if (g_pad_touch) { *touch = 1; *tx = g_ptx; *ty = g_pty; }
     {   /* input-log.txt (next to the save): the first DS button presses of each run, with where
          * they came from, to see what reaches the game when a button seems to do nothing */
-        static u16 was_k = 0x3FF, was_e = 0x7F; static int lines; static FILE *f; static int opened;
+        static u16 was_k = 0x3FF, was_e = 0x7F; static int lines; static FILE *f; static int opened, noilog = -1;
+        if (noilog < 0) noilog = getenv("PH_NOINPUTLOG") != NULL;
         u16 dn = (u16)(was_k & ~*keys & 0x3FF), dne = (u16)(was_e & ~*ext & 3);
-        if ((dn || dne) && lines < 60 && !getenv("PH_NOINPUTLOG")) {
+        if ((dn || dne) && lines < 60 && !noilog) {
             if (!opened) { opened = 1; char path[1100]; snprintf(path, sizeof path, "%sinput-log.txt", save_dir()); f = fopen(path, "a");
                            if (f) { time_t t = time(NULL); char st[32]; strftime(st, sizeof st, "%Y-%m-%d %H:%M:%S", localtime(&t)); fprintf(f, "== %s\n", st); } }
             if (f) {
@@ -984,8 +1068,9 @@ static void frontend_input_live(u16 *keys, u16 *ext, int *touch, int *tx, int *t
     {   /* pointer-log.txt (next to the save): each time the mouse or the pad pointer
          * touches, where in the game and what layout was on screen. The places where
          * a player still reaches for the pointer are the controls left to replace. */
-        static int was; int now = g_mouse_touch || g_pad_touch;
-        if (now && !was && !getenv("PH_NOPOINTERLOG")) {
+        static int was, noplog = -1; int now = g_mouse_touch || g_pad_touch;
+        if (noplog < 0) noplog = getenv("PH_NOPOINTERLOG") != NULL;
+        if (now && !was && !noplog) {
             char path[1100], where[96]; game_where(where, sizeof where);
             snprintf(path, sizeof path, "%spointer-log.txt", save_dir());
             FILE *f = fopen(path, "a");
@@ -1347,7 +1432,8 @@ drawn:
         static float fps; static double t_prev;
         if (t_prev > 0 && t > t_prev) fps += (1.0f / (float)(t - t_prev) - fps) * 0.05f;
         t_prev = t;
-        { extern int g_control; if (!g_control || getenv("PH_PERFLOG")) {
+        { extern int g_control; static int plog = -1; if (plog < 0) plog = getenv("PH_PERFLOG") != NULL;
+          if (!g_control || plog) {
             char setup[256], where[96];
             const char *gl3d_info(void); extern int g_hd_scale, g_gl3d;
             SDL_RendererInfo ri; const char *rn = g_gls ? "OpenGL" : SDL_GetRendererInfo(g_ren, &ri) == 0 ? ri.name : "?";

@@ -458,7 +458,10 @@ static u32 *draw_scene(Piece *P, int np, int W, int H, float yaw, float pitch, f
             const float id = 1.0f / den, a0 = (Y[1] - Y[2]) * id, b0 = (X[2] - X[1]) * id, a1 = (Y[2] - Y[0]) * id, b1 = (X[0] - X[2]) * id;
             int x0 = (int)floorf(fminf(X[0], fminf(X[1], X[2]))), x1 = (int)ceilf(fmaxf(X[0], fmaxf(X[1], X[2])));
             int y0 = (int)floorf(fminf(Y[0], fminf(Y[1], Y[2]))), y1 = (int)ceilf(fmaxf(Y[0], fmaxf(Y[1], Y[2])));
-            if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > SW - 1) x1 = SW - 1; if (y1 > SH - 1) y1 = SH - 1;
+            if (x0 < 0) x0 = 0;
+            if (y0 < 0) y0 = 0;
+            if (x1 > SW - 1) x1 = SW - 1;
+            if (y1 > SH - 1) y1 = SH - 1;
             for (int y = y0; y <= y1; y++)
                 for (int x = x0; x <= x1; x++) {
                     float px = x + 0.5f, py = y + 0.5f;
@@ -559,10 +562,10 @@ static u32 *draw_scene(Piece *P, int np, int W, int H, float yaw, float pitch, f
                 m[(size_t)y * W + x] = (float)n / (SS * SS); }
             int rad = W / 160 + 3;
             for (int it = 0; it < 3; it++) {   /* (three box passes: near a gaussian) */
-                for (int y = 0; y < H; y++) { float acc = 0; int cnt = 0;
+                for (int y = 0; y < H; y++) { float acc = 0;
                     for (int x = -rad; x < W + rad; x++) {
-                        if (x + rad < W) { acc += m[(size_t)y * W + x + rad]; cnt++; }
-                        if (x - rad - 1 >= 0) { acc -= m[(size_t)y * W + x - rad - 1]; cnt--; }
+                        if (x + rad < W) acc += m[(size_t)y * W + x + rad];
+                        if (x - rad - 1 >= 0) acc -= m[(size_t)y * W + x - rad - 1];
                         if (x >= 0 && x < W) t[(size_t)y * W + x] = acc / (2 * rad + 1); } }
                 for (int x = 0; x < W; x++) { float acc = 0;
                     for (int y = -rad; y < H + rad; y++) {
@@ -580,7 +583,8 @@ static u32 *draw_scene(Piece *P, int np, int W, int H, float yaw, float pitch, f
         }
         free(m); free(t);
     }
-    if (getenv("PH_ICONPHASE")) fprintf(stderr, "[iconphase] %d pieces %dx%d draw %.1f rest %.1f\n", np, W, H, (tp2 - tp1) * 1e3, (host_seconds() - tp2) * 1e3);
+    { static int phlog = -1; if (phlog < 0) phlog = getenv("PH_ICONPHASE") != NULL;
+      if (phlog) fprintf(stderr, "[iconphase] %d pieces %dx%d draw %.1f rest %.1f\n", np, W, H, (tp2 - tp1) * 1e3, (host_seconds() - tp2) * 1e3); }
     free(zb); free(im); free(idb);
     return out;
 }
@@ -599,7 +603,8 @@ typedef struct { char name[24]; int size; u32 *px; int failed; u64 used; } Kept;
 static Kept g_kept[192]; static int g_nkept; static u64 g_kept_clock;
 static u32 *draw_model(const char *name, int size, float yaw, float pitch, float roll, float fit) { return draw_model_ex(name, size, yaw, pitch, roll, fit, 0); }
 static void icon_size_norm(int *size) {
-    if (*size < 16) *size = 16; if (*size > 256) *size = 256;
+    if (*size < 16) *size = 16;
+    if (*size > 256) *size = 256;
     *size = (*size + 15) & ~15;   /* (sizes in steps: a window resized a little keeps its pictures) */
 }
 static Kept *kept_find(const char *model, int size) {
@@ -725,9 +730,11 @@ const u32 *itemicon_get(const char *model, int size, float yaw, float pitch, flo
 typedef struct { char name[24]; int size, steps, failed; float pitch, fit; u32 *px[96]; u64 used; } Spin;
 static Spin g_spin[3]; static u64 g_spin_clock;
 const u32 *itemicon_spin(const char *model, int size, int step, int steps, float pitch, float fit, int *got) {
-    if (size < 16) size = 16; if (size > 512) size = 512;
+    if (size < 16) size = 16;
+    if (size > 512) size = 512;
     size = (size + 15) & ~15;
-    if (steps < 4) steps = 4; if (steps > 96) steps = 96;
+    if (steps < 4) steps = 4;
+    if (steps > 96) steps = 96;
     step = ((step % steps) + steps) % steps;
     Spin *S = NULL;
     for (int i = 0; i < 3; i++)
@@ -797,9 +804,11 @@ static int big_set(const char *model, int size, int steps, float pitch, float fi
     return -1;
 }
 static void big_norm(int *size, int *steps) {
-    if (*size < 16) *size = 16; if (*size > 512) *size = 512;
+    if (*size < 16) *size = 16;
+    if (*size > 512) *size = 512;
     *size = (*size + 15) & ~15;
-    if (*steps < 4) *steps = 4; if (*steps > 96) *steps = 96;
+    if (*steps < 4) *steps = 4;
+    if (*steps > 96) *steps = 96;
 }
 /* start drawing a big turning picture's angles in the background (from the angle `from` on); cheap to call every frame */
 void itemicon_spin_prefetch(const char *model, int size, int steps, float pitch, float fit, int from) {
@@ -821,7 +830,10 @@ void itemicon_spin_prefetch(const char *model, int size, int steps, float pitch,
     if (!g_big_started) {   /* (two threads: a turn's pictures come twice as fast) */
         pthread_t th;
         g_big_started = pthread_create(&th, NULL, big_worker, NULL) == 0 ? 1 : -1;
-        if (g_big_started == 1) pthread_create(&th, NULL, big_worker, NULL);
+        if (g_big_started == 1) {
+            pthread_detach(th);
+            if (pthread_create(&th, NULL, big_worker, NULL) == 0) pthread_detach(th);
+        }
     }
     pthread_mutex_unlock(&g_bigmx);
 }
@@ -933,7 +945,10 @@ static void *train_worker(void *arg) {
     return NULL;
 }
 const u32 *itemicon_train(const int sty[4], int sil, int glow, int w, int h, float yaw, float pitch, int *ready) {
-    if (w < 32) w = 32; if (h < 16) h = 16; if (w > 1600) w = 1600; if (h > 900) h = 900;
+    if (w < 32) w = 32;
+    if (h < 16) h = 16;
+    if (w > 1600) w = 1600;
+    if (h > 900) h = 900;
     w = (w + 7) & ~7; h = (h + 7) & ~7;   /* (sizes in steps: a window resized a little keeps its pictures) */
     u32 key = 0;
     for (int k = 0; k < 4; k++) key |= (u32)(sty[k] >= 0 && sty[k] < 8 ? sty[k] : 15) << (4 * k);
@@ -954,7 +969,7 @@ const u32 *itemicon_train(const int sty[4], int sil, int glow, int w, int h, flo
         g_twant_key = key; g_twant_w = w; g_twant_h = h; g_twant_yaw = yaw; g_twant_pitch = pitch; g_twant = 1;
         pthread_cond_broadcast(&g_tcv);
     }
-    if (!g_tstarted) { pthread_t th; g_tstarted = pthread_create(&th, NULL, train_worker, NULL) == 0 ? 1 : -1; }
+    if (!g_tstarted) { pthread_t th; g_tstarted = pthread_create(&th, NULL, train_worker, NULL) == 0 ? 1 : -1; if (g_tstarted == 1) pthread_detach(th); }
     /* (a train that couldn't be drawn (no memory for a very large one): nothing, and done; showing another train and
      * waiting for this one kept the board redrawing every 30 frames for good. Review 2026-12-21) */
     if (!hit && failed) { best = NULL; hit = 1; }
@@ -965,7 +980,10 @@ const u32 *itemicon_train(const int sty[4], int sil, int glow, int w, int h, flo
 }
 /* the picture's real size for a requested one (the steps above) */
 void itemicon_train_size(int *w, int *h) {
-    if (*w < 32) *w = 32; if (*h < 16) *h = 16; if (*w > 1600) *w = 1600; if (*h > 900) *h = 900;
+    if (*w < 32) *w = 32;
+    if (*h < 16) *h = 16;
+    if (*w > 1600) *w = 1600;
+    if (*h > 900) *h = 900;
     *w = (*w + 7) & ~7; *h = (*h + 7) & ~7;
 }
 int itemicon_size_of(const u32 *px) { for (int i = 0; i < g_nkept; i++) if (g_kept[i].px == px) return g_kept[i].size; return 0; }

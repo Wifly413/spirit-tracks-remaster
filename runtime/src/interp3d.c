@@ -38,6 +38,7 @@ typedef struct {
     Poly *p; int n, cap;
     int *sub, *pos;   /* the polygons in the order the game sent them (p is in drawing order): sub[k] = index in p, pos[i] = k */
     GlFrame gf;
+    SceneCam cam;     /* snapshot of this picture's world camera (so Z->A doesn't read B's camera from g_scene_cam[slot]) */
     u64 frame;        /* g_frames when it was drawn */
     u32 serial;       /* g_3d_serial it was drawn as */
     u32 loads;        /* g_state_loads then */
@@ -87,7 +88,13 @@ static int hist_fit(double *a, double *r, double *need) {
     return 1;
 }
 
-void interp3d_reset(void) { g_rec[0].ok = g_rec[1].ok = g_z.ok = 0; }
+static u32 g_match_for[2], g_match_loads;   /* the two serials and state-load generation it was made for */
+static u32 g_link_loads;
+void interp3d_reset(void) {
+    g_rec[0].ok = g_rec[1].ok = g_z.ok = 0;
+    g_match_for[0] = g_match_for[1] = 0;
+    g_hn = 0; g_dly = 0;
+}
 
 static const Poly *const *g_sort_order;
 static int by_address(const void *a, const void *b) {
@@ -115,6 +122,7 @@ void interp3d_keep(int slot, const Poly *const *order, int n, const GlFrame *gf)
     qsort(r->sub, (size_t)n, sizeof(int), by_address);
     for (int k = 0; k < n; k++) r->pos[r->sub[k]] = k;
     r->n = n; r->gf = *gf; r->gf.readback = 0; r->gf.out = NULL; r->gf.out_alpha = NULL;
+    r->cam = g_scene_cam[slot & 1];
     r->frame = g_frames; r->serial = g_3d_serial + 1;   /* (gpu3d_vblank counts the render after drawing it) */
     r->loads = g_state_loads; r->ok = 1;
     hist_add(r->serial, r->frame);
@@ -131,7 +139,6 @@ void interp3d_drop(int slot) {   /* (gpu3d.c, before the back is drawn again: th
  * of one enemy) the nearest unused copy on screen is taken: things move a little between two
  * pictures, much less than the distance between two copies. */
 static int *g_match, g_match_cap;
-static u32 g_match_for[2];   /* the two serials it was made for */
 static int g_match_good;     /* enough of the picture matched to interpolate */
 static void centre(const Poly *p, float *x, float *y) {
     float sx = 0, sy = 0;
@@ -248,7 +255,12 @@ static int joints_agree(const Poly *a, const Poly *b, const int map[4]) {
 static int plain_colour(const Poly *p) { return !(p->tex >> 26 & 7) && p->nin >= 3; }
 #define ALIGN 256
 static u64 g_aligned[8]; static int g_naligned;
-static int aligned(const Poly *p) { if (plain_colour(p)) for (int d = 0; d < g_naligned; d++) if (g_aligned[d] == loose_key(p, 1)) return 1; return 0; }
+static int aligned(const Poly *p) {
+    if (!plain_colour(p) || !g_naligned) return 0;
+    u64 key = loose_key(p, 1);
+    for (int d = 0; d < g_naligned; d++) if (g_aligned[d] == key) return 1;
+    return 0;
+}
 /* 0..1: how much a could be b, by the length of its sides in the world, which a turning arm keeps; far_: from where it would be */
 static float alike(const Poly *a, const Poly *b, const float *L, float far_) {
     float dif = 0, all = 0; int n = b->nin;
@@ -297,10 +309,16 @@ static int align(const Rec *A, const Rec *B, unsigned char *taken) {
     }
     return made;
 }
+static int log_misses(void) {
+    static int enabled = -1;
+    if (enabled < 0) enabled = getenv("PH_INTERPMISS") != NULL;
+    return enabled;
+}
+
 static int g_link_off = -1;   /* PH_INTERPLINK=0 (tests): without any of it */
 static void match(const Rec *A, const Rec *B) {
-    if (g_match_for[0] == A->serial && g_match_for[1] == B->serial) return;
-    g_match_for[0] = A->serial; g_match_for[1] = B->serial;
+    if (g_match_for[0] == A->serial && g_match_for[1] == B->serial && g_match_loads == A->loads) return;
+    g_match_for[0] = A->serial; g_match_for[1] = B->serial; g_match_loads = A->loads;
     if (B->n > g_match_cap) { free(g_match); g_match = malloc(sizeof(int) * (size_t)B->n); g_match_cap = g_match ? B->n : 0; }
     g_match_good = 0;
     if (!g_match) return;
@@ -407,7 +425,7 @@ static void match(const Rec *A, const Rec *B) {
                 }
             }
             if (best < 0) {
-                static int dbg = -1; if (dbg < 0) dbg = getenv("PH_INTERPMISS") != NULL;
+                int dbg = log_misses();
                 if (dbg && pass == 2) {   /* debug: why a polygon found no older copy */
                     int same = 0, shape = 0;
                     for (int j = 0; j < A->n; j++) { same += A->p[j].key == b->key; shape += ka[2 * na + j] == want; }
@@ -418,7 +436,7 @@ static void match(const Rec *A, const Rec *B) {
             taken[best] = 1;
             g_match[i] = best; matched++;
         }
-    { static int dbg = -1; if (dbg < 0) dbg = getenv("PH_INTERPMISS") != NULL;
+    { int dbg = log_misses();
       if (dbg) fprintf(stderr, "[match] f%llu %d of %d\n", (unsigned long long)g_frames, matched, B->n); }
     FREE_ALL();
     #undef FREE_ALL
@@ -484,8 +502,8 @@ static int follow(const Poly *p, Other *o) {
     return 1;
 }
 static void link_pair(const Rec *A, const Rec *B) {
-    if (g_link_for[0] == A->serial && g_link_for[1] == B->serial) return;
-    g_link_for[0] = A->serial; g_link_for[1] = B->serial; g_link_ok = 0;
+    if (g_link_for[0] == A->serial && g_link_for[1] == B->serial && g_link_loads == A->loads) return;
+    g_link_for[0] = A->serial; g_link_for[1] = B->serial; g_link_loads = A->loads; g_link_ok = 0;
     if (g_link_off) return;
     if (B->n > g_obcap) { free(g_ob); g_ob = malloc(sizeof(Other) * (size_t)B->n); g_obcap = g_ob ? B->n : 0; }
     if (A->n > g_oacap) { free(g_oa); g_oa = malloc(sizeof(Other) * (size_t)A->n); g_oacap = g_oa ? A->n : 0; }
@@ -601,7 +619,8 @@ static int render_pair(const Rec *A, const Rec *B, double t) {
             int span_s = 16, span_t = 16;   /* (the polygon's span of its texture, 12.4; at least a texel) */
             { int s0 = 1 << 30, s1 = -(1 << 30), t0 = 1 << 30, t1 = -(1 << 30);
               for (int v = 0; v < m->nin; v++) { int ss = m->in[v].s, tt = m->in[v].t; if (ss < s0) s0 = ss; if (ss > s1) s1 = ss; if (tt < t0) t0 = tt; if (tt > t1) t1 = tt; }
-              if (s1 - s0 > span_s) span_s = s1 - s0; if (t1 - t0 > span_t) span_t = t1 - t0; }
+              if (s1 - s0 > span_s) span_s = s1 - s0;
+              if (t1 - t0 > span_t) span_t = t1 - t0; }
             for (int v = 0; v < m->nin; v++) {
                 const Vtx *va = &a->in[map[v]], *vb = &m->in[v];
                 in[v] = *vb;
@@ -645,11 +664,29 @@ static int render_pair(const Rec *A, const Rec *B, double t) {
                             fprintf(stderr, "[trace] f%llu t %.3f i %d key %016llx A %.2f,%.2f B %.2f,%.2f mix %.2f,%.2f\n", (unsigned long long)g_frames, t, i, (unsigned long long)B->p[i].key, ax, ay, bx, by, mx, my); } }
         }
         if (!keep) {
-            static int dbg = -1; if (dbg < 0) dbg = getenv("PH_INTERPMISS") != NULL;
+            int dbg = log_misses();
             if (dbg && j >= 0) { float bx, by; centre(&B->p[i], &bx, &by); fprintf(stderr, "[gone] f%llu t %.3f at %.0f,%.0f nin %d\n", (unsigned long long)g_frames, t, bx, by, m->nin); }
             continue;
         }
         g_mixp[nm++] = m;
+    }
+    {   /* Keep opaque polygons strictly before translucent ones even when alpha interpolation
+         * makes a previously-opaque polygon translucent (prevents depth/blending occlusion). */
+        int any_misplaced = 0, seen_tr = 0;
+        for (int i = 0; i < nm; i++) {
+            if (g_mixp[i]->translucent) seen_tr = 1;
+            else if (seen_tr) { any_misplaced = 1; break; }
+        }
+        if (any_misplaced) {
+            static const Poly **tmp; static int tmpcap;
+            if (nm > tmpcap) { free(tmp); tmp = malloc(sizeof(const Poly *) * (size_t)nm); tmpcap = tmp ? nm : 0; }
+            if (tmp) {
+                int k = 0;
+                for (int i = 0; i < nm; i++) if (!g_mixp[i]->translucent) tmp[k++] = g_mixp[i];
+                for (int i = 0; i < nm; i++) if (g_mixp[i]->translucent) tmp[k++] = g_mixp[i];
+                memcpy(g_mixp, tmp, sizeof(const Poly *) * (size_t)nm);
+            }
+        }
     }
     {   /* the older picture's own (see above): opaque ones before the newer's see-through ones */
         int no = 0; while (no < nm && !g_mixp[no]->translucent) no++;
@@ -677,7 +714,7 @@ static int render_pair(const Rec *A, const Rec *B, double t) {
     gf.slot = 2;
     gf.readback = 0;
     {   /* the camera between too, or what is worked out in the world would tremble */
-        const SceneCam *ca = &g_scene_cam[A->gf.slot], *cb = &g_scene_cam[B->gf.slot]; SceneCam *m = &g_scene_cam[2];
+        const SceneCam *ca = &A->cam, *cb = &B->cam; SceneCam *m = &g_scene_cam[2];
         *m = *cb; m->ok = ca->ok && cb->ok;
         for (int i = 0; i < 12; i++) m->c[i] = ca->c[i] + (cb->c[i] - ca->c[i]) * ft;
         for (int i = 0; i < 16; i++) m->p[i] = ca->p[i] + (cb->p[i] - ca->p[i]) * ft;
@@ -711,6 +748,7 @@ static int interp3d_redraw(void) {
     if (Rr->n > cap) { const Poly **q = realloc(ord, sizeof *q * (size_t)Rr->n); if (!q) return 0; ord = q; cap = Rr->n; }
     for (int i = 0; i < Rr->n; i++) ord[i] = &Rr->p[i];
     GlFrame gf = Rr->gf; gf.slot = 2; gf.readback = 0;
+    g_scene_cam[2] = Rr->cam;
     return gl3d_render(ord, Rr->n, &gf) ? 1 : 0;
 }
 int interp3d_show(double frac) {

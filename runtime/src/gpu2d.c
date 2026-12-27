@@ -226,7 +226,9 @@ int gpu2d_obj_tight(int e, int i, int *x0, int *y0, int *x1, int *y1) {
         int shape = (a0 >> 14) & 3, sz = (a1 >> 14) & 3;
         int w = obj_w[shape][sz], h = obj_h[shape][sz];
         t[0] = t[1] = 999; t[2] = t[3] = -999;
-        if ((a0 & 0x100) || ((a0 >> 10) & 3) == 3) { t[0] = 0; t[1] = 0; t[2] = (s16)w; t[3] = (s16)h; if (a0 & 0x200) { t[2] *= 2; t[3] *= 2; } }
+        if ((!(a0 & 0x100) && (a0 & 0x200)) || ((a0 >> 10) & 3) == 2 || shape == 3) {
+            /* hidden or OBJ-window mask sprite: no visible pixels */
+        } else if ((a0 & 0x100) || ((a0 >> 10) & 3) == 3) { t[0] = 0; t[1] = 0; t[2] = (s16)w; t[3] = (s16)h; if (a0 & 0x200) { t[2] *= 2; t[3] *= 2; } }
         else {
             u32 dc = io32(e, 0);
             int map1d = dc & 0x10, bound = map1d ? 32 << ((dc >> 20) & 3) : 32, c256 = a0 & 0x2000, tile = a2 & 0x3FF;
@@ -243,8 +245,10 @@ int gpu2d_obj_tight(int e, int i, int *x0, int *y0, int *x1, int *y1) {
                     }
                     if (!ci) continue;
                     int X = (a1 & 0x1000) ? w - 1 - tx : tx, Y = (a1 & 0x2000) ? h - 1 - ty : ty;
-                    if (X < t[0]) t[0] = (s16)X; if (X >= t[2]) t[2] = (s16)(X + 1);
-                    if (Y < t[1]) t[1] = (s16)Y; if (Y >= t[3]) t[3] = (s16)(Y + 1);
+                    if (X < t[0]) t[0] = (s16)X;
+                    if (X >= t[2]) t[2] = (s16)(X + 1);
+                    if (Y < t[1]) t[1] = (s16)Y;
+                    if (Y >= t[3]) t[3] = (s16)(Y + 1);
                 }
         }
     }
@@ -297,7 +301,8 @@ int gpu2d_obj_source(int e, int i, u16 *out, int *pw, int *ph, int *px, int *py,
     int affine = a0 & 0x100, shape = (a0 >> 14) & 3, sz = (a1 >> 14) & 3;
     if ((!affine && (a0 & 0x200)) || ((a0 >> 10) & 3) || shape == 3) return 0;
     int w = obj_w[shape][sz], h = obj_h[shape][sz], y = a0 & 0xFF, x = a1 & 0x1FF;
-    if (y >= 192) y -= 256; if (x >= 256) x -= 512;
+    if (y >= 192) y -= 256;
+    if (x >= 256) x -= 512;
     if (y + h * 2 <= 0 || x <= -128) return 0;
     int map1d = dc & 0x10, bound = map1d ? 32 << ((dc >> 20) & 3) : 32, c256 = a0 & 0x2000, tile = a2 & 0x3FF, palno = a2 >> 12, extpal = (dc >> 31) & 1;
     u64 sum = 0x9E3779B97F4A7C15ull ^ (u64)(w | h << 8 | (c256 ? 1 << 16 : 0));
@@ -494,7 +499,9 @@ static inline u32 rgb(u16 c) {
 static inline u16 blend(u16 a, u16 b, int ea, int eb) {
     int r = ((a & 31) * ea + (b & 31) * eb) >> 4, g = (((a >> 5) & 31) * ea + ((b >> 5) & 31) * eb) >> 4;
     int bl = (((a >> 10) & 31) * ea + ((b >> 10) & 31) * eb) >> 4;
-    if (r > 31) r = 31; if (g > 31) g = 31; if (bl > 31) bl = 31;
+    if (r > 31) r = 31;
+    if (g > 31) g = 31;
+    if (bl > 31) bl = 31;
     return (u16)(r | g << 5 | bl << 10);
 }
 static inline u16 bright(u16 c, int ev, int up) {
@@ -570,7 +577,9 @@ static void render_line(Line2 *L, int e, int y, u32 *out) {
     u16 bldcnt = io16(e, 0x50), bldalpha = io16(e, 0x52), bldy = io16(e, 0x54);
     int effect = (bldcnt >> 6) & 3;
     int eva = bldalpha & 31, evb = (bldalpha >> 8) & 31, evy = bldy & 31;
-    if (eva > 16) eva = 16; if (evb > 16) evb = 16; if (evy > 16) evy = 16;
+    if (eva > 16) eva = 16;
+    if (evb > 16) evb = 16;
+    if (evy > 16) evy = 16;
     u16 mb = io16(e, 0x6C);
     int dim_bg = -1;   /* with the port's dim on: the scene's own layer (3D, or the lowest background: the pause screen's captured field) */
     if (g_dim3d[e]) { int lp = -1; for (int bg = 0; bg < 4; bg++) if ((dc & (0x100u << bg)) && !(bg == 0 && e == 0 && (dc & 8)) && (int)(io16(e, 8 + bg * 2) & 3) >= lp) { lp = io16(e, 8 + bg * 2) & 3; dim_bg = bg; } }
@@ -1328,6 +1337,9 @@ static void render_frame(void) {
         g_ana_ok[e] = 1;
     }
     for (int e = 0; e < 2; e++) {   /* widescreen layer jobs need this engine's slicing */
+        int any_w = 0;
+        for (int i = 0; i < g_nljobs; i++) if (g_ljobs[i].engine == e && g_ljobs[i].wide && !g_ljobs[i].done) { any_w = 1; break; }
+        if (!any_w) continue;
         g_wide3d = e == 0 && g_3d_wide_ext == ext;
         build_slice(e, ext);
         obj_layout(e, ext);
@@ -1411,7 +1423,9 @@ static int interp_slot(double frac) {
     static int dbg = -1; if (dbg < 0) dbg = getenv("PH_INTERPDBG") != NULL;
     if (dbg) fprintf(stderr, "[interp] frame %llu iv %d age %d frac %.2f -> %d\n", (unsigned long long)g_frames, interp3d_interval(), interp3d_age(), frac, k);
     int f = g_hd_front, b = g_hd_back;
-    if (k == 1 && g_3d_hd_card[b] && g_3d_hd_s[b] == g_3d_hd_s[f] && g_3d_hd_w[b] == g_3d_hd_w[f] && g_3d_hd_ext[b] == g_3d_hd_ext[f]) return b;
+    if (k == 1 && g_3d_hd_card[b]) {
+        if ((!g_3d_hd_s[b] && !g_3d_hd_s[f]) || (g_3d_hd_s[b] == g_3d_hd_s[f] && g_3d_hd_w[b] == g_3d_hd_w[f] && g_3d_hd_ext[b] == g_3d_hd_ext[f])) return b;
+    }
     if (k == 2) return 2;
     return f;
 }
@@ -1436,7 +1450,8 @@ int gpu2d_hd_gl(int *w, int *h, int *scale) {
     }
     g_sub_src = src; g_sub_W = W; g_sub_ext = ext; g_sub_ok = 1; g_sub_frame = g_frames;
     int slot = g_frame_rate ? interp_slot(frontend_present_frac()) : g_hd_front;
-    return glshow_hd_compose(slot, src, W, ext, mk, bl, w, h, scale);
+    if (glshow_hd_compose(slot, src, W, ext, mk, bl, w, h, scale)) return 1;
+    return slot != g_hd_front && glshow_hd_compose(g_hd_front, src, W, ext, mk, bl, w, h, scale);
 }
 /* A picture between two frames (the frontend at more than 60 pictures a second): `frac` of a
  * frame after the one composed last; the same 2D. 1 when it was made (then shown with

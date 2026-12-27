@@ -941,6 +941,7 @@ static void menu_run(void) {
     int done = 0, act = ACT_NONE;
     MenuBox tabs[6], rows[MENU_MAX_ITEMS], closeb;
     int drag_row = -1;   /* a slider held with the mouse */
+    int dirty = 1, last_ow = 0, last_oh = 0, last_cur = -1, last_tab_d = -1, last_said = 0, last_upd = -1, last_peek = 0, peek_frames = 0;
     memset(tabs, 0, sizeof tabs); memset(rows, 0, sizeof rows); memset(&closeb, 0, sizeof closeb);
     if (g_audio) SDL_ClearQueuedAudio(g_audio);
     while (!done) {
@@ -948,6 +949,7 @@ static void menu_run(void) {
         int move = 0, change = 0, select = 0, back = 0, tabd = 0;
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
+            if (ev.type != SDL_MOUSEMOTION && ev.type != SDL_CONTROLLERAXISMOTION) dirty = 1;
             switch (ev.type) {
             case SDL_QUIT: settings_store(); quit_game(); done = 1; break;
             case SDL_CONTROLLERAXISMOTION:
@@ -955,6 +957,7 @@ static void menu_run(void) {
                     (ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT || ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)) {
                     padbind_assign(g_pcapture, ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT ? PS_LT : PS_RT);
                     g_pcapture = -1;
+                    dirty = 1;
                 }
                 break;
             case SDL_KEYDOWN:
@@ -1011,10 +1014,12 @@ static void menu_run(void) {
                 menu_mouse(&ev.motion.x, &ev.motion.y, ow, oh);
                 SDL_Rect r = fit(0, 0, ow ? ow : 1, oh ? oh : 1, g_menu_bw, g_menu_bh);
                 float mx = (float)(ev.motion.x - r.x) * g_menu_bw / (r.w ? r.w : 1), my = (float)(ev.motion.y - r.y) * g_menu_bh / (r.h ? r.h : 1);
-                if (drag_row >= 0 && (ev.motion.state & SDL_BUTTON_LMASK)) { menu_slider_set(drag_row, mx); break; }
+                if (drag_row >= 0 && (ev.motion.state & SDL_BUTTON_LMASK)) { menu_slider_set(drag_row, mx); dirty = 1; break; }
                 drag_row = -1;
                 for (int i = 0; i < v.nrows; i++)
-                    if (mx >= rows[i].x && mx < rows[i].x + rows[i].w && my >= rows[i].y && my < rows[i].y + rows[i].h) v.cursor = i;
+                    if (mx >= rows[i].x && mx < rows[i].x + rows[i].w && my >= rows[i].y && my < rows[i].y + rows[i].h) {
+                        if (v.cursor != i) { v.cursor = i; dirty = 1; }
+                    }
                 break;
             }
             case SDL_MOUSEBUTTONUP: if (ev.button.button == SDL_BUTTON_LEFT) drag_row = -1; break;
@@ -1025,25 +1030,24 @@ static void menu_run(void) {
                 menu_mouse(&ev.button.x, &ev.button.y, ow, oh);
                 SDL_Rect r = fit(0, 0, ow ? ow : 1, oh ? oh : 1, g_menu_bw, g_menu_bh);
                 float mx = (float)(ev.button.x - r.x) * g_menu_bw / (r.w ? r.w : 1), my = (float)(ev.button.y - r.y) * g_menu_bh / (r.h ? r.h : 1);
-#define IN(b) (mx >= (b).x && mx < (b).x + (b).w && my >= (b).y && my < (b).y + (b).h)
+#define MENU_IN(b) (mx >= (b).x && mx < (b).x + (b).w && my >= (b).y && my < (b).y + (b).h)
                 extern MenuBox g_menu_board;
-                if (IN(closeb) || !IN(g_menu_board)) back = 1;   /* the x, or anywhere outside the board */
-                for (int i = 0; i < v.ntabs; i++) if (IN(tabs[i])) { v.tab = i; v.cursor = 0; g_keys_page = 0; }
-                for (int i = 0; i < v.nrows; i++) if (IN(rows[i])) {
+                if (MENU_IN(closeb) || !MENU_IN(g_menu_board)) back = 1;   /* the x, or anywhere outside the board */
+                for (int i = 0; i < v.ntabs; i++) if (MENU_IN(tabs[i])) { v.tab = i; v.cursor = 0; g_keys_page = 0; }
+                for (int i = 0; i < v.nrows; i++) if (MENU_IN(rows[i])) {
                     v.cursor = i;
                     MenuBox t = g_menu_slider[i];
                     if (t.w > 0 && mx >= t.x - rows[i].h * 0.4f && mx <= t.x + t.w + rows[i].h * 0.4f) {   /* on the slider's bar */
                         drag_row = i; menu_slider_set(i, mx);
                         continue;
                     }
-                    /* the left third of a value row steps back, the rest forward */
-                    if (v.rows[i].arrows) change = mx < rows[i].x + rows[i].w * 0.62f ? 1 : 1;
+                    if (v.rows[i].arrows) change = 1;
                     else select = 1;
                     extern MenuBox g_menu_larrow[];
-                    if (g_menu_larrow[i].w > 0) { if (v.rows[i].arrows && IN(g_menu_larrow[i])) change = -1; }   /* (the game's look: its left arrow) */
+                    if (g_menu_larrow[i].w > 0) { if (v.rows[i].arrows && MENU_IN(g_menu_larrow[i])) change = -1; }   /* (the game's look: its left arrow) */
                     else if (v.rows[i].arrows && mx > rows[i].x + rows[i].w * 0.55f && mx < rows[i].x + rows[i].w * 0.72f) change = -1;
                 }
-#undef IN
+#undef MENU_IN
                 break;
             }
             case SDL_MOUSEWHEEL: move = ev.wheel.y > 0 ? -1 : ev.wheel.y < 0 ? 1 : 0; break;
@@ -1066,6 +1070,7 @@ static void menu_run(void) {
             held_dir = dir;
         }
         (void)pad_prev;
+        if (move || change || select || tabd || back) dirty = 1;
         if (tabd) { v.tab = (v.tab + tabd + NTABS) % NTABS; v.cursor = 0; g_keys_page = 0; }
         if (back && g_keys_page) { back = 0; g_cursor_to = g_keys_page == 8 ? R_TRAINPADS : g_keys_page == 7 ? R_TRAINKEYS : g_keys_page >= 4 ? R_PADS : R_KEYS; g_keys_page = 0; }   /* Esc / B on a key page: back to Controls */
         if (move) v.cursor = (v.cursor + move + v.nrows) % (v.nrows ? v.nrows : 1);
@@ -1074,31 +1079,43 @@ static void menu_run(void) {
         if (back || act == ACT_RESUME) done = 1;
         if (act == ACT_QUIT) { settings_store(); quit_game(); done = 1; }   /* the next frame keeps the moment and exits */
         if (SDL_GetTicks() - opened < 250 && back) done = 0;   /* the key that opened it, still bouncing */
-        /* draw */
+        /* draw only when something changed or an animation is running */
         out_size(&ow, &oh);
-        int bh = oh > 1080 ? 1080 : oh < 360 ? 360 : oh, bw = bh * 16 / 9;
-        if (ow * 9 < oh * 16) bw = bh * ow / (oh ? oh : 1);   /* narrow window: use its shape */
-        if (bw != g_menu_bw || bh != g_menu_bh) {
-            free(g_menu_buf); g_menu_buf = malloc((size_t)bw * bh * 4); g_menu_bw = bw; g_menu_bh = bh;
-        }
-        tex_size(T_MENU, bw, bh);
         v.appear = (SDL_GetTicks() - opened) / 160.0f;
-        menu_rows(&v);
         if (move || tabd) g_menu_said[0] = 0;
-        if (g_menu_said[0] && SDL_GetTicks() - g_menu_said_at < 8000 && v.cursor < v.nrows) v.rows[v.cursor].help = g_menu_said;
-        single_menu_draw(g_menu_buf, bw, bh, g_menu_back, g_menu_backw, g_menu_backh, &v, tabs, rows, &closeb);
-        tex_put(T_MENU, 0, 0, bw, bh, g_menu_buf, bw);
-        frame_clear(ow, oh);
-        SDL_Rect dst = fit(0, 0, ow, oh, bw, bh);
-        tex_draw(T_MENU, 0, 0, (float)bw, (float)bh, (float)dst.x, (float)dst.y, (float)dst.w, (float)dst.h, 0, 255, 1);
-        if (g_menu_test && ++test_n >= 3 && v.appear >= 1.5f) {   /* the harness: this picture (opened fully), as the window has it, and out */
-            u32 *buf = malloc((size_t)ow * oh * 4);
-            int write_png(const char *p, const u32 *argb, int w, int h);
-            if (buf && frame_read(buf, ow, oh)) write_png(g_menu_test, buf, ow, oh);
-            free(buf);
-            done = 1;
+        int said_on = g_menu_said[0] && SDL_GetTicks() - g_menu_said_at < 8000;
+        int update_state(void);
+        int upd = update_state();
+        if (ow != last_ow || oh != last_oh || v.cursor != last_cur || v.tab != last_tab_d ||
+            said_on != last_said || upd != last_upd || v.appear < 1.05f || g_menu_test ||
+            g_capture >= 0 || g_pcapture >= 0) dirty = 1;
+        if (dirty || peek_frames > 0) {
+            int bh = oh > 1080 ? 1080 : oh < 360 ? 360 : oh, bw = bh * 16 / 9;
+            if (ow * 9 < oh * 16) bw = bh * ow / (oh ? oh : 1);   /* narrow window: use its shape */
+            if (bw != g_menu_bw || bh != g_menu_bh) {
+                free(g_menu_buf); g_menu_buf = malloc((size_t)bw * bh * 4); g_menu_bw = bw; g_menu_bh = bh;
+            }
+            tex_size(T_MENU, bw, bh);
+            menu_rows(&v);
+            if (v.peek != last_peek) { last_peek = v.peek; peek_frames = 25; }
+            if (said_on && v.cursor < v.nrows) v.rows[v.cursor].help = g_menu_said;
+            single_menu_draw(g_menu_buf, bw, bh, g_menu_back, g_menu_backw, g_menu_backh, &v, tabs, rows, &closeb);
+            tex_put(T_MENU, 0, 0, bw, bh, g_menu_buf, bw);
+            frame_clear(ow, oh);
+            SDL_Rect dst = fit(0, 0, ow, oh, bw, bh);
+            tex_draw(T_MENU, 0, 0, (float)bw, (float)bh, (float)dst.x, (float)dst.y, (float)dst.w, (float)dst.h, 0, 255, 1);
+            if (g_menu_test && ++test_n >= 3 && v.appear >= 1.5f) {   /* the harness: this picture (opened fully), as the window has it, and out */
+                u32 *buf = malloc((size_t)ow * oh * 4);
+                int write_png(const char *p, const u32 *argb, int w, int h);
+                if (buf && frame_read(buf, ow, oh)) write_png(g_menu_test, buf, ow, oh);
+                free(buf);
+                done = 1;
+            }
+            frame_show();
+            last_ow = ow; last_oh = oh; last_cur = v.cursor; last_tab_d = v.tab; last_said = said_on; last_upd = upd;
+            if (peek_frames > 0) peek_frames--;
+            dirty = 0;
         }
-        frame_show();
         SDL_Delay(14);
     }
     if (g_menu_test) { g_next_tick = SDL_GetPerformanceCounter(); return; }

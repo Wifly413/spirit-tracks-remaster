@@ -207,7 +207,10 @@ static u32 *draw_src(const ArtSrc *s, int *W, int *H) {
                         int x = (int)(a1 & 0x1FF); if (x >= 256) x -= 512;
                         int sh = a0 >> 14, sz = a1 >> 14; if (sh > 2) continue;
                         int w = k_sz[sh][sz][0], h = k_sz[sh][sz][1];
-                        if (x < x0) x0 = x; if (y < y0) y0 = y; if (x + w > x1) x1 = x + w; if (y + h > y1) y1 = y + h;
+                        if (x < x0) x0 = x;
+                        if (y < y0) y0 = y;
+                        if (x + w > x1) x1 = x + w;
+                        if (y + h > y1) y1 = y + h;
                     }
                     int w0 = x1 - x0, h0 = y1 - y0;
                     if (w0 > 0 && h0 > 0 && w0 <= 1024 && h0 <= 1024 && (px = calloc((size_t)w0 * h0, 4))) {
@@ -241,11 +244,19 @@ static int load_piece(const ArtSrc *s, MenuPic *out) {
     int W = 0, H = 0; u32 *px = draw_src(s, &W, &H);
     if (!px) return 0;
     int cx0 = 0, cy0 = 0, cx1 = W - 1, cy1 = H - 1;
-    if (s->cw > 0) { cx0 = s->cx < 0 ? 0 : s->cx; cy0 = s->cy < 0 ? 0 : s->cy; cx1 = s->cx + s->cw - 1; cy1 = s->cy + s->ch - 1;
-                     if (cx1 >= W) cx1 = W - 1; if (cy1 >= H) cy1 = H - 1; }
+    if (s->cw > 0) {
+        cx0 = s->cx < 0 ? 0 : s->cx; cy0 = s->cy < 0 ? 0 : s->cy;
+        cx1 = s->cx + s->cw - 1; cy1 = s->cy + s->ch - 1;
+        if (cx1 >= W) cx1 = W - 1;
+        if (cy1 >= H) cy1 = H - 1;
+    }
     int tx0 = cx1 + 1, ty0 = cy1 + 1, tx1 = -1, ty1 = -1;   /* cut to the drawn pixels */
     for (int yy = cy0; yy <= cy1; yy++) for (int xx = cx0; xx <= cx1; xx++) if (px[yy * W + xx] >> 24) {
-        if (xx < tx0) tx0 = xx; if (xx > tx1) tx1 = xx; if (yy < ty0) ty0 = yy; if (yy > ty1) ty1 = yy; }
+        if (xx < tx0) tx0 = xx;
+        if (xx > tx1) tx1 = xx;
+        if (yy < ty0) ty0 = yy;
+        if (yy > ty1) ty1 = yy;
+    }
     if (tx1 < tx0) { free(px); return 0; }
     int w = tx1 - tx0 + 1, h = ty1 - ty0 + 1, rot = s->rot & 3;
     if (s->fix == 1 && s->b > 0 && 2 * s->b <= h)        /* the top border from the bottom one, flipped */
@@ -327,11 +338,14 @@ static MenuPic g_tpic[TA_N]; static int g_tstate;
 int menuart_train_load(void) {
     if (g_tstate) return g_tstate > 0;
     for (int i = 0; i < 4; i++) {   /* (the four part tabs: brown 4-7, the open one's orange 8-11) */
-        k_train[TA_TAB0 + i] = (ArtSrc){FM, "FactoryM_A", 4 + i, .pal = "FactoryM"};
-        k_train[TA_TABS0 + i] = (ArtSrc){FM, "FactoryM_A", 8 + i, .pal = "FactoryM"};
+        k_train[TA_TAB0 + i] = (ArtSrc){.file = FM, .member = "FactoryM_A", .cell = 4 + i, .pal = "FactoryM"};
+        k_train[TA_TABS0 + i] = (ArtSrc){.file = FM, .member = "FactoryM_A", .cell = 8 + i, .pal = "FactoryM"};
     }
-    for (int i = 0; i < 16; i++) k_train[TA_TREASURE0 + i] = (ArtSrc){FM, "MateList", 1 + i};
-    for (int i = 0; i < 10; i++) { k_train[TA_DIGIT0 + i] = (ArtSrc){FM, "MateList", 17 + i}; k_train[TA_DIGITO0 + i] = (ArtSrc){FM, "MateList", 27 + i}; }
+    for (int i = 0; i < 16; i++) k_train[TA_TREASURE0 + i] = (ArtSrc){.file = FM, .member = "MateList", .cell = 1 + i};
+    for (int i = 0; i < 10; i++) {
+        k_train[TA_DIGIT0 + i] = (ArtSrc){.file = FM, .member = "MateList", .cell = 17 + i};
+        k_train[TA_DIGITO0 + i] = (ArtSrc){.file = FM, .member = "MateList", .cell = 27 + i};
+    }
     for (int i = 0; i < TA_N; i++)
         if (!k_train[i].file || !load_piece(&k_train[i], &g_tpic[i])) {
             fprintf(stderr, "[train] the game's art for the train boards wasn't found (piece %d): the DS's screens are shown\n", i);
@@ -361,8 +375,8 @@ static MenuPic g_spic[SA_N]; static int g_sstate;
 int menuart_ship_load(void) {
     if (g_sstate) return g_sstate > 0;
     static const u8 sil[8] = {8, 9, 10, 11, 12, 13, 14, 15};   /* (the kinds' silhouettes, in the game's ShipPart order) */
-    for (int i = 0; i < 8; i++) k_ship[SA_KIND0 + i] = (ArtSrc){SD, sil[i]};
-    for (int i = 0; i < 10; i++) k_ship[SA_DIGIT0 + i] = (ArtSrc){SD, 25 + i};
+    for (int i = 0; i < 8; i++) k_ship[SA_KIND0 + i] = (ArtSrc){.file = "Menu/UI_sub/cltShipD.bin", .member = "cltShipD", .cell = sil[i]};
+    for (int i = 0; i < 10; i++) k_ship[SA_DIGIT0 + i] = (ArtSrc){.file = "Menu/UI_sub/cltShipD.bin", .member = "cltShipD", .cell = 25 + i};
     for (int i = 0; i < SA_N; i++)
         if (!k_ship[i].file || !load_piece(&k_ship[i], &g_spic[i])) {
             fprintf(stderr, "[ship] the game's art for the shipyard board wasn't found (piece %d): the DS's screens are shown\n", i);

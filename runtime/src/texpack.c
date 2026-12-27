@@ -23,7 +23,15 @@
 #define STBI_NO_HDR
 #define STBI_NO_LINEAR
 #define STBI_NO_FAILURE_STRINGS   /* (a shared variable, and two threads read here) */
+/* PNG-only builds leave two checked arithmetic helpers unused in stb. */
+#ifdef __GNUC__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
 #include "../third_party/stb_image.h"
+#ifdef __GNUC__
+#pragma GCC diagnostic pop
+#endif
 
 int g_tex_packs = 1, g_tex_dump, g_compare_ds;
 int g_terrain_hd = 1;
@@ -31,7 +39,22 @@ int g_terrain_hd = 1;
 #define NSLOT 32768   /* open addressing on the hash */
 enum { S_EMPTY, S_FILE, S_READY, S_BAD, S_QUEUED };   /* S_FILE: there, not read; S_QUEUED: a worker's to read */
 enum { PACK_BASE = 1, PACK_TERRAIN = 2 };
-typedef struct { u64 hash; double used; int state, early; TexRepl *r; int layers, mat; } Slot;   /* early: read ahead, not asked for yet */
+/* Interpolated polygons and gpu3d's memo can outlive a reload. Only the
+ * render thread publishes a handle. Keep its address stable for that hash
+ * and layer, and decode into private storage until the first actual use. */
+typedef struct Handle {
+    TexRepl image;
+    u64 hash;
+    struct Handle *next;
+} Handle;
+static Handle *g_handles[NSLOT];
+typedef struct {
+    u64 hash;
+    double used;
+    int state, early;
+    Handle *handle;
+    int layers, mat, published;
+} Slot;   /* early: read ahead, not asked for yet */
 static Slot g_slot[NSLOT];
 static int g_scanned, g_count;
 static u64 g_dumped[NSLOT]; static int g_ndumped;   /* (a table like g_slot's: 0 empty) */
@@ -45,8 +68,12 @@ static Slot *slot(u64 h, int make) {
     return NULL;
 }
 static const char *pack_dir(void) {
-    static char dir[1200]; const char *e = getenv("PH_TEXTURES");
-    if (!dir[0]) { if (e) snprintf(dir, sizeof dir, "%s/", e); else snprintf(dir, sizeof dir, "%stextures/", exe_dir()); }
+    static char dir[1200];
+    if (!dir[0]) {
+        const char *e = getenv("PH_TEXTURES");
+        if (e) snprintf(dir, sizeof dir, "%s/", e);
+        else snprintf(dir, sizeof dir, "%stextures/", exe_dir());
+    }
     return dir;
 }
 
@@ -54,7 +81,7 @@ const char *texpack_dir(void) { return pack_dir(); }
 /* The pictures are read by two threads of their own, so entering a place doesn't stop the game while dozens of PNGs
  * are unpacked: until a picture is there the DS's own shows. Tests (--control) and PH_TFSYNC=1 read at once. */
 #define PACK_BUDGET ((size_t)1 << 30)    /* pictures kept in memory; over it, the ones unused for ten seconds go */
-static size_t g_bytes;                   /* (guarded by g_mx) */
+static size_t g_bytes;   /* atomic while readers are running */
 static pthread_mutex_t g_mx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_go = PTHREAD_COND_INITIALIZER, g_idle = PTHREAD_COND_INITIALIZER;
 static int g_q[NSLOT], g_qh, g_qn, g_busy;
@@ -71,16 +98,17 @@ static void read_one(Slot *s) {
         if (px && (w > 4096 || h > 4096)) { stbi_image_free(px); px = NULL; }
         if (!px) LOG(0, "texture pack: cannot read %s (a PNG of at most 4096 x 4096)\n", p);
     }
-    TexRepl *r = px ? calloc(1, sizeof *r) : NULL;
+    Handle *handle = px ? calloc(1, sizeof *handle) : NULL;
+    TexRepl *r = handle ? &handle->image : NULL;
     if (px && !r) { stbi_image_free(px); px = NULL; }
     if (px) {
         static u32 serial;
         r->terrain = terrain; r->mat = s->mat;
         tex_bleed(px, w, h);
         r->w = w; r->h = h; r->rgba = (u32 *)px; r->serial = __atomic_add_fetch(&serial, 1, __ATOMIC_RELAXED);
-        s->used = host_seconds(); s->r = r;
+        s->used = host_seconds(); s->handle = handle;
+        __atomic_add_fetch(&g_bytes, (size_t)w * h * 4, __ATOMIC_RELAXED);
     }
-    if (px) __atomic_add_fetch(&g_bytes, (size_t)w * h * 4, __ATOMIC_RELAXED);
     __atomic_store_n(&s->state, px ? S_READY : S_BAD, __ATOMIC_RELEASE);
 }
 static void *reader(void *arg) {
@@ -111,17 +139,44 @@ static void want(Slot *s, int early) {   /* early: after all the others */
 }
 int texpack_waiting(void) { pthread_mutex_lock(&g_mx); int n = g_qn + g_busy; pthread_mutex_unlock(&g_mx); return n; }
 int texpack_count(void) { return g_count; }
-int texpack_has(u64 h) { Slot *s = slot(h, 0); return s && __atomic_load_n(&s->state, __ATOMIC_RELAXED) && s->state != S_BAD; }
+int texpack_has(u64 h) { Slot *s = slot(h, 0); return s && __atomic_load_n(&s->state, __ATOMIC_RELAXED) != S_BAD; }
 static u64 g_tints[64], g_shapes[64]; static int g_ntints;   /* (shape 0: known by its looks alone) */
 int texpack_tints(const u64 **h, const u64 **shape) { *h = g_tints; *shape = g_shapes; return g_ntints; }
-static void drop(TexRepl *r) { if (!r || !r->rgba) return; stbi_image_free(r->rgba); r->rgba = NULL; }
+static const TexRepl *publish(Slot *s) {
+    Handle *fresh = s->handle;
+    if (s->published) return &fresh->image;
+    s->published = 1;
+    Handle **head = &g_handles[(u32)s->hash & (NSLOT - 1)];
+    for (Handle *h = *head; h; h = h->next) {
+        if (h->hash != s->hash || h->image.terrain != fresh->image.terrain) continue;
+        h->image = fresh->image;
+        free(fresh);
+        s->handle = h;
+        return &h->image;
+    }
+    fresh->hash = s->hash;
+    fresh->next = *head;
+    *head = fresh;
+    return &fresh->image;
+}
+
+static void drop(Slot *s) {
+    Handle *h = s->handle;
+    if (!h) return;
+    stbi_image_free(h->image.rgba);
+    h->image.rgba = NULL;
+    if (!s->published) free(h);
+    s->handle = NULL;
+    s->published = 0;
+}
 static void trim(double idle) {   /* the pictures not used for `idle` seconds (time, not frames: a loaded state takes those back) */
     double now = host_seconds();
     for (int i = 0; i < NSLOT; i++) {
         Slot *s = &g_slot[i];
         if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) != S_READY || now - s->used <= idle) continue;
-        __atomic_sub_fetch(&g_bytes, (size_t)s->r->w * s->r->h * 4, __ATOMIC_RELAXED);
-        drop(s->r); s->r = NULL; __atomic_store_n(&s->state, S_FILE, __ATOMIC_RELEASE);
+        __atomic_sub_fetch(&g_bytes, (size_t)s->handle->image.w * s->handle->image.h * 4, __ATOMIC_RELAXED);
+        drop(s);
+        __atomic_store_n(&s->state, S_FILE, __ATOMIC_RELEASE);
     }
 }
 void texpack_frame(void) {
@@ -138,6 +193,8 @@ static int scan_layer(const char *dir, int layer) {
     while ((de = readdir(d))) {
         const char *n = de->d_name;
         if (strlen(n) != 20 || strcasecmp(n + 16, ".png")) continue;
+        /* strtoull also accepts leading spaces, signs and a 0x prefix. */
+        if (strspn(n, "0123456789abcdefABCDEF") != 16) continue;
         char *end;
         u64 h = strtoull(n, &end, 16);
         if (end != n + 16) continue;
@@ -236,6 +293,7 @@ static void label_text(TexRepl *t, const char *s, int cx, int top, int sc, u32 f
 }
 const TexRepl *texpack_builtin(u64 h) {
     static TexRepl label = {.serial = ~0u}, pen_pad = {.serial = ~1u}, pen_key = {.serial = ~2u}; static int made;
+    if (h != H_RUB_LABEL && h != H_RUB_PEN) return NULL;
     if (!made) {
         made = 1;
         const int S = 4;
@@ -283,13 +341,15 @@ const TexRepl *texpack_find(u64 h) {
     }
     if (st != S_READY) return NULL;
     s->used = host_seconds();
-    return s->r;
+    return publish(s);
 }
 void texpack_reload(void) {
     pthread_mutex_lock(&g_mx);
     g_qn = 0;   /* (what waits is dropped; what is being read is waited for) */
     while (g_busy) pthread_cond_wait(&g_idle, &g_mx);
-    for (int i = 0; i < NSLOT; i++) drop(g_slot[i].r);
+    for (int i = 0; i < NSLOT; i++) drop(&g_slot[i]);
+    g_ntints = 0;
+    memset(g_shapes, 0, sizeof g_shapes);
     memset(g_slot, 0, sizeof g_slot); g_bytes = 0; g_count = 0; g_scanned = 0;
     pthread_mutex_unlock(&g_mx);
 }
@@ -306,8 +366,9 @@ static u64 *dump_slot(u64 h) {
 }
 int texpack_dumped(u64 h) { u64 *d = dump_slot(h); return !d || *d == h || g_ndumped >= NSLOT * 3 / 4; }
 void texpack_dump(u64 h, const u32 *argb, int w, int hh) {
-    if (texpack_dumped(h)) return;
-    *dump_slot(h) = h; g_ndumped++;
+    u64 *entry = dump_slot(h);
+    if (!entry || *entry == h || g_ndumped >= NSLOT * 3 / 4) return;
+    *entry = h; g_ndumped++;
     char dir[1200], parent[1200], p[1300];
     snprintf(parent, sizeof parent, "%s", pack_dir()); snprintf(dir, sizeof dir, "%sdump", pack_dir());
 #ifdef _WIN32
