@@ -3614,13 +3614,13 @@ const char *assist_st_ware_name(int id) {
     if (id == 0x01) cm = 80; else if (id == 0x59) cm = 93; else if (id == 0x42) cm = 92;
     else if (id >= 0x46 && id <= 0x55) cm = 126 + (id - 0x46);   /* (the treasures, in ItemId order) */
     else if (id == 0x43) sm = 58; else if (id == 0x44) sm = 63; else if (id == 0x45) sm = 68;
-    else if (id == 0x28) sm = 48; else if (id == 0x29 || id == 0x5A) sm = 23; else if (id == 0x2A || id == 0x5B) sm = 33;
+    else if (id == 0x28) sm = 48; else if (id == 0x29 || id == 0x5A) sm = 23; else if (id == 0x04 || id == 0x2A || id == 0x5B) sm = 33;   /* (0x04: the first bomb bag) */
     else if (id == 0x56) sm = 28; else if (id == 0x57) sm = 38;
     if (cm >= 0 && bmg_rom_text("collect", cm, t, sizeof t, NULL, 0) > 0 && !strchr(t, '\n')) snprintf(names[id], sizeof names[id], "%s", t);
     else if (sm >= 0 && bmg_rom_text("shop", sm, t, sizeof t, hl, sizeof hl) > 0 && hl[0]) {
         /* (the shopkeeper's word for it, in title case: \"red potion\" -> \"Red Potion\") */
-        int up = 1, k = 0;
-        for (const char *q = hl; *q && k < 39; q++) { char ch = *q; if (ch == '\n') ch = ' '; if (up && ch >= 'a' && ch <= 'z') ch = (char)(ch - 32); up = ch == ' '; names[id][k++] = ch; }
+        int up = 1, k = 0, every = !strcmp(language_dir(), "English");   /* (elsewhere only the first letter, as the game's own names: "Saco de bombas") */
+        for (const char *q = hl; *q && k < 39; q++) { char ch = *q; if (ch == '\n') ch = ' '; if (up && ch >= 'a' && ch <= 'z') ch = (char)(ch - 32); up = every && ch == ' '; names[id][k++] = ch; }
         while (k && names[id][k - 1] == ' ') k--;
         names[id][k] = 0;
     } else snprintf(names[id], sizeof names[id], "?");
@@ -4129,6 +4129,12 @@ int assist_st_shop_line(const char *file, int msg, char *out, int max) {
                 if (pr >= 0) { snprintf(tmp, sizeof tmp, "%d", pr); for (const char *q = tmp; *q; q++) out[k++] = *q; }
             } else if (sz >= 4 && c1 == 0xFE && c2 == 0x08 && w >= 0) {
                 for (const char *q = assist_st_ware_name(g_sw_id[w]); *q && k < max - 8; q++) out[k++] = *q;
+            } else if (sz >= 8 && c1 == 0x04 && c2 == 0x01) {   /* (Spanish: the word for the number before it: none, one, several, "rupias\0rupia\0rupias\0") */
+                u32 q = p + 6, e = p + (u32)sz - 2;
+                if ((w >= 0 ? shop_price_of(g_sw_actor[w], g_sw_id[w]) : 0) == 1) { while (q + 1 < e && B16(q)) q += 2; q += 2; }
+                for (u16 u; q + 1 < e && k < max - 8 && (u = (u16)B16(q)); q += 2) {
+                    if (u < 0x80) out[k++] = (char)u; else if (u < 0x800) { out[k++] = (char)(0xC0 | u >> 6); out[k++] = (char)(0x80 | (u & 63)); }
+                }
             }
             p += sz > 2 ? (u32)sz - 2 : 0;
             continue;
