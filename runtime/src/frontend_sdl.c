@@ -70,6 +70,10 @@ static int g_canvas_w, g_canvas_h;
  * Spirit Tracks has its own, it gets the two-screen layouts (side by side by default) */
 static int layout_for_game(int l) { return l; }   /* (both games have the single-screen layout now; ST via gamestate.c) */
 int single_main_layer(const u32 **px, int *w, int *h, float *x, float *y, float *dw, float *dh);
+u32 single_main_ver(void);
+int single_mini_layer(const u32 **px, int *w, int *h, int *stride, u32 *ver, int *dy0, int *dy1,
+                      float *x, float *y, float *dw, float *dh, float *r, float *b, float *shx, float *shy, int *alpha, int *smooth);
+void single_mini_style(u32 *rim, u32 *shc, int *sha, float *orad);
 const u32 *single_overlay(int *w, int *h);
 int single_overlay_dirty(int (*r)[4], int max);
 
@@ -138,7 +142,8 @@ static void frame_show(void) { if (g_gls) glshow_present(); else SDL_RenderPrese
 /* V-sync (settings): the picture waits for the monitor. With OpenGL "adaptive" when the
  * card has it: a late picture is shown at once instead of waiting a whole refresh. */
 static int g_vsync = 1;
-static struct { int ok, smooth, cw, ch, split, ww, wh; float dx, dy, dw, dh; SDL_Rect rc; } g_sub;   /* how the last picture was drawn (frames in between) */
+static struct { int ok, smooth, cw, ch, split, ww, wh; float dx, dy, dw, dh; SDL_Rect rc;
+                int mini_on, mini_a, mini_sm; float mx, my, mdw, mdh, mr, mb, mshx, mshy; } g_sub;   /* how the last picture was drawn (frames in between) */
 static void vsync_apply(void) {
     extern int g_control;
     int on = g_vsync && !g_control;
@@ -696,6 +701,7 @@ void frontend_sdl_init(int headless) {
     g_layout = layout_for_game(g_layout);
     g_single = g_layout == LAYOUT_SINGLE;
     settings_apply();
+    if (g_gls) { void gl3d_warmup(void); gl3d_warmup(); }
     { void update_startup(void); update_startup(); }   /* (both games: was Phantom Hourglass only, so Spirit Tracks never looked for updates at start) */
 }
 
@@ -967,6 +973,7 @@ static void clip_pause_loop(void) {
         if (g_sub.ok && g_gls && gpu2d_hd_gl_sub(0.5)) {
             frame_clear(g_sub.ww, g_sub.wh);
             glshow_hd_draw(g_sub.dx, g_sub.dy, g_sub.dw, g_sub.dh, g_sub.smooth);
+            if (g_sub.mini_on) glshow_mini_draw(g_sub.mx, g_sub.my, g_sub.mdw, g_sub.mdh, g_sub.mr, g_sub.mb, g_sub.mshx, g_sub.mshy, g_sub.mini_a, g_sub.mini_sm);
             tex_draw(T_CANVAS, 0, 0, (float)g_sub.cw, (float)g_sub.ch, (float)g_sub.rc.x, (float)g_sub.rc.y, (float)g_sub.rc.w, (float)g_sub.rc.h, g_sub.split ? 2 : 0, 255, 1);
             frame_show();
         }
@@ -1341,14 +1348,42 @@ void frontend_frame(void) {
                 int smooth = mk == 3 || !(fabsf(pxw / mw - roundf(pxw / mw)) < 0.01f && pxw >= mw);   /* whole multiples: sharp */
                 if (mk == 2) {
                     glshow_hd_draw(ddx * g_ux, ddy * g_uy, ddw * g_ux, ddh * g_uy, smooth);   /* already on the card */
-                    g_sub.ok = 1; g_sub.dx = ddx * g_ux; g_sub.dy = ddy * g_uy; g_sub.dw = ddw * g_ux; g_sub.dh = ddh * g_uy; g_sub.smooth = smooth;
+                    /* The map inset owns the upper camera. Subframes of the
+                     * previous field view would flash through its aperture. */
+                    g_sub.ok = strcmp(single_context(), "map") != 0;
+                    g_sub.dx = ddx * g_ux; g_sub.dy = ddy * g_uy; g_sub.dw = ddw * g_ux; g_sub.dh = ddh * g_uy; g_sub.smooth = smooth;
                 }
                 else {
+                    static u32 main_ver; static const u32 *main_ptr;
+                    u32 mver = single_main_ver();
                     double tu = host_seconds();
-                    tex_size(T_MAIN, mw, mh);
-                    tex_put(T_MAIN, 0, 0, mw, mh, mp, mw);
+                    int mf = tex_size(T_MAIN, mw, mh);
+                    if (mf || !mver || mver != main_ver || mp != main_ptr) {
+                        tex_put(T_MAIN, 0, 0, mw, mh, mp, mw);
+                        main_ver = mver; main_ptr = mp;
+                    }
                     perf_add(PF_UPLOAD, host_seconds() - tu);
                     tex_draw(T_MAIN, 0, 0, (float)mw, (float)mh, ddx, ddy, ddw, ddh, 0, 255, smooth);
+                }
+            }
+            g_sub.mini_on = 0;
+            if (g_gls) {
+                const u32 *mpx; int mw2, mh2, mstr, mdy0, mdy1, ma, msm; u32 mver;
+                float mx2, my2, mdw2, mdh2, mr, mb, mshx, mshy;
+                if (single_mini_layer(&mpx, &mw2, &mh2, &mstr, &mver, &mdy0, &mdy1, &mx2, &my2, &mdw2, &mdh2, &mr, &mb, &mshx, &mshy, &ma, &msm)) {
+                    double tu = host_seconds();
+                    glshow_mini_upload(mpx, mw2, mh2, mstr, mver, mdy0, mdy1);
+                    perf_add(PF_UPLOAD, host_seconds() - tu);
+                    float sx = (float)g_rect_canvas.w / cw * g_ux, sy = (float)g_rect_canvas.h / chh * g_uy;
+                    float dx2 = g_rect_canvas.x * g_ux + mx2 * sx, dy2 = g_rect_canvas.y * g_uy + my2 * sy;
+                    float dw2 = mdw2 * sx, dh2 = mdh2 * sy;
+                    u32 mrim, mshc; int msha; float morad;
+                    single_mini_style(&mrim, &mshc, &msha, &morad);
+                    glshow_mini_style(mrim, mshc, msha, morad >= 0.0f ? morad * sy : -1.0f);
+                    glshow_mini_draw(dx2, dy2, dw2, dh2, mr * sy, mb * sy, mshx * sx, mshy * sy, ma, msm);
+                    g_sub.mini_on = 1; g_sub.mx = dx2; g_sub.my = dy2; g_sub.mdw = dw2; g_sub.mdh = dh2;
+                    g_sub.mr = mr * sy; g_sub.mb = mb * sy; g_sub.mshx = mshx * sx; g_sub.mshy = mshy * sy;
+                    g_sub.mini_a = ma; g_sub.mini_sm = msm;
                 }
             }
             {   /* the port's overlay: only the parts that changed go to the window */
@@ -1479,6 +1514,7 @@ drawn:
                 if (!gpu2d_hd_gl_sub(frac)) break;
                 frame_clear(g_sub.ww, g_sub.wh);
                 glshow_hd_draw(g_sub.dx, g_sub.dy, g_sub.dw, g_sub.dh, g_sub.smooth);
+                if (g_sub.mini_on) glshow_mini_draw(g_sub.mx, g_sub.my, g_sub.mdw, g_sub.mdh, g_sub.mr, g_sub.mb, g_sub.mshx, g_sub.mshy, g_sub.mini_a, g_sub.mini_sm);
                 tex_draw(T_CANVAS, 0, 0, (float)g_sub.cw, (float)g_sub.ch, (float)g_sub.rc.x, (float)g_sub.rc.y, (float)g_sub.rc.w, (float)g_sub.rc.h, g_sub.split ? 2 : 0, 255, 1);
                 draw_pointer();
                 subshot(k);

@@ -103,8 +103,13 @@ static void read_one(Slot *s) {
     if (px && !r) { stbi_image_free(px); px = NULL; }
     if (px) {
         static u32 serial;
-        r->terrain = terrain; r->mat = s->mat;
-        tex_bleed(px, w, h);
+        int opaque = 1, any_zero = 0;
+        for (size_t i = 0, np = (size_t)w * h; i < np; i++) {
+            u8 a = px[i * 4 + 3];
+            if (a != 255) { opaque = 0; if (!a) { any_zero = 1; break; } }
+        }
+        r->terrain = terrain; r->mat = s->mat; r->opaque = (u8)opaque;
+        if (any_zero) tex_bleed(px, w, h);
         r->w = w; r->h = h; r->rgba = (u32 *)px; r->serial = __atomic_add_fetch(&serial, 1, __ATOMIC_RELAXED);
         s->used = host_seconds(); s->handle = handle;
         __atomic_add_fetch(&g_bytes, (size_t)w * h * 4, __ATOMIC_RELAXED);
@@ -128,7 +133,14 @@ static void want(Slot *s, int early) {   /* early: after all the others */
     s->early = early;
     if (at_once()) { read_one(s); return; }
     static int started, ok;
-    if (!started) { started = 1; pthread_t t; for (int i = 0; i < 2; i++) if (!pthread_create(&t, NULL, reader, NULL)) { pthread_detach(t); ok = 1; } }
+    if (!started) {
+        int host_cpu_count(void);
+        int nt = host_cpu_count() / 2;
+        if (nt < 2) nt = 2;
+        if (nt > 6) nt = 6;
+        started = 1; pthread_t t;
+        for (int i = 0; i < nt; i++) if (!pthread_create(&t, NULL, reader, NULL)) { pthread_detach(t); ok = 1; }
+    }
     if (!ok) { read_one(s); return; }
     pthread_mutex_lock(&g_mx);
     __atomic_store_n(&s->state, S_QUEUED, __ATOMIC_RELAXED);

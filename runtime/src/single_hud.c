@@ -345,6 +345,141 @@ void sc_top_look(const u32 *top, int alpha, int cine) {
     if (on) memcpy(held, top, sizeof held);
     sc_framed(on ? top : held, 256, 192, 0, 0, 256, 192, x, y, w, h, a);
 }
+typedef struct {
+    const u32 *px;
+    int w, h, stride, alpha, smooth, on, dy0, dy1, framed, role;
+    u32 ver;
+    float x, y, dw, dh, r, b, shx, shy;
+    const u32 *src; int sw, cx, cy, cw, ch;
+    u32 rim_col, sh_col; int sh_alpha; float outer_rad;
+} MiniLayer;
+static MiniLayer g_minil;
+void sc_mini_reset(void) { g_minil.on = 0; }
+void sc_mini_flatten(void) {
+    if (!g_minil.on) return;
+    if (g_minil.framed == 2) {
+        float f = g_minil.b, r = g_minil.outer_rad;
+        sc_fill(g_minil.x - f + g_minil.shx, g_minil.y - f + g_minil.shy, g_minil.dw + 2 * f, g_minil.dh + 2 * f, 0xFF000000u | g_minil.sh_col, g_minil.sh_alpha, r);
+        sc_fill(g_minil.x - f, g_minil.y - f, g_minil.dw + 2 * f, g_minil.dh + 2 * f, 0xFF000000u | g_minil.rim_col, g_minil.alpha, r);
+        ROLE(g_minil.role, sc_blit(g_minil.src, g_minil.sw, 192, g_minil.cx, g_minil.cy, g_minil.cw, g_minil.ch,
+                                   g_minil.x, g_minil.y, g_minil.dw, g_minil.dh, g_minil.alpha, 0, 0, 0));
+    } else if (g_minil.framed)
+        ROLE(g_minil.role, sc_framed(g_minil.src, g_minil.sw, 192, g_minil.cx, g_minil.cy, g_minil.cw, g_minil.ch,
+                                     g_minil.x, g_minil.y, g_minil.dw, g_minil.dh, g_minil.alpha));
+    else
+        ROLE(g_minil.role, sc_blit(g_minil.src, g_minil.sw, 192, g_minil.cx, g_minil.cy, g_minil.cw, g_minil.ch,
+                                   g_minil.x, g_minil.y, g_minil.dw, g_minil.dh, g_minil.alpha, 0, 0, 0));
+}
+int sc_map_gpu(const u32 *img, float dw, float dh, int role) {
+    if (!g_split_ok || !glshow_active() || !sc_main_layer_active()) return 0;
+    int bx1 = (int)floorf(dw), by1 = (int)ceilf(dh);
+    if (!sc_canvas_empty_rect(0, 0, bx1, by1)) return 0;
+    static u32 copy[256 * 192]; static int copy_ok;
+    static int gl_hd = -1, gl_role = -1, gl_w, gl_h, gl_stride, gl_smooth, gl_dy0, gl_dy1;
+    static const u32 *gl_px;
+    static u32 gl_ver, raw_ver;
+    static float gl_dw;
+    int hd_key = (int)(bg2d_gen() << 8) + g_compare_ds * 64 + g_hd2d * 4 + g_hd2d_style;
+    int same = gl_px != NULL && copy_ok && gl_hd == hd_key && gl_role == role && fabsf(gl_dw - dw) < 0.5f &&
+               !memcmp(copy, img, sizeof copy);
+    if (!same) {
+        memcpy(copy, img, sizeof copy);
+        copy_ok = 1;
+        const u32 *src = img; int sw = 256, scx = 0, scy = 0, scw = 256, sch = 192;
+        u32 ver = 0; int dy0 = 0, dy1 = 192;
+        int filt = g_hd2d && !g_compare_ds && role && !(g_hd2d == 2 && role == R2D_HUD);
+        int scaled = 0;
+        if ((filt || (role && !g_blit_noletters && tf_active())) && dw >= 256 * (filt ? 1.15f : 1.75f) && dh >= 192 * (filt ? 1.15f : 1.75f)) {
+            ROLE(role, scaled = sc_hd2d_swap_v(&src, &sw, &scx, &scy, &scw, &sch, dw, filt, &ver));
+            if (scaled) {
+                if (role == R2D_MAP) { dy0 = 0; dy1 = sch; }
+                else { extern int g_hd2d_dy0, g_hd2d_dy1; dy0 = g_hd2d_dy0; dy1 = g_hd2d_dy1; }
+            }
+        }
+        if (!scaled) {
+            src = copy; sw = 256; scx = 0; scy = 0; scw = 256; sch = 192;
+            ver = 0x40000000u | (++raw_ver & 0x3FFFFFFFu);
+            dy0 = 0; dy1 = 192;
+        }
+        gl_px = src + (size_t)scy * sw + scx;
+        gl_w = scw; gl_h = sch; gl_stride = sw;
+        gl_ver = ver; gl_dy0 = dy0; gl_dy1 = dy1;
+        gl_smooth = !(fabsf(dw / scw - roundf(dw / scw)) < 0.01f && dw >= scw);
+        gl_hd = hd_key; gl_role = role; gl_dw = dw;
+    }
+    g_minil = (MiniLayer){
+        gl_px, gl_w, gl_h, gl_stride, 256, gl_smooth, 1, gl_dy0, gl_dy1, 0, role, gl_ver,
+        0, 0, dw, dh, 0, 0, 0, 0, img, 256, 0, 0, 256, 192,
+        0x2A2018u, 0x000000u, -1, -1.0f
+    };
+    return 1;
+}
+int sc_frieze_gpu(const u32 *img, int x0, int y0, int w, int h, float lx, float ly, float dw, float dh, float ls) {
+    if (!g_split_ok || !glshow_active() || !sc_main_layer_active()) return 0;
+    float f = ls * 4.0f, orad = ls * 3.0f, shx = ls * 3.0f, shy = ls * 4.0f;
+    int bx0 = (int)floorf(lx - f), by0 = (int)floorf(ly - f);
+    int bx1 = (int)ceilf(lx + dw + f + shx), by1 = (int)ceilf(ly + dh + f + shy);
+    if (bx0 < 0) bx0 = 0;
+    if (by0 < 0) by0 = 0;
+    if (bx1 > g_cw) bx1 = g_cw;
+    if (by1 > g_ch) by1 = g_ch;
+    if (!sc_canvas_empty_rect(bx0, by0, bx1, by1)) return 0;
+    static u32 copy[256 * 192]; static int copy_ok, copy_x0, copy_y0, copy_w, copy_h;
+    static int gl_hd = -1, gl_w, gl_h, gl_stride, gl_smooth, gl_dy0, gl_dy1;
+    static const u32 *gl_px;
+    static u32 gl_ver, raw_ver;
+    static float gl_dw;
+    int hd_key = (int)(bg2d_gen() << 8) + g_compare_ds * 64 + g_hd2d * 4 + g_hd2d_style;
+    int same = gl_px != NULL && copy_ok && gl_hd == hd_key && copy_x0 == x0 && copy_y0 == y0 &&
+               copy_w == w && copy_h == h && fabsf(gl_dw - dw) < 0.5f;
+    for (int yy = 0; same && yy < h; yy++)
+        same = !memcmp(&copy[yy * w], &img[(y0 + yy) * 256 + x0], (size_t)w * 4);
+    if (!same) {
+        for (int yy = 0; yy < h; yy++) memcpy(&copy[yy * w], &img[(y0 + yy) * 256 + x0], (size_t)w * 4);
+        copy_ok = 1; copy_x0 = x0; copy_y0 = y0; copy_w = w; copy_h = h;
+        const u32 *src = img; int sw = 256, scx = x0, scy = y0, scw = w, sch = h;
+        u32 ver = 0; int dy0 = 0, dy1 = h;
+        int filt = g_hd2d && !g_compare_ds;
+        int scaled = 0;
+        if (filt && dw >= w * 1.15f && dh >= h * 1.15f) {
+            ROLE(R2D_UI, scaled = sc_hd2d_swap_v(&src, &sw, &scx, &scy, &scw, &sch, dw, filt, &ver));
+            if (scaled) {
+                extern int g_hd2d_dy0, g_hd2d_dy1;
+                dy0 = g_hd2d_dy0; dy1 = g_hd2d_dy1;
+            }
+        }
+        if (!scaled) {
+            src = copy; sw = w; scx = 0; scy = 0; scw = w; sch = h;
+            ver = 0x20000000u | (++raw_ver & 0x1FFFFFFFu);
+            dy0 = 0; dy1 = h;
+        }
+        gl_px = src + (size_t)scy * sw + scx;
+        gl_w = scw; gl_h = sch; gl_stride = sw;
+        gl_ver = ver; gl_dy0 = dy0; gl_dy1 = dy1;
+        gl_smooth = !(fabsf(dw / scw - roundf(dw / scw)) < 0.01f && dw >= scw);
+        gl_hd = hd_key; gl_dw = dw;
+    }
+    g_minil = (MiniLayer){
+        gl_px, gl_w, gl_h, gl_stride, 256, gl_smooth, 1, gl_dy0, gl_dy1, 2, R2D_UI, gl_ver,
+        lx, ly, dw, dh, 0.0f, f, shx, shy, img, 256, x0, y0, w, h,
+        0x4A2A12u, 0x0A1A08u, 90, orad
+    };
+    return 1;
+}
+void single_mini_style(u32 *rim, u32 *shc, int *sha, float *orad) {
+    if (!g_minil.on) { *rim = 0x2A2018u; *shc = 0x000000u; *sha = -1; *orad = -1.0f; return; }
+    *rim = g_minil.rim_col; *shc = g_minil.sh_col; *sha = g_minil.sh_alpha; *orad = g_minil.outer_rad;
+}
+int single_mini_layer(const u32 **px, int *w, int *h, int *stride, u32 *ver, int *dy0, int *dy1,
+                      float *x, float *y, float *dw, float *dh, float *r, float *b, float *shx, float *shy, int *alpha, int *smooth) {
+    if (!g_minil.on || !g_minil.px) return 0;
+    *px = g_minil.px; *w = g_minil.w; *h = g_minil.h; *stride = g_minil.stride;
+    *ver = g_minil.ver; *dy0 = g_minil.dy0; *dy1 = g_minil.dy1;
+    *x = g_minil.x; *y = g_minil.y; *dw = g_minil.dw; *dh = g_minil.dh;
+    *r = g_minil.r; *b = g_minil.b; *shx = g_minil.shx; *shy = g_minil.shy;
+    *alpha = g_minil.alpha; *smooth = g_minil.smooth;
+    return 1;
+}
 void sc_minimap(const u32 *img, int big, int alpha) {
     double t0 = sc_cp_on() ? host_seconds() : 0;
     int cx = 6, cy = 6, cw = 244, ch = 170;
@@ -353,17 +488,9 @@ void sc_minimap(const u32 *img, int big, int alpha) {
     float y = big ? (g_ch - h) * 0.5f : sc_mini_top();
     if (big) sc_dim(110);
     int a = (big ? 256 : 235) * alpha / 256;
-    if (!big) {
-        g_mini_drawn = 1;
-        for (int yy = 0; yy < ch; yy++) memcpy(&g_mini_copy[yy * cw], &img[(cy + yy) * 256 + cx], (size_t)cw * 4);
-        g_mini_copy_ok = 1;
-    }
-    /* The corner map is the same picture for many frames (it changes when Link's mark
-     * moves a map pixel): when it is drawn on the empty overlay, the scaled, framed
-     * result is kept and copied back while the map and its place stay the same. */
-    static struct { u32 *px; size_t cap; u32 hash; int x0, y0, w, h, a, cw, ch, ok, hd; float fx, fy; } mc;
+    static struct { u32 *px; size_t cap; int x0, y0, w, h, a, cw, ch, ok, hd; float fx, fy; } mc;
     int keep = !big && g_split_ok && sc_main_layer_active();
-    int bx0 = 0, by0 = 0, bx1 = 0, by1 = 0; u32 hash = 2166136261u;
+    int bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
     if (keep) {
         float m = g_ch * 0.02f + 3;
         bx0 = (int)(x - m); by0 = (int)(y - m); bx1 = (int)(x + w + m) + 1; by1 = (int)(y + h + m) + 1;
@@ -371,29 +498,91 @@ void sc_minimap(const u32 *img, int big, int alpha) {
         if (by0 < 0) by0 = 0;
         if (bx1 > g_cw) bx1 = g_cw;
         if (by1 > g_ch) by1 = g_ch;
-        for (int yy = by0; yy < by1 && keep; yy++) {   /* (nothing drawn there yet?) */
-            const u32 *row = &g_canvas[(size_t)yy * g_cw];
-            for (int xx = bx0; xx < bx1; xx++) if (row[xx]) { keep = 0; break; }
+        if (!sc_canvas_empty_rect(bx0, by0, bx1, by1)) {
+            for (int yy = by0; yy < by1 && keep; yy++) {   /* (nothing drawn there yet?) */
+                const u32 *row = &g_canvas[(size_t)yy * g_cw];
+                int xx = bx0;
+                for (; xx + 3 < bx1; xx += 4) if (row[xx] | row[xx + 1] | row[xx + 2] | row[xx + 3]) { keep = 0; break; }
+                for (; xx < bx1 && keep; xx++) if (row[xx]) { keep = 0; break; }
+            }
         }
     }
+    /* GPU-composited corner minimap: keeps exact HD2D/sprites/shadow/rim/rounded
+     * corners while avoiding CPU bilinear scaling, canvas clearing and upload. */
+    if (keep && glshow_active()) {
+        int hd_key = (int)(bg2d_gen() << 8) + g_compare_ds * 64 + g_hd2d * 4 + g_hd2d_style;
+        static int gl_hd = -1, gl_w, gl_h, gl_stride, gl_smooth, gl_dy0, gl_dy1;
+        static const u32 *gl_px;
+        static u32 gl_ver, raw_ver;
+        static float gl_dw;
+        int same = gl_px != NULL && g_mini_copy_ok && gl_hd == hd_key && fabsf(gl_dw - w) < 0.5f;
+        for (int yy = 0; same && yy < ch; yy++)
+            same = !memcmp(&g_mini_copy[yy * cw], &img[(cy + yy) * 256 + cx], (size_t)cw * 4);
+        if (!same) {
+            for (int yy = 0; yy < ch; yy++) memcpy(&g_mini_copy[yy * cw], &img[(cy + yy) * 256 + cx], (size_t)cw * 4);
+            g_mini_copy_ok = 1;
+            const u32 *src = img; int sw = 256, scx = cx, scy = cy, scw = cw, sch = ch;
+            u32 ver = 0; int dy0 = 0, dy1 = ch;
+            int filt = g_hd2d && !g_compare_ds && g_hd2d != 2;
+            int scaled = 0;
+            if ((filt || (!g_blit_noletters && tf_active())) && w >= scw * (filt ? 1.15f : 1.75f) && h >= sch * (filt ? 1.15f : 1.75f)) {
+                ROLE(R2D_HUD, scaled = sc_hd2d_swap_v(&src, &sw, &scx, &scy, &scw, &sch, w, filt, &ver));
+                if (scaled) {
+                    extern int g_hd2d_dy0, g_hd2d_dy1;
+                    dy0 = g_hd2d_dy0; dy1 = g_hd2d_dy1;
+                }
+            }
+            if (!scaled) {
+                src = g_mini_copy; sw = cw; scx = 0; scy = 0; scw = cw; sch = ch;
+                ver = 0x80000000u | (++raw_ver & 0x7FFFFFFFu);
+                dy0 = 0; dy1 = ch;
+            }
+            gl_px = src + (size_t)scy * sw + scx;
+            gl_w = scw; gl_h = sch; gl_stride = sw;
+            gl_ver = ver; gl_dy0 = dy0; gl_dy1 = dy1;
+            gl_smooth = !(fabsf(w / scw - roundf(w / scw)) < 0.01f && w >= scw);
+            gl_hd = hd_key; gl_dw = w;
+        }
+        g_mini_drawn = 1;
+        g_minil = (MiniLayer){
+            gl_px, gl_w, gl_h, gl_stride, a, gl_smooth, 1, gl_dy0, gl_dy1, 1, R2D_HUD, gl_ver,
+            x, y, w, h, g_ch * 0.02f, g_ch * 0.006f, g_ch * 0.006f, g_ch * 0.008f,
+            img, 256, cx, cy, cw, ch,
+            0x2A2018u, 0x000000u, -1, -1.0f
+        };
+        if (sc_cp_on()) g_cp[3] += host_seconds() - t0;
+        return;
+    }
     if (keep) {
-        for (int yy = cy; yy < cy + ch; yy++) { const u32 *row = &img[yy * 256 + cx]; for (int xx = 0; xx < cw; xx++) hash = (hash ^ row[xx]) * 16777619u; }
+        /* The unscaled crop is already kept for the HUD. Compare it
+         * directly and stop at the first changed row. The cached pixels
+         * and the crop must be invalidated together on an uncached draw. */
+        int same = mc.ok && g_mini_copy_ok;
+        for (int yy = 0; same && yy < ch; yy++)
+            same = !memcmp(&g_mini_copy[yy * cw], &img[(cy + yy) * 256 + cx], (size_t)cw * 4);
         int rw = bx1 - bx0, rh = by1 - by0;
-        if (mc.ok && mc.hash == hash && mc.x0 == bx0 && mc.y0 == by0 && mc.w == rw && mc.h == rh && mc.a == a && mc.cw == g_cw && mc.ch == g_ch && mc.fx == x && mc.fy == y && mc.hd == (int)(bg2d_gen() << 8) + g_compare_ds * 64 + g_hd2d * 4 + g_hd2d_style) {
+        if (same && mc.x0 == bx0 && mc.y0 == by0 && mc.w == rw && mc.h == rh && mc.a == a && mc.cw == g_cw && mc.ch == g_ch && mc.fx == x && mc.fy == y && mc.hd == (int)(bg2d_gen() << 8) + g_compare_ds * 64 + g_hd2d * 4 + g_hd2d_style) {
             for (int yy = 0; yy < rh; yy++) memcpy(&g_canvas[(size_t)(by0 + yy) * g_cw + bx0], &mc.px[(size_t)yy * rw], (size_t)rw * 4);
             sc_touched(bx0, by0, bx1, by1);
+            if (!big) { g_mini_drawn = 1; g_mini_copy_ok = 1; }
             if (sc_cp_on()) g_cp[3] += host_seconds() - t0;
             return;
         }
     }
-    ROLE(R2D_HUD, sc_framed(img, 256, 192, cx, cy, cw, ch, x, y, w, h, a));
+    if (!big) {
+        mc.ok = 0;
+        g_mini_drawn = 1;
+        for (int yy = 0; yy < ch; yy++) memcpy(&g_mini_copy[yy * cw], &img[(cy + yy) * 256 + cx], (size_t)cw * 4);
+        g_mini_copy_ok = 1;
+    }
+    ROLE(big && !g_game_ph && g_hd2d == 1 ? R2D_MAP : R2D_HUD,
+         sc_framed(img, 256, 192, cx, cy, cw, ch, x, y, w, h, a));
     if (keep) {
         int rw = bx1 - bx0, rh = by1 - by0; size_t need = (size_t)rw * rh;
         if (need > mc.cap) { free(mc.px); mc.px = malloc(need * 4); mc.cap = mc.px ? need : 0; }
-        mc.ok = 0;
         if (mc.px && need) {
             for (int yy = 0; yy < rh; yy++) memcpy(&mc.px[(size_t)yy * rw], &g_canvas[(size_t)(by0 + yy) * g_cw + bx0], (size_t)rw * 4);
-            mc.hash = hash; mc.x0 = bx0; mc.y0 = by0; mc.w = rw; mc.h = rh; mc.a = a; mc.cw = g_cw; mc.ch = g_ch; mc.fx = x; mc.fy = y; mc.hd = (int)(bg2d_gen() << 8) + g_compare_ds * 64 + g_hd2d * 4 + g_hd2d_style; mc.ok = 1;
+            mc.x0 = bx0; mc.y0 = by0; mc.w = rw; mc.h = rh; mc.a = a; mc.cw = g_cw; mc.ch = g_ch; mc.fx = x; mc.fy = y; mc.hd = (int)(bg2d_gen() << 8) + g_compare_ds * 64 + g_hd2d * 4 + g_hd2d_style; mc.ok = 1;
         }
     }
     if (sc_cp_on()) g_cp[3] += host_seconds() - t0;

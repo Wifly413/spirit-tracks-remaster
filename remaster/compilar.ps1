@@ -1,4 +1,4 @@
-# Compila el remaster (Spirit Tracks Europa Rev 1) con las herramientas que dejo remaster\crear.ps1
+﻿# Compila el remaster (Spirit Tracks Europa Rev 1) con las herramientas que dejo remaster\crear.ps1
 # en C:\STRemaster (o en D:\STBuild, si existe; -Work elige otra carpeta).
 #   pwsh remaster\compilar.ps1            solo recompila lo que ha cambiado
 #   pwsh remaster\compilar.ps1 -Traducir  vuelve a extraer y traducir la ROM (tras cambiar recomp\)
@@ -67,7 +67,7 @@ RT := $W/src/runtime/src
 GOBJS := `$(patsubst `$(GEN)/%.c,gen_%.o,`$(wildcard `$(GEN)/*.c))
 ROBJS := `$(patsubst `$(RT)/%.c,rt_%.o,`$(wildcard `$(RT)/*.c))
 INC := -I$W/src/runtime/include -I$S/include
-GFLAGS := -std=gnu17 -fpermissive -O1 -fno-stack-protector -w -fno-strict-aliasing `$(INC)
+GFLAGS := -std=gnu17 -fpermissive -O2 -fno-stack-protector -w -fno-strict-aliasing `$(INC)
 RFLAGS := -std=gnu17 -fpermissive -O2 -fno-stack-protector -fno-reorder-functions -fno-reorder-blocks-and-partition -w -fno-strict-aliasing -DPH_SDL -DGAME_ST -DPH_VERSION=\"$Version\" -DPH_DLG_FILE=\"$W/src/runtime/data/dialogue.txt\" `$(INC)
 include $W/src/runtime/link_order.mk
 st-remaster.exe: `$(LINKOBJS) ph_res.o

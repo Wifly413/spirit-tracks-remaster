@@ -49,9 +49,9 @@ static void *worker(void *arg) {
             if (job != seen) break;
             if (spin < 4000) { relax(); continue; }
             pthread_mutex_lock(&g_mx);
-            g_sleeping++;
-            while ((u32)(__atomic_load_n(&g_ctr, __ATOMIC_ACQUIRE) >> 32) == seen) pthread_cond_wait(&g_go, &g_mx);
-            g_sleeping--;
+            __atomic_add_fetch(&g_sleeping, 1, __ATOMIC_SEQ_CST);
+            while ((u32)(__atomic_load_n(&g_ctr, __ATOMIC_SEQ_CST) >> 32) == seen) pthread_cond_wait(&g_go, &g_mx);
+            __atomic_sub_fetch(&g_sleeping, 1, __ATOMIC_SEQ_CST);
             pthread_mutex_unlock(&g_mx);
             spin = 0;
         }
@@ -78,10 +78,12 @@ void pool_run_n(void (*fn)(void *, int, int), void *ctx, int bands) {
     __atomic_store_n(&g_bands, bands, __ATOMIC_RELEASE);
     __atomic_store_n(&g_done, 0, __ATOMIC_RELEASE);
     job++;
-    __atomic_store_n(&g_ctr, (u64)job << 32, __ATOMIC_RELEASE);
-    pthread_mutex_lock(&g_mx);
-    if (g_sleeping) pthread_cond_broadcast(&g_go);
-    pthread_mutex_unlock(&g_mx);
+    __atomic_store_n(&g_ctr, (u64)job << 32, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&g_sleeping, __ATOMIC_SEQ_CST)) {
+        pthread_mutex_lock(&g_mx);
+        if (g_sleeping) pthread_cond_broadcast(&g_go);
+        pthread_mutex_unlock(&g_mx);
+    }
     take_bands(job);
     while (__atomic_load_n(&g_done, __ATOMIC_ACQUIRE) < bands) relax();
 }

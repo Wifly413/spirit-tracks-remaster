@@ -83,15 +83,34 @@ void texhd_scale_rect(const uint32_t *src, int w, int h, int k, int flags, int r
         if (hv != hv_s) free(hv);
         return;
     }
-    for (int pass = 0; pass < 2; pass++) {
-        int n = pass ? MS : NS, o = pass ? ry : rx; int *ci = pass ? cy : cx; float *wt = pass ? hv : wv;
-        for (int s = 0; s < n; s++) {
-            /* the pixel's cell is fixed by its centre, so its 2 x 2 samples share one set of colours */
+    float bell_tab[12][4];
+    if (k >= 1 && k <= 6) {
+        for (int s = 0; s < k * S; s++) {
             float uc = ((float)(s / S) + 0.5f) / (float)k - 0.5f, u = ((float)s + 0.5f) / (float)(k * S) - 0.5f;
             int i = (int)floorf(uc); float f = u - (float)i, sum = 0;
-            ci[s] = i + o;
-            for (int j = 0; j < 4; j++) sum += wt[s * 4 + j] = bell(f - (float)(j - 1));
-            for (int j = 0; j < 4; j++) wt[s * 4 + j] /= sum;
+            for (int j = 0; j < 4; j++) sum += bell_tab[s][j] = bell(f - (float)(j - 1));
+            float inv = 1.0f / sum;
+            for (int j = 0; j < 4; j++) bell_tab[s][j] *= inv;
+        }
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        int n = pass ? MS : NS, o = pass ? ry : rx; int *ci = pass ? cy : cx; float *wt = pass ? hv : wv;
+        if (k >= 1 && k <= 6) {
+            int per = k * S;
+            for (int s = 0; s < n; s++) {
+                float uc = ((float)(s / S) + 0.5f) / (float)k - 0.5f;
+                ci[s] = (int)floorf(uc) + o;
+                memcpy(&wt[s * 4], bell_tab[s % per], 16);
+            }
+        } else {
+            for (int s = 0; s < n; s++) {
+                /* the pixel's cell is fixed by its centre, so its 2 x 2 samples share one set of colours */
+                float uc = ((float)(s / S) + 0.5f) / (float)k - 0.5f, u = ((float)s + 0.5f) / (float)(k * S) - 0.5f;
+                int i = (int)floorf(uc); float f = u - (float)i, sum = 0;
+                ci[s] = i + o;
+                for (int j = 0; j < 4; j++) sum += wt[s * 4 + j] = bell(f - (float)(j - 1));
+                for (int j = 0; j < 4; j++) wt[s * 4 + j] /= sum;
+            }
         }
     }
     int m = 0;
@@ -123,8 +142,78 @@ void texhd_scale_rect(const uint32_t *src, int w, int h, int k, int flags, int r
                 for (int oy = oy0; oy < oy1; oy++) { uint32_t *orow = &dst[(size_t)(ry * k + oy) * stride + (size_t)rx * k]; for (int ox = ox0; ox < ox1; ox++) orow[ox] = dc[0]; }
                 ox0 = ox1; continue;
             }
-            for (int i = 0; i < m; i++)
-                for (int j = i; j < m; j++) sim[i][j] = sim[j][i] = i == j ? 1.0f : alike(dc[i], dc[j]);
+            int disjoint = 1;
+            for (int i = 0; i < m; i++) {
+                sim[i][i] = 1.0f;
+                for (int j = i + 1; j < m; j++) {
+                    float s = alike(dc[i], dc[j]);
+                    sim[i][j] = sim[j][i] = s;
+                    if (s > 0.0f) disjoint = 0;
+                }
+            }
+            if (disjoint) {
+                /* Crisp pixel-art/HUD fast path: no two distinct colours in the 4x4 cell are alike,
+                 * so each colour's support equals its raw B-spline weight and the winner takes dc[best]. */
+                static const int order[4][2] = { { 0, 0 }, { 1, 1 }, { 1, 0 }, { 0, 1 } };
+                for (int oy = oy0; oy < oy1; oy++) {
+                    uint32_t *orow = &dst[(size_t)(ry * k + oy) * stride + (size_t)rx * k];
+                    for (int ox = ox0; ox < ox1; ox++) {
+                        float acc[4] = { 0, 0, 0, 0 }, plain[3] = { 0, 0, 0 }; int ns = 0, b0 = -1, clear = 1;
+                        for (int q = 0; q < S * S; q++) {
+                            if (q == 2 && clear) break;
+                            const float *a = &wv[(ox * S + order[q][0]) * 4], *b = &hv[(oy * S + order[q][1]) * 4];
+                            int best = 0; float bs, second;
+                            if (m == 2) {
+                                float w0 = 0.0f;
+                                for (int r = 0; r < 4; r++) {
+                                    float rw0 = 0.0f;
+                                    if (!idx[r * 4 + 0]) rw0 += a[0];
+                                    if (!idx[r * 4 + 1]) rw0 += a[1];
+                                    if (!idx[r * 4 + 2]) rw0 += a[2];
+                                    if (!idx[r * 4 + 3]) rw0 += a[3];
+                                    w0 += rw0 * b[r];
+                                }
+                                float w1 = 1.0f - w0;
+                                if (w0 >= w1) { best = 0; bs = w0; second = w1; } else { best = 1; bs = w1; second = w0; }
+                            } else {
+                                float cw[16] = { 0 };
+                                for (int r = 0; r < 4; r++) {
+                                    float br = b[r];
+                                    cw[idx[r * 4 + 0]] += a[0] * br; cw[idx[r * 4 + 1]] += a[1] * br;
+                                    cw[idx[r * 4 + 2]] += a[2] * br; cw[idx[r * 4 + 3]] += a[3] * br;
+                                }
+                                bs = -1.0f; second = 0.0f;
+                                for (int i = 0; i < m; i++) {
+                                    float sc = cw[i];
+                                    if (sc > bs) { second = bs; bs = sc; best = i; } else if (sc > second) second = sc;
+                                }
+                            }
+                            if (q == 0) b0 = best;
+                            if (best != b0 || bs - second < 0.3f) clear = 0;
+                            float al = col[best][3];
+                            acc[0] += col[best][0] * al; acc[1] += col[best][1] * al; acc[2] += col[best][2] * al; acc[3] += al;
+                            plain[0] += col[best][0]; plain[1] += col[best][1]; plain[2] += col[best][2];
+                            ns++;
+                        }
+                        if (clear) { orow[ox] = dc[b0]; continue; }
+                        uint32_t r, g, bb, al;
+                        if (acc[3] > 0.5f) {
+                            float inv = 1.0f / acc[3];
+                            r = (uint32_t)(acc[0] * inv + 0.5f); g = (uint32_t)(acc[1] * inv + 0.5f); bb = (uint32_t)(acc[2] * inv + 0.5f);
+                        } else {
+                            float inv = 1.0f / (float)ns;
+                            r = (uint32_t)(plain[0] * inv + 0.5f); g = (uint32_t)(plain[1] * inv + 0.5f); bb = (uint32_t)(plain[2] * inv + 0.5f);
+                        }
+                        al = (uint32_t)(acc[3] / (float)ns + 0.5f);
+                        if (r > 255) r = 255;
+                        if (g > 255) g = 255;
+                        if (bb > 255) bb = 255;
+                        if (al > 255) al = 255;
+                        orow[ox] = (al << 24) | (r << 16) | (g << 8) | bb;
+                    }
+                }
+                ox0 = ox1; continue;
+            }
             for (int oy = oy0; oy < oy1; oy++) {
             uint32_t *orow = &dst[(size_t)(ry * k + oy) * stride + (size_t)rx * k];
             for (int ox = ox0; ox < ox1; ox++) {

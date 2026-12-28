@@ -12,7 +12,10 @@
 # -fno-reorder-blocks-and-partition.
 STATE_OUT := state arena ui_begin update selftest interp3d texfilter texfilter_hd itemicons menuart textfont texfilter_hq2 texfilter_hq3 texfilter_hq4 control font gl3d gl3d_fx gl3d_show interp9 keybind padbind frontend_headless frontend_sdl hostmic launcher mapobj pool prof romfs settings single single_draw single_boards single_hud clips texpack ui2d bg2d tr assist assist_st assist_st_ui assist_st_rail ph_orig_stubs_late ui_end
 STATE_OUTOBJS := $(addprefix rt_,$(addsuffix .o,$(STATE_OUT)))
-LINKOBJS := rt_snap_begin.o $(GOBJS) $(filter-out $(STATE_OUTOBJS) rt_snap_begin.o rt_snap_end.o,$(ROBJS)) rt_snap_end.o $(STATE_OUTOBJS)
+# A Windows wildcard may put hle_debug before hle9. The total snapshot size
+# stays the same, but g_cpu9 moves into another field of a saved state.
+# Use the original bytewise order for the core regardless of the host locale.
+LINKOBJS := rt_snap_begin.o $(GOBJS) $(sort $(filter-out $(STATE_OUTOBJS) rt_snap_begin.o rt_snap_end.o,$(ROBJS))) rt_snap_end.o $(STATE_OUTOBJS)
 # The movable part's constants must not land among the core's either (2026-12-16, PH 0.9.8: a state from the build
 # before crashed on load in the ARM7's core: a call through its bus table, k_bus7, which had moved). On Linux, GCC puts
 # string literals and float constants in mergeable sections (.rodata.str*, .rodata.cst*) that the linker joins into
@@ -22,3 +25,5 @@ LINKOBJS := rt_snap_begin.o $(GOBJS) $(filter-out $(STATE_OUTOBJS) rt_snap_begin
 # is compiled without mergeable constants and as position-dependent code (its tables then go in its own .rodata,
 # after the core's). Windows (PE) has neither kind of section: no change there.
 $(filter-out rt_state.o rt_arena.o,$(STATE_OUTOBJS)): RFLAGS += -fno-merge-constants -fno-pie
+HOT_OUTOBJS := rt_armcore.o rt_arm7.o rt_mem9.o rt_hle9.o rt_spu.o rt_sched.o rt_dmatimer.o rt_io9.o rt_dispatch.o rt_gpu2d.o rt_gpu3d.o rt_gl3d.o rt_gl3d_fx.o rt_gl3d_show.o rt_interp3d.o rt_texfilter.o rt_texfilter_hd.o rt_ui2d.o rt_bg2d.o rt_textfont.o rt_single.o rt_single_draw.o rt_single_hud.o rt_single_boards.o rt_pool.o
+$(HOT_OUTOBJS): RFLAGS += -O3

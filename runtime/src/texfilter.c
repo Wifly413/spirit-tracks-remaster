@@ -61,10 +61,14 @@ int texfilter_scale(int mode) {
 /* ---- xBR level 2 (Hyllian), per output texel ---- */
 typedef struct { float r, g, b, a; } C4;
 static inline C4 c4(uint32_t c) {
-    C4 o = { ((c >> 16) & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, (c & 255) / 255.0f, (c >> 24) / 255.0f };
+    const float inv = 1.0f / 255.0f;
+    C4 o = { ((c >> 16) & 255) * inv, ((c >> 8) & 255) * inv, (c & 255) * inv, (c >> 24) * inv };
     return o;
 }
-static inline float luma(C4 c) { return c.r * 14.352f + c.g * 28.176f + c.b * 5.472f + c.a * 48.0f; }   /* (plus transparency) */
+static inline float luma32(uint32_t c) {
+    return ((c >> 16) & 255) * (14.352f / 255.0f) + ((c >> 8) & 255) * (28.176f / 255.0f)
+         + (c & 255) * (5.472f / 255.0f) + (c >> 24) * (48.0f / 255.0f);
+}
 static inline C4 mix4(C4 a, C4 b, float t) {
     C4 o = { a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t };
     return o;
@@ -85,17 +89,15 @@ static void xbr_rect_core(const uint32_t *src, int w, int h, int k, int rx, int 
     if (k < 2 || k > 4 || rw <= 0 || rh <= 0 || w <= 0 || h <= 0) return;
     int bx0 = rx - 2, by0 = ry - 2, bw = rw + 4, bh = rh + 4;
     size_t n = (size_t)bw * bh;
-    uint32_t tile_s[4624]; C4 cc_s[4624]; float ll_s[4624];
+    uint32_t tile_s[4624]; float ll_s[4624];
     uint32_t *tile = n <= 4624 ? tile_s : malloc(n * sizeof *tile);
-    C4 *cc = n <= 4624 ? cc_s : malloc(n * sizeof *cc);
     float *ll = n <= 4624 ? ll_s : malloc(n * sizeof *ll);
-    if (!tile || !cc || !ll) {
+    if (!tile || !ll) {
         if (tile != tile_s) free(tile);
-        if (cc != cc_s) free(cc);
         if (ll != ll_s) free(ll);
         return;
     }
-    int any_clear = 0;
+    int any_clear = 0, any_opaque = 0;
     for (int y = 0; y < bh; y++) {
         int sy = by0 + y; if (sy < 0) sy = 0; else if (sy >= h) sy = h - 1;
         const uint32_t *srow = &src[(size_t)sy * w];
@@ -103,12 +105,19 @@ static void xbr_rect_core(const uint32_t *src, int w, int h, int k, int rx, int 
         for (int x = 0; x < bw; x++) {
             int sx = bx0 + x; if (sx < 0) sx = 0; else if (sx >= w) sx = w - 1;
             uint32_t v = srow[sx];
-            if (!(v >> 24)) any_clear = 1;
+            if (v >> 24) any_opaque = 1; else any_clear = 1;
             trow[x] = v;
         }
     }
+    if (!any_opaque) {
+        for (int y = 0; y < rh * k; y++)
+            memset(&dst[(size_t)(ry * k + y) * stride + (size_t)rx * k], 0, (size_t)rw * k * 4);
+        if (tile != tile_s) free(tile);
+        if (ll != ll_s) free(ll);
+        return;
+    }
     if (do_bleed && any_clear) bleed(tile, bw, bh);
-    for (size_t i = 0; i < n; i++) { cc[i] = c4(tile[i]); ll[i] = luma(cc[i]); }
+    for (size_t i = 0; i < n; i++) ll[i] = luma32(tile[i]);
     #define IX(dx, dy) ((size_t)(hy + (dy)) * bw + (hx + (dx)))
     #define L(dx, dy) ll[IX(dx, dy)]
     const float S = (float)k;
@@ -138,14 +147,10 @@ static void xbr_rect_core(const uint32_t *src, int w, int h, int k, int rx, int 
         for (int x = 0; x < rw; x++) {
             int hx = x + 2;
             float b[4] = {L(0, -1), L(-1, 0), L(0, 1), L(1, 0)};
-            float c[4] = {L(1, -1), L(-1, -1), L(-1, 1), L(1, 1)};
-            float d[4] = {b[1], b[2], b[3], b[0]};
             float e = ll[(size_t)hy * bw + hx];
             float f[4] = {b[3], b[0], b[1], b[2]};
-            float g[4] = {c[2], c[3], c[0], c[1]};
             float hh[4] = {b[2], b[3], b[0], b[1]};
-            float ii[4] = {c[3], c[0], c[1], c[2]};
-            float irlv0[4], edri[4], edr[4], edr_l[4], edr_u[4], px[4];
+            float irlv0[4], edri[4], edr[4], edr_l[4], edr_u[4];
             int any = 0;
             for (int j = 0; j < 4; j++) {
                 irlv0[j] = dif(e, f[j]) * dif(e, hh[j]);
@@ -158,6 +163,10 @@ static void xbr_rect_core(const uint32_t *src, int w, int h, int k, int rx, int 
                 for (int oy = 0; oy < k; oy++) { uint32_t *orow = out0 + (size_t)oy * stride; for (int ox = 0; ox < k; ox++) orow[ox] = E32; }
                 continue;
             }
+            float c[4] = {L(1, -1), L(-1, -1), L(-1, 1), L(1, 1)};
+            float d[4] = {b[1], b[2], b[3], b[0]};
+            float g[4] = {c[2], c[3], c[0], c[1]};
+            float ii[4] = {c[3], c[0], c[1], c[2]};
             float i4[4] = {L(2, 1), L(1, -2), L(-2, -1), L(-1, 2)};
             float i5[4] = {L(1, 2), L(2, -1), L(-1, -2), L(-2, 1)};
             float h5[4] = {L(0, 2), L(2, 0), L(0, -2), L(-2, 0)};
@@ -182,8 +191,11 @@ static void xbr_rect_core(const uint32_t *src, int w, int h, int k, int rx, int 
                 for (int oy = 0; oy < k; oy++) { uint32_t *orow = out0 + (size_t)oy * stride; for (int ox = 0; ox < k; ox++) orow[ox] = E32; }
                 continue;
             }
-            for (int j = 0; j < 4; j++) px[j] = stepf(df(e, f[j]), df(e, hh[j]));
-            const C4 E = cc[(size_t)hy * bw + hx], B = cc[IX(0, -1)], D = cc[IX(-1, 0)], F = cc[IX(1, 0)], H = cc[IX(0, 1)];
+            const C4 E = c4(E32), B = c4(tile[IX(0, -1)]), D = c4(tile[IX(-1, 0)]), F = c4(tile[IX(1, 0)]), H = c4(tile[IX(0, 1)]);
+            const C4 p0 = df(e, hh[0]) >= df(e, f[0]) ? F : H;
+            const C4 p1 = df(e, hh[1]) >= df(e, f[1]) ? B : F;
+            const C4 p2 = df(e, hh[2]) >= df(e, f[2]) ? D : B;
+            const C4 p3 = df(e, hh[3]) >= df(e, f[3]) ? H : D;
             for (int oy = 0; oy < k; oy++) {
                 uint32_t *orow = out0 + (size_t)oy * stride;
                 for (int ox = 0; ox < k; ox++) {
@@ -195,11 +207,12 @@ static void xbr_rect_core(const uint32_t *src, int w, int h, int k, int rx, int 
                         float m1 = fx30 > fx60 ? fx30 : fx60, m2 = fx45 > fx45i ? fx45 : fx45i;
                         mx[j] = m1 > m2 ? m1 : m2;
                     }
+                    if (mx[0] == 0.0f && mx[1] == 0.0f && mx[2] == 0.0f && mx[3] == 0.0f) { orow[ox] = E32; continue; }
                     C4 r1 = E, r2 = E;
-                    r1 = mix4(r1, px[0] > 0.5f ? F : H, mx[0]);
-                    r1 = mix4(r1, px[2] > 0.5f ? D : B, mx[2]);
-                    r2 = mix4(r2, px[1] > 0.5f ? B : F, mx[1]);
-                    r2 = mix4(r2, px[3] > 0.5f ? H : D, mx[3]);
+                    if (mx[0] != 0.0f) r1 = mix4(r1, p0, mx[0]);
+                    if (mx[2] != 0.0f) r1 = mix4(r1, p2, mx[2]);
+                    if (mx[1] != 0.0f) r2 = mix4(r2, p1, mx[1]);
+                    if (mx[3] != 0.0f) r2 = mix4(r2, p3, mx[3]);
                     C4 r = cdf(E, r2) >= cdf(E, r1) ? r2 : r1;
                     orow[ox] = ((uint32_t)(clamp01(r.a) * 255.0f + 0.5f) << 24) | ((uint32_t)(clamp01(r.r) * 255.0f + 0.5f) << 16) |
                                ((uint32_t)(clamp01(r.g) * 255.0f + 0.5f) << 8) | (uint32_t)(clamp01(r.b) * 255.0f + 0.5f);
@@ -210,7 +223,6 @@ static void xbr_rect_core(const uint32_t *src, int w, int h, int k, int rx, int 
     #undef L
     #undef IX
     if (tile != tile_s) free(tile);
-    if (cc != cc_s) free(cc);
     if (ll != ll_s) free(ll);
 }
 
@@ -365,7 +377,7 @@ static void *tf_worker(void *arg) {
         }
         free(j.in); j.in = NULL;
         pthread_mutex_lock(&g_tfmx);
-        if (g_done_w - g_done_r < TFQ) g_done[g_done_w++ % TFQ] = j; else free(j.out);
+        if (g_done_w - g_done_r < TFQ) { g_done[g_done_w % TFQ] = j; __atomic_store_n(&g_done_w, g_done_w + 1, __ATOMIC_RELEASE); } else free(j.out);
         g_tf_busy--;
         pthread_mutex_unlock(&g_tfmx);
     }
@@ -399,10 +411,12 @@ int texfilter_async(int mode, const uint8_t *in5, int w, int h, int hard_alpha, 
     return ok;
 }
 int texfilter_collect(uint64_t *tag, uint8_t **out5, int *ow, int *oh) {
+    if (__atomic_load_n(&g_done_r, __ATOMIC_ACQUIRE) == __atomic_load_n(&g_done_w, __ATOMIC_ACQUIRE)) return 0;
     int got = 0;
     pthread_mutex_lock(&g_tfmx);
     while (g_done_r < g_done_w && !got) {
-        TfJob j = g_done[g_done_r++ % TFQ];
+        TfJob j = g_done[g_done_r % TFQ];
+        __atomic_store_n(&g_done_r, g_done_r + 1, __ATOMIC_RELEASE);
         if (!j.out) continue;   /* (not enlarged: the texture stays as it is) */
         *tag = j.tag; *out5 = j.out; *ow = j.ow; *oh = j.oh; got = 1;
     }

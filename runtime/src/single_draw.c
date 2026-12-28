@@ -91,6 +91,22 @@ void sc_canvas_end(void) {
     if (g_dnow_all) g_dacc_all = 1;
     else for (int hlf = 0; hlf < 2; hlf++) for (int b = 0; b < DBANDS; b++) { DSpan d = g_dnow[hlf][b]; if (d.x1 > d.x0) span_add(&g_dacc[hlf][b], d.x0, d.x1); }
 }
+int sc_canvas_empty_rect(int x0, int y0, int x1, int y1) {
+    if (!g_dtrack || g_dnow_all) return 0;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > g_cw) x1 = g_cw;
+    if (y1 > g_ch) y1 = g_ch;
+    if (x0 >= x1 || y0 >= y1) return 1;
+    int b0 = y0 / DROWS, b1 = (y1 - 1) / DROWS;
+    if (b1 >= DBANDS) return 0;
+    for (int hlf = 0; hlf < 2; hlf++)
+        for (int b = b0; b <= b1; b++) {
+            DSpan d = g_dnow[hlf][b];
+            if (d.x1 > d.x0 && d.x0 < x1 && d.x1 > x0) return 0;
+        }
+    return 1;
+}
 /* For the window: the rectangles (x, y, w, h) of the overlay that may differ from
  * what it was last given; -1: all of it. Runs of bands become one rectangle each. */
 int single_overlay_dirty(int (*r)[4], int max) {
@@ -194,6 +210,16 @@ static void blit_rows(const BlitJob *J, int ya, int yb) {
             } else for (int x = x0; x < x1; x++) row[x] = mix(row[x], ty ? lerp_px(hrow[0][x], hrow[1][x], ty) : hrow[0][x], alpha);
             continue;
         }
+        if (srcalpha && !shaped && alpha >= 256) {
+            for (int x = x0; x < x1; x++) {
+                u32 c = r0[ca[x]];
+                u32 a = c >> 24;
+                if (!a) continue;
+                if (a == 255) row[x] = c;
+                else row[x] = mix(row[x], c | 0xFF000000u, (int)(a + 1));
+            }
+            continue;
+        }
         float py = y + 0.5f - dy;
         for (int x = x0; x < x1; x++) {
             int a = alpha;
@@ -217,7 +243,7 @@ static void blit_rows(const BlitJob *J, int ya, int yb) {
             }
             u32 c;
             if (srcalpha) {
-                c = r0[ct[x] ? cb[x] : ca[x]];
+                c = r0[ca[x]];
                 if (!(c >> 24)) continue;
                 if (c >> 24 < 255) a = a * (int)((c >> 24) + 1) >> 8;   /* (a layer partly over the left-out backdrop: gpu2d.c) */
             } else if (nearest) c = r0[ca[x]];
@@ -246,7 +272,7 @@ static void blit_band(void *ctx, int k, int n) {
 int g_hd2d;   /* 0 off, 1 all 2D, 2 all but the HUD (the setting; off by default) */
 int g_blit_role;
 
-typedef struct { const u32 *src; int sw, cx, cy, cw, ch, k, style; u64 used; u32 *copy, *big, *out; u32 tfsig, ver; size_t bytes; } Hd2d;
+typedef struct { const u32 *src; int sw, cx, cy, cw, ch, k, style; u64 used; u32 *copy, *big, *out; u32 tfsig, ver, msig; size_t bytes; u8 otile[12 * 32]; u8 out_init, mn, mn_valid; } Hd2d;
 int g_hd2d_style;   /* the 2D filter's scaler: 0 HD (texfilter_hd.c), 1 xBR 4x, 2 HQ4x (texfilter.c), 3 Crisp (texfilter_hd.c: text and line art) */
 /* (room for a board's pieces: the train boards draw ~40 different crops of their art, and with 12 places every whole drawing
  * enlarged most of them again: 2026-12-21, playtest) */
@@ -308,6 +334,7 @@ static void hd2d_band(void *ctx, int b, int n) {
     }
 }
 static u32 g_hd2d_version;   /* counts the changes to any enlarged picture (gl3d.c uploads one only when it changed) */
+int g_hd2d_dy0, g_hd2d_dy1;  /* dirty output Y band [dy0, dy1) for the most recent single_hd2d update */
 /* Letters on a see-through sheet (the message box): the sheet is laid over the 3D with a share per DS pixel (gl3d.c, g_wt),
  * and under a DS letter that share is whole, so the sheet painted there came out as white steps round the new letter.
  * Round the letters each pixel's share (the sheet's, where a DS letter was) goes into the enlarged picture itself, and the
@@ -341,8 +368,13 @@ static int hd2d_get_v(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *
     /* the text font: the DS's letters painted out of the picture first, the new font's drawn after */
     const TfPlaced *tp = NULL; int tn = 0;
     const u32 *src0 = *src; int sw0 = *sw, cx0 = *cx, cy0 = *cy;
-    u32 usig = 0; int un = filt ? ui2d_prepare(*src, *sw, *cx, *cy, *cw, *ch, &usig) : 0;   /* the sprites with an HD piece */
-    if (g_text_font && !g_blit_noletters) {
+    /* A brightness step changes every sprite at once. Scale the moving
+     * panels as a single sheet during the fade, keeping the HD lettering.
+     * The relief and the patterned board never contain text. */
+    int fade = g_blit_role == R2D_FILE_FADE;
+    int art = !g_game_ph && (src0 == g_job_fs_bg || src0 == g_job_fs_top);
+    u32 usig = 0; int un = filt && !fade ? ui2d_prepare(*src, *sw, *cx, *cy, *cw, *ch, &usig) : 0;
+    if (g_text_font && !g_blit_noletters && !art) {
         const u32 *clean;
         tn = tf_prepare(*src, *sw, *cx, *cy, *cw, *ch, &clean, &tp);
         if (tn) { *src = clean; *sw = *cw; *cx = 0; *cy = 0; }
@@ -375,7 +407,7 @@ static int hd2d_get_v(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *
             if (!vic) break;
             hd2d_free_entry(vic);
         }
-        *e = (Hd2d){ src0, sw0, cx0, cy0, *cw, *ch, k, style, 0, malloc((size_t)*cw * *ch * 4), malloc((size_t)*cw * *ch * k * k * 4), NULL, 0, 0, 0 };
+        *e = (Hd2d){ src0, sw0, cx0, cy0, *cw, *ch, k, style, 0, malloc((size_t)*cw * *ch * 4), malloc((size_t)*cw * *ch * k * k * 4), NULL, 0, 0, 0, 0, {0}, 0, 0, 0 };
         if (!e->copy || !e->big) { hd2d_free_entry(e); *src = src0; *sw = sw0; *cx = cx0; *cy = cy0; return 0; }
         e->bytes = need_bytes; g_hd2_bytes += need_bytes;
         for (int y = 0; y < *ch; y++) memcpy(&e->copy[y * *cw], &(*src)[(*cy + y) * *sw + *cx], (size_t)*cw * 4);
@@ -384,11 +416,24 @@ static int hd2d_get_v(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *
             for (int tx = 0; tx < *cw; tx += T2)
                 if (J.n < 256) { int *r = J.r[J.n++]; r[0] = tx; r[1] = ty; r[2] = tx + T2 > *cw ? *cw - tx : T2; r[3] = ty + T2 > *ch ? *ch - ty : T2; }
     } else {   /* the changed texels, and the two around them that vote for the same pixels */
-        for (int ty = 0; ty < *ch; ty += T)
+        u8 row_chg[512];
+        int use_rchg = *ch <= 512;
+        if (use_rchg) {
+            for (int y = 0; y < *ch; y++)
+                row_chg[y] = memcmp(&(*src)[(*cy + y) * *sw + *cx], &e->copy[y * *cw], (size_t)*cw * 4) != 0;
+        }
+        for (int ty = 0; ty < *ch; ty += T) {
+            int th = ty + T > *ch ? *ch - ty : T;
+            if (use_rchg) {
+                int any_r = 0;
+                for (int y = ty; y < ty + th; y++) if (row_chg[y]) { any_r = 1; break; }
+                if (!any_r) continue;
+            }
             for (int tx = 0; tx < *cw; tx += T) {
                 int x0 = 1 << 30, y0 = 1 << 30, x1 = -1, y1 = -1;
-                int tw = tx + T > *cw ? *cw - tx : T, th = ty + T > *ch ? *ch - ty : T;
+                int tw = tx + T > *cw ? *cw - tx : T;
                 for (int y = ty; y < ty + th; y++) {
+                    if (use_rchg && !row_chg[y]) continue;
                     const u32 *a = &(*src)[(*cy + y) * *sw + *cx], *b = &e->copy[y * *cw];
                     if (!memcmp(&a[tx], &b[tx], (size_t)tw * 4)) continue;
                     for (int x = tx; x < tx + tw; x++) if (a[x] != b[x]) { if (x < x0) x0 = x; if (x > x1) x1 = x; }
@@ -404,7 +449,11 @@ static int hd2d_get_v(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *
                 if (J.n < 256) { int *r = J.r[J.n++]; r[0] = x0; r[1] = y0; r[2] = x1 - x0 + 1; r[3] = y1 - y0 + 1; }
                 else J.n = 257;   /* (too many: the whole at once, below) */
             }
-        if (J.n) for (int y = 0; y < *ch; y++) memcpy(&e->copy[y * *cw], &(*src)[(*cy + y) * *sw + *cx], (size_t)*cw * 4);
+        }
+        if (J.n) {
+            for (int y = 0; y < *ch; y++)
+                if (!use_rchg || row_chg[y]) memcpy(&e->copy[y * *cw], &(*src)[(*cy + y) * *sw + *cx], (size_t)*cw * 4);
+        }
         if (J.n > 256) {
             J.n = 0;
             int T2 = *cw * *ch > 256 * 32 * 32 ? 64 : 32;
@@ -415,8 +464,14 @@ static int hd2d_get_v(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *
     }
     int changed = J.n != 0;
     J.style = style;
+    int dy0 = *ch * k, dy1 = 0;
     if (J.n) {
         e->ver = ++g_hd2d_version;
+        for (int i = 0; i < J.n; i++) {
+            int y0 = J.r[i][1] * k, y1 = (J.r[i][1] + J.r[i][3]) * k;
+            if (y0 < dy0) dy0 = y0;
+            if (y1 > dy1) dy1 = y1;
+        }
         J.copy = e->copy; J.cw = *cw; J.ch = *ch; J.k = k; J.big = e->big;
         if (!g_game_ph && src0 == g_job_fs_top && style != 4) pool_run_n(frieze_band, &J, 12);
         else if (J.n > 1) pool_run_n(hd2d_band, &J, J.n < 16 ? J.n : 16);
@@ -425,19 +480,90 @@ static int hd2d_get_v(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *
     e->used = ++g_hd2_tick;
     if (changed) e->tfsig = 0;   /* (also when nothing is drawn over it now: the copy is out of date) */
     const u32 *pic = e->big;
-    u32 msig = 0; int mn = filt ? frame_find(e->copy, *cw, *ch, &msig) : 0;   /* the message box */
+    u32 msig = 0; int mn = 0;
+    if (filt) {
+        if (changed || !e->mn_valid) {
+            e->msig = 0;
+            e->mn = (u8)frame_find(e->copy, *cw, *ch, &e->msig);
+            e->mn_valid = 1;
+        }
+        mn = e->mn; msig = e->msig;
+    }
+    if (changed && !(tn || un || mn)) e->out_init = 0;
     if (tn || un || mn) {   /* the HD sprites, and the new font's letters over the enlarged picture (a copy, redone when either changed) */
         u32 sig = 2166136261u ^ usig ^ msig * 31;
         int share = tn && g_tf_wt && *cw == g_tf_wtw && *cw * *ch <= (int)sizeof g_share; if (share) sig ^= share_find(*cw, *ch) * 7;
         for (int i = 0; i < tn; i++) { const u32 *w = (const u32 *)&tp[i]; for (size_t q = 0; q < sizeof tp[i] / 4; q++) sig = (sig ^ w[q]) * 16777619u; }
         if (!e->out) {
             size_t ob = (size_t)*cw * *ch * k * k * 4;
-            e->out = malloc(ob); e->tfsig = 0;
+            e->out = malloc(ob); e->tfsig = 0; e->out_init = 0;
             if (e->out) { e->bytes += ob; g_hd2_bytes += ob; }
         }
         if (!sig) sig = 1;
         if (e->out && sig != e->tfsig) {
-            memcpy(e->out, e->big, (size_t)*cw * *ch * k * k * 4);
+            int w = *cw, h = *ch, W = w * k;
+            int tx_n = (w + 15) >> 4, ty_n = (h + 15) >> 4;
+            if (!e->out_init || tx_n > 32 || ty_n > 12) {
+                memcpy(e->out, e->big, (size_t)w * h * k * k * 4);
+                if (tx_n <= 32 && ty_n <= 12) memset(e->otile, 1, (size_t)ty_n * 32);
+                e->out_init = 1;
+                dy0 = 0; dy1 = h * k;
+            } else {
+                /* 16x16 DS tile bitmap: restores only tiles holding 2D pixels (dilated 1 tile for
+                 * outlines/text/frames), changed tiles in e->big, or tiles touched on the prior tick.
+                 * Avoids copying ~85% empty 3D center even when HUD sits on both left and right edges. */
+                u8 raw[12 * 32] = {0}, cur[12 * 32] = {0};
+                for (int ty = 0; ty < ty_n; ty++) {
+                    int ya = ty << 4, yb = ya + 16 > h ? h : ya + 16;
+                    for (int tx = 0; tx < tx_n; tx++) {
+                        int xa = tx << 4, xb = xa + 16 > w ? w : xa + 16, any = 0;
+                        for (int y = ya; y < yb && !any; y++) {
+                            const u32 *row = &e->copy[y * w];
+                            int x = xa;
+                            for (; x + 3 < xb; x += 4) if ((row[x] | row[x + 1] | row[x + 2] | row[x + 3]) >> 24) { any = 1; break; }
+                            for (; !any && x < xb; x++) if (row[x] >> 24) { any = 1; break; }
+                        }
+                        if (any) raw[ty * 32 + tx] = 1;
+                    }
+                }
+                for (int ty = 0; ty < ty_n; ty++) {
+                    for (int tx = 0; tx < tx_n; tx++) {
+                        if (!raw[ty * 32 + tx]) continue;
+                        int y0 = ty > 0 ? ty - 1 : 0, y1 = ty + 1 < ty_n ? ty + 1 : ty_n - 1;
+                        int x0 = tx > 0 ? tx - 1 : 0, x1 = tx + 1 < tx_n ? tx + 1 : tx_n - 1;
+                        for (int yy = y0; yy <= y1; yy++)
+                            for (int xx = x0; xx <= x1; xx++) cur[yy * 32 + xx] = 1;
+                    }
+                }
+                for (int i = 0; i < J.n; i++) {
+                    int x0 = J.r[i][0] >> 4, y0 = J.r[i][1] >> 4;
+                    int x1 = (J.r[i][0] + J.r[i][2] - 1) >> 4, y1 = (J.r[i][1] + J.r[i][3] - 1) >> 4;
+                    if (x1 >= tx_n) x1 = tx_n - 1;
+                    if (y1 >= ty_n) y1 = ty_n - 1;
+                    for (int yy = y0; yy <= y1; yy++)
+                        for (int xx = x0; xx <= x1; xx++) cur[yy * 32 + xx] = 1;
+                }
+                for (int ty = 0; ty < ty_n; ty++) {
+                    int ya = ty << 4, yb = ya + 16 > h ? h : ya + 16;
+                    int tx = 0, row_dirty = 0;
+                    while (tx < tx_n) {
+                        while (tx < tx_n && !(cur[ty * 32 + tx] | e->otile[ty * 32 + tx])) tx++;
+                        if (tx >= tx_n) break;
+                        row_dirty = 1;
+                        int t0 = tx;
+                        while (tx < tx_n && (cur[ty * 32 + tx] | e->otile[ty * 32 + tx])) tx++;
+                        int xa = t0 << 4, xb = tx << 4; if (xb > w) xb = w;
+                        size_t off = (size_t)xa * k, bytes = (size_t)(xb - xa) * k * 4;
+                        for (int y = ya * k; y < yb * k; y++)
+                            memcpy(&e->out[(size_t)y * W + off], &e->big[(size_t)y * W + off], bytes);
+                    }
+                    if (row_dirty) {
+                        if (ya * k < dy0) dy0 = ya * k;
+                        if (yb * k > dy1) dy1 = yb * k;
+                    }
+                }
+                memcpy(e->otile, cur, (size_t)ty_n * 32);
+            }
             g_ui2d_clean = tn ? e->copy : NULL;
             if (un) ui2d_draw(e->out, k, mn ? e->copy : NULL); else if (mn) frame_draw(e->out, k, e->copy, *cw, *ch);
             if (share) share_put(e->out, k, *cw, *ch);
@@ -446,20 +572,102 @@ static int hd2d_get_v(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *
         }
         if (e->out) pic = e->out;
     }
-    if (ver_out) *ver_out = e->ver;
+    if (ver_out) { *ver_out = e->ver; g_hd2d_dy0 = dy0 < dy1 ? dy0 : 0; g_hd2d_dy1 = dy0 < dy1 ? dy1 : *ch * k; }
     *src = pic; *sw = *cw * k; *cx = 0; *cy = 0; *cw *= k; *ch *= k;
     return k;
 }
 static int hd2d_get(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch, int k, int filt) {
     return hd2d_get_v(src, sw, cx, cy, cw, ch, k, filt, NULL);
 }
-int sc_hd2d_swap(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch, float dw, int filt) {
+/* Maps use single DS texels for contours, hatching and symbols. Recover
+ * local contrast from the original chart after its HD layers are drawn.
+ * Work in source coordinates, including when the quick view crops the map. */
+typedef struct {
+    const u32 *hd, *ds;
+    u32 *dst;
+    int pitch, w, h, k, left;
+} Chart;
+static inline int chart_luma(u32 c) {
+    return (3 * ((c >> 16) & 255) + 6 * ((c >> 8) & 255) + (c & 255)) / 10;
+}
+static inline int chart_limit(int x, int lo, int hi) {
+    return x < lo ? lo : x > hi ? hi : x;
+}
+static void chart_band(void *ctx, int b, int n) {
+    const Chart *m = ctx;
+    int w = m->w, k = m->k, pitch = m->pitch;
+    for (int y = m->h*b/n; y < m->h*(b+1)/n; y++) {
+        const u32 *row = m->hd + y*w;
+        u32 *out = m->dst + y*w;
+        memcpy(out, row, (size_t)w * sizeof *row);
+        if (y < k || y >= m->h-k) continue;
+        int sy = y/k, dy = 2*(y%k)+1-k;
+        const u32 *p = m->ds + sy*pitch;
+        const u32 *q = p + (dy < 0 ? -pitch : pitch);
+        int fy = abs(dy)*128/k;
+        for (int x = m->left; x < w-k; x++) {
+            u32 c = row[x];
+            int l = chart_luma(c);
+            if (l < 56 || l > 243 || (c >> 24) != 255) continue;
+            int sx = x/k, dx = 2*(x%k)+1-k, nx = sx + (dx < 0 ? -1 : 1);
+            int fx = abs(dx)*128/k;
+            /* Centre-aligned reconstruction, with a slightly narrower kernel
+             * than bilinear so isolated ink marks survive magnification. */
+            fx = fx*fx/128; int wy = fy*fy/128;
+            int a = chart_luma(lerp_px(p[sx], p[nx], fx));
+            int z = chart_luma(lerp_px(q[sx], q[nx], fx));
+            int ref = a + ((z-a)*wy >> 8);
+            int mean = (chart_luma(row[x-k]) + chart_luma(row[x+k]) +
+                        chart_luma(row[x-w*k]) + chart_luma(row[x+w*k])) >> 2;
+            /* Bound the correction at HD sprites and annotations. Their
+             * antialiased edges need not coincide with the DS silhouette. */
+            int delta = chart_limit(ref-l, -16, 16);
+            int edge = chart_limit(l-mean, -24, 24);
+            int shade = (delta*6 + edge*3) / 8;
+            int r = (c>>16)&255, g = (c>>8)&255, blue = c&255;
+            r = chart_limit(r + shade + (r-l)/8, 0, 255);
+            g = chart_limit(g + shade + (g-l)/8, 0, 255);
+            blue = chart_limit(blue + shade + (blue-l)/8, 0, 255);
+            out[x] = 0xff000000u | (u32)r<<16 | (u32)g<<8 | (u32)blue;
+        }
+    }
+}
+static const u32 *chart_detail(const u32 *hd, const u32 *ds, int pitch,
+                               int w, int h, int k, int toolbar, u32 ver) {
+    static u32 *buf, last;
+    static size_t cap;
+    static int last_toolbar;
+    if (buf && ver == last && toolbar == last_toolbar) return buf;
+    size_t size = (size_t)w*h;
+    if (size > cap) {
+        u32 *tmp = realloc(buf, size * sizeof *buf);
+        if (!tmp) return hd;
+        buf = tmp; cap = size;
+    }
+    Chart job = {hd, ds, buf, pitch, w, h, k, (toolbar ? 30 : 1)*k};
+    pool_run_n(chart_band, &job, 16);
+    last = ver; last_toolbar = toolbar;
+    return buf;
+}
+int sc_hd2d_swap_v(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch, float dw, int filt, u32 *ver_out) {
     int k = (int)floorf(dw / *cw + 0.25f);
+    if (filt && g_blit_role == R2D_MAP) {
+        int pitch = *sw, toolbar = *cx == 0;
+        const u32 *ds = *src + *cy*pitch + *cx;
+        u32 ver = 0;
+        int scale = hd2d_get_v(src, sw, cx, cy, cw, ch, 4, filt, &ver);
+        if (scale) *src = chart_detail(*src, ds, pitch, *cw, *ch, scale, toolbar, ver);
+        if (ver_out) *ver_out = ver;
+        return scale;
+    }
     if (!g_game_ph && *src == g_job_fs_top && filt) {
         k = (int)ceilf(dw / *cw);
         if (k > 4) k = 4;   /* native resolution of bg2d.pak */
     }
-    return hd2d_get(src, sw, cx, cy, cw, ch, k < 2 ? 2 : k, filt);
+    return hd2d_get_v(src, sw, cx, cy, cw, ch, k < 2 ? 2 : k, filt, ver_out);
+}
+int sc_hd2d_swap(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch, float dw, int filt) {
+    return sc_hd2d_swap_v(src, sw, cx, cy, cw, ch, dw, filt, NULL);
 }
 /* gpu2d.c: the main picture's 2D (w x h, see-through where the 3D shows) enlarged k times (or
  * less: *k_out), if the 2D filter covers it (hud: it holds the field HUD); NULL if not. */
@@ -501,16 +709,59 @@ void sc_blit(const u32 *src, int sw, int sh, int cx, int cy, int cw, int ch,
             ca[x] = ix < 0 ? 0 : ix >= cw ? cw - 1 : ix;
             cb[x] = ix + 1 >= cw ? cw - 1 : ix + 1 < 0 ? 0 : ix + 1;
         }
-        if (srcalpha) ct[x] = ct[x] < 128 ? 0 : 256;   /* transparent texels: nearest, no colour bleeding */
+        if (srcalpha) { if (ct[x] >= 128) ca[x] = cb[x]; ct[x] = 0; }   /* transparent texels: nearest, no colour bleeding */
     }
     BlitJob J = {src, sw, cx, cy, cw, ch, dx, dy, dw, dh, sy, radius, alpha, circle, srcalpha, nearest, x0, x1, y0, y1, ca, cb, ct};
-    if ((long)(x1 - x0) * (y1 - y0) >= 150000) pool_run(blit_band, &J);   /* big ones on every core */
+    /* Bilinear HUD panels with rounded corners (notably the moving
+     * minimap) need more work per pixel than a straight copy or fill. */
+    int bands_at = g_blit_role == R2D_HUD && radius > 0 && !srcalpha && !nearest && cw > 1 ? 65536 : 150000;
+    if ((long)(x1 - x0) * (y1 - y0) >= bands_at) pool_run(blit_band, &J);
     else blit_rows(&J, y0, y1);
 }
 
 void sc_fill(float dx, float dy, float dw, float dh, u32 color, int alpha, float radius) {
-    u32 px[1] = {color};
-    sc_blit(px, 1, 1, 0, 0, 1, 1, dx, dy, dw, dh, alpha, radius, 0, 0);
+    int x0 = (int)floorf(dx), y0 = (int)floorf(dy);
+    int x1 = (int)ceilf(dx + dw), y1 = (int)ceilf(dy + dh);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > g_cw) x1 = g_cw;
+    if (y1 > g_ch) y1 = g_ch;
+    if (x0 >= x1 || y0 >= y1) return;
+    if ((long)(x1-x0)*(y1-y0) >= 150000) {
+        sc_blit(&color, 1, 1, 0, 0, 1, 1, dx, dy, dw, dh, alpha, radius, 0, 0);
+        return;
+    }
+    /* A constant fill needs neither sampling tables nor bilinear filtering.
+     * Retain the blitter's exact coverage at the four rounded corners. */
+    sc_touched(x0, y0, x1, y1);
+    color |= 0xFF000000u;
+    int left = x0, right = x1;
+    if (radius > 0) {
+        while (left < right && left + 0.5f - dx < radius) left++;
+        while (right > left && right - 1 + 0.5f - dx > dw - radius) right--;
+    }
+    for (int y = y0; y < y1; y++) {
+        float py = y + 0.5f - dy;
+        float qy = py < radius ? radius - py : py > dh - radius ? py - (dh - radius) : 0;
+        u32 *row = &g_canvas[y*g_cw];
+        int l = x0, r = x1;
+        if (radius > 0 && qy > 0) {
+            l = left; r = right;
+            for (int side = 0; side < 2; side++) {
+                int end = side ? x1 : l;
+                for (int x = side ? r : x0; x < end; x++) {
+                    float px = x + 0.5f - dx;
+                    float qx = px < radius ? radius - px : px - (dw - radius);
+                    float d = sqrtf(qx*qx + qy*qy) - radius;
+                    if (d > 0.5f) continue;
+                    int a = d > -0.5f ? (int)(alpha * (0.5f - d)) : alpha;
+                    row[x] = a >= 256 ? color : mix(row[x], color, a);
+                }
+            }
+        }
+        if (alpha >= 256) for (int x = l; x < r; x++) row[x] = color;
+        else for (int x = l; x < r; x++) row[x] = mix(row[x], color, alpha);
+    }
 }
 
 /* A soft, darkened version of a picture filling the canvas (behind menus). */

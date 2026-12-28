@@ -6,19 +6,90 @@
 #include "settings.h"
 
 u32 *g_fs_board;
-static int g_fs_board_w, g_fs_board_h, g_fs_board_bw, g_fs_board_bh, g_fs_board_ds;
-void sc_st_file_board(int fs_bgw, float bs) {
+static int g_fs_board_w, g_fs_board_h, g_fs_board_bw, g_fs_board_bh, g_fs_board_ds, g_fs_board_split;
+static u32 g_fs_raw[768 * 192];
+static int g_fs_raw_ok, g_fs_raw_ds, g_fs_raw_w, g_fs_raw_h, g_fs_raw_hd, g_fs_raw_fading, g_fs_raw_split;
+static float g_fs_raw_bs, g_fs_cached_step;
+static int g_fs_cached_width, g_fs_cached_pad, g_fs_cached_bch;
+static u32 g_fs_board_ver;
+u32 bg2d_gen(void);
+void sc_st_file_board(int fs_bgw, float bs, u16 mb) {
     /* (the whole board in the middle, its mirror image at either side: its shading goes on without a step) */
     const u32 *bp = g_job_fs_bg; int bw = fs_bgw, bx = 0, by = 0, bcw = fs_bgw, bch = 192;
     float side = (g_cw - fs_bgw * bs) * 0.5f;
-    if (g_hd2d && !g_compare_ds && bs >= 1.15f) sc_hd2d_swap(&bp, &bw, &bx, &by, &bcw, &bch, fs_bgw * bs, 1);
+    /* Every brightness step invalidates the enlarged background. Keep the
+     * moving buttons and letters in HD and resample only the fading ground
+     * directly. The settled board keeps its full 2D filter. */
+    int split = g_split_ok && !sc_main_layer_active();
+    int fading = split && (mb & 31) && ((mb >> 14) == 1 || (mb >> 14) == 2);
+    int hd_key = (int)(bg2d_gen() << 8) + g_compare_ds * 64 + g_hd2d * 4 + g_hd2d_style;
+    if (g_fs_board && g_fs_raw_ok && g_fs_raw_split && split &&
+        g_fs_raw_ds == fs_bgw && g_fs_raw_w == g_cw && g_fs_raw_h == g_ch &&
+        g_fs_raw_hd == hd_key && g_fs_raw_fading == fading && fabsf(g_fs_raw_bs - bs) < 1e-4f &&
+        fs_bgw <= 768 && !memcmp(g_fs_raw, g_job_fs_bg, (size_t)fs_bgw * 192 * sizeof(u32))) {
+        u32 *board = g_fs_board + g_fs_board_bw * g_fs_board_bh;
+        sc_main_layer(board, g_fs_cached_width, g_fs_cached_bch, side - g_fs_cached_pad * g_fs_cached_step, 0, g_fs_cached_width * g_fs_cached_step, 192 * bs);
+        sc_main_layer_ver(g_fs_board_ver);
+        if (fading) sc_g_mainl_soft_ok(board);
+        return;
+    }
+    if (!fading && g_hd2d && !g_compare_ds && bs >= 1.15f)
+        sc_hd2d_swap(&bp, &bw, &bx, &by, &bcw, &bch, fs_bgw * bs, 1);
+    float step = fs_bgw * bs / bw;
+    int pad = side > 0 ? (int)ceilf(side / step) : 0;
+    int width = bw + 2 * pad;
+    if (pad > bw || width > 4096) split = 0;
     /* Keep the board alone, before the moving relief, cursor and buttons.
      * Compare the actual pixels so fades, F3 and late pack loads all work.
      * Both the original board and hd2d_swap's result are tightly packed. */
     size_t src_bytes = (size_t)bw * bch * sizeof(u32);
-    size_t dst_bytes = (size_t)g_cw * g_ch * sizeof(u32);
-    int same_size = g_fs_board && g_fs_board_w == g_cw && g_fs_board_h == g_ch && g_fs_board_bw == bw && g_fs_board_bh == bch;
-    if (same_size && g_fs_board_ds == fs_bgw && !memcmp(g_fs_board, bp, src_bytes)) {
+    size_t dst_bytes = (split ? (size_t)width * bch : (size_t)g_cw * g_ch) * sizeof(u32);
+    int same_size = g_fs_board && g_fs_board_w == g_cw && g_fs_board_h == g_ch &&
+                    g_fs_board_bw == bw && g_fs_board_bh == bch && g_fs_board_ds == fs_bgw &&
+                    g_fs_board_split == split;
+    if (!same_size) {
+        free(g_fs_board);
+        g_fs_board = malloc(src_bytes + dst_bytes);
+        g_fs_board_w = g_cw; g_fs_board_h = g_ch; g_fs_board_bw = bw; g_fs_board_bh = bch;
+        g_fs_board_ds = fs_bgw; g_fs_board_split = split;
+    }
+    int hit = same_size && !memcmp(g_fs_board, bp, src_bytes);
+    if (split && g_fs_board) {
+        /* Mirror and shade at source resolution. The GPU can scale the
+         * completed board without a second full-size canvas upload. */
+        u32 *board = g_fs_board + bw * bch;
+        if (!hit) {
+            if (!++g_fs_board_ver) g_fs_board_ver = 1;
+            memcpy(g_fs_board, bp, src_bytes);
+            int ew = width / 10;
+            for (int y = 0; y < bch; y++) {
+                u32 *row = board + y * width;
+                memcpy(row + pad, bp + y * bw, (size_t)bw * sizeof *row);
+                for (int i = 0; i < pad; i++) {
+                    row[pad-1-i] = row[pad+i];
+                    row[pad+bw+i] = row[pad+bw-1-i];
+                }
+                for (int i = 0; i < ew; i++) {
+                    float t = 1.0f - (float)i / ew;
+                    int a = (int)(64.0f * t * t);
+                    row[i] = mix(row[i], 0xFF0E2A10u, a);
+                    row[width-1-i] = mix(row[width-1-i], 0xFF0E2A10u, a);
+                }
+            }
+        }
+        if (fs_bgw <= 768) {
+            memcpy(g_fs_raw, g_job_fs_bg, (size_t)fs_bgw * 192 * sizeof(u32));
+            g_fs_raw_ok = 1; g_fs_raw_ds = fs_bgw; g_fs_raw_w = g_cw; g_fs_raw_h = g_ch;
+            g_fs_raw_hd = hd_key; g_fs_raw_fading = fading; g_fs_raw_split = 1; g_fs_raw_bs = bs;
+            g_fs_cached_width = width; g_fs_cached_pad = pad; g_fs_cached_bch = bch; g_fs_cached_step = step;
+        }
+        sc_main_layer(board, width, bch, side - pad * step, 0, width * step, 192 * bs);
+        sc_main_layer_ver(g_fs_board_ver);
+        if (fading) sc_g_mainl_soft_ok(board);
+        return;
+    }
+    g_fs_raw_ok = 0;
+    if (hit) {
         memcpy(g_canvas, g_fs_board + bw * bch, dst_bytes);
         sc_touched_all();
         return;
@@ -36,20 +107,19 @@ void sc_st_file_board(int fs_bgw, float bs) {
     }
     sc_blit(bp, bw, bch, bx, by, bcw, bch, side, 0, fs_bgw * bs, 192 * bs, 256, 0, 0, 0);
     g_blit_role = role;
-    int ew = (int)(g_cw * 0.10f);
-    for (int k = 0; k < ew; k++) {   /* the ends darken a little, as the DS panel's do */
-        float t = 1.0f - (float)k / ew; int a = (int)(64.0f * t * t);
-        if (a <= 0) continue;
-        sc_fill((float)k, 0, 1, (float)g_ch, 0xFF0E2A10u, a, 0);
-        sc_fill((float)(g_cw - 1 - k), 0, 1, (float)g_ch, 0xFF0E2A10u, a, 0);
+    /* Shade both edges row by row. One full-height fill per column
+     * repeatedly evicted the same rows during the file screen transition. */
+    int ew = g_cw / 10;
+    for (int y = 0; y < g_ch; y++) {
+        u32 *row = g_canvas + y * g_cw;
+        for (int k = 0; k < ew; k++) {
+            float t = 1.0f - (float)k / ew; int a = (int)(64.0f * t * t);
+            if (!a) break;
+            row[k] = mix(row[k], 0xFF0E2A10u, a);
+            row[g_cw-1-k] = mix(row[g_cw-1-k], 0xFF0E2A10u, a);
+        }
     }
-    if (!same_size) {
-        free(g_fs_board);
-        g_fs_board = malloc(src_bytes + dst_bytes);
-        if (!g_fs_board) return;
-        g_fs_board_w = g_cw; g_fs_board_h = g_ch; g_fs_board_bw = bw; g_fs_board_bh = bch;
-    }
-    g_fs_board_ds = fs_bgw;
+    if (!g_fs_board) return;
     memcpy(g_fs_board, bp, src_bytes);
     memcpy(g_fs_board + bw * bch, g_canvas, dst_bytes);
 }

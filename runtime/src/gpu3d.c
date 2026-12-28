@@ -213,10 +213,9 @@ static void lerp_vtx(Vtx *o, const Vtx *a, const Vtx *b, float t) {
 
 /* plane: coord index (0 x, 1 y, 2 z) and sign (+1: coord <= w, -1: -w <= coord).
  * For x the plane is |x| <= w * g_clip_xw / 256 (wider than normal in widescreen). */
-static s64 g_clip_xw = 256;
-static int clip_plane(Vtx *in, int n, Vtx *out, int axis, int sign) {
+static int clip_plane(Vtx *in, int n, Vtx *out, int axis, int sign, s64 clip_xw) {
     int m = 0;
-    s64 kw = axis == 0 ? g_clip_xw : 256;
+    s64 kw = axis == 0 ? clip_xw : 256;
     for (int i = 0; i < n; i++) {
         Vtx *a = &in[i], *b = &in[(i + 1) % n];
         s32 ca = axis == 0 ? a->x : axis == 1 ? a->y : a->z;
@@ -265,18 +264,18 @@ static void add_polygon(Vtx *in, int n) {
     Vtx b1[10], b2[10];
     memcpy(b1, in, sizeof(Vtx) * n);
     int ext = full_viewport(g_viewport) ? g_list_ext[g_cur] : 0;
-    g_clip_xw = 256 + 2 * ext;
+    s64 clip_xw = 256 + 2 * ext;
     int m = n;
     /* (a polygon wholly outside the view is handed to gl3d.c, which keeps it while sun shadows are on: a thing just off
      * the picture still casts its shadow into it; dropped, its shadow changed shape at the picture's edges as the camera
      * moved, playtest 2026-12-19 in Castle Town. Nothing else sees it: the DS's own counts and lists are unchanged) */
     #define OFFVIEW do { void gl3d_offview(const Vtx *in, int n, u32 attr, u32 tex, u32 pltt, int list); gl3d_offview(in, n, attr, g_tex_param, g_pltt_base, g_cur); } while (0)
-    m = clip_plane(b1, m, b2, 2, 1); if (m < 3) { g_rej[2]++; OFFVIEW; return; }
-    m = clip_plane(b2, m, b1, 2, -1); if (m < 3) { OFFVIEW; return; }
-    m = clip_plane(b1, m, b2, 0, 1); if (m < 3) { OFFVIEW; return; }
-    m = clip_plane(b2, m, b1, 0, -1); if (m < 3) { OFFVIEW; return; }
-    m = clip_plane(b1, m, b2, 1, 1); if (m < 3) { OFFVIEW; return; }
-    m = clip_plane(b2, m, b1, 1, -1); if (m < 3) { OFFVIEW; return; }
+    m = clip_plane(b1, m, b2, 2, 1, clip_xw); if (m < 3) { g_rej[2]++; OFFVIEW; return; }
+    m = clip_plane(b2, m, b1, 2, -1, clip_xw); if (m < 3) { OFFVIEW; return; }
+    m = clip_plane(b1, m, b2, 0, 1, clip_xw); if (m < 3) { OFFVIEW; return; }
+    m = clip_plane(b2, m, b1, 0, -1, clip_xw); if (m < 3) { OFFVIEW; return; }
+    m = clip_plane(b1, m, b2, 1, 1, clip_xw); if (m < 3) { OFFVIEW; return; }
+    m = clip_plane(b2, m, b1, 1, -1, clip_xw); if (m < 3) { OFFVIEW; return; }
     #undef OFFVIEW
     /* Vertex RAM (6144 entries) holds only what accepted polygons store: culled and
      * fully clipped polygons cost nothing, and an unclipped strip polygon following
@@ -290,7 +289,7 @@ static void add_polygon(Vtx *in, int n) {
     Poly *p = &g_polys[g_cur][g_npolys[g_cur]];
     p->nin = (u8)(n <= 4 ? n : 0);
     if (n <= 4) memcpy(p->in, in, sizeof(Vtx) * n);
-    p->clip_xw = (u16)g_clip_xw;
+    p->clip_xw = (u16)clip_xw;
     p->nv = m;
     p->attr = attr;
     p->tex = g_tex_param;
@@ -335,15 +334,14 @@ int gpu3d_project(Poly *p, const Vtx *in, int n) {
     if (n < 3 || n > 4) return 0;
     Vtx b1[10], b2[10];
     memcpy(b1, in, sizeof(Vtx) * n);
-    int keep = g_clip_xw; g_clip_xw = p->clip_xw ? p->clip_xw : 256;
+    s64 clip_xw = p->clip_xw ? p->clip_xw : 256;
     int m = n;
-    m = clip_plane(b1, m, b2, 2, 1);
-    if (m >= 3) m = clip_plane(b2, m, b1, 2, -1);
-    if (m >= 3) m = clip_plane(b1, m, b2, 0, 1);
-    if (m >= 3) m = clip_plane(b2, m, b1, 0, -1);
-    if (m >= 3) m = clip_plane(b1, m, b2, 1, 1);
-    if (m >= 3) m = clip_plane(b2, m, b1, 1, -1);
-    g_clip_xw = keep;
+    m = clip_plane(b1, m, b2, 2, 1, clip_xw);
+    if (m >= 3) m = clip_plane(b2, m, b1, 2, -1, clip_xw);
+    if (m >= 3) m = clip_plane(b1, m, b2, 0, 1, clip_xw);
+    if (m >= 3) m = clip_plane(b2, m, b1, 0, -1, clip_xw);
+    if (m >= 3) m = clip_plane(b1, m, b2, 1, 1, clip_xw);
+    if (m >= 3) m = clip_plane(b2, m, b1, 1, -1, clip_xw);
     if (m < 3) return 0;
     p->nv = m; p->ymin = 1e9f; p->ymax = -1e9f;
     for (int i = 0; i < m; i++) {
@@ -884,8 +882,14 @@ static int poly_xrange(const Poly *p, float fy, float *lx, float *rx) {
 
 static u8 g_stencil[RH_MAX][RW_MAX];
 
-enum { N_MEMO = 1024 };
+enum { N_MEMO = 1024, REPL_TAB = 8192 };
 static struct { u32 tex, pltt; u64 hash; const TexRepl *r; u64 frame; } g_tex_memo[N_MEMO];   /* attach_replacements */
+typedef struct { u32 tex; u16 pltt; u16 job; u32 gen; } ReplSlot;
+typedef struct { const Poly *p; u64 hash; u64 old_hash; const TexRepl *r; u8 want_old; } ReplJob;
+static ReplSlot g_repl_tab[REPL_TAB];
+static ReplJob g_repl_jobs[2 * MAX_POLYS];
+static int g_repl_poly_job[2 * MAX_POLYS];
+static u32 g_repl_gen;
 /* scratch the save states skip (state.c): every frame rewrites it before use */
 static u32 g_dump_img[1024 * 1024];
 static u16 g_edge[RH_MAX][RW_MAX];
@@ -897,6 +901,7 @@ int gpu_scratch_regions(void **ptr, size_t *size, int max) {
     CUT(g_dump_img); CUT(g_edge); CUT(g_scaled); CUT(g_stencil); CUT(g_depth); CUT(g_cov);
     CUT(g_color); CUT(g_alpha); CUT(g_3d_hd); CUT(g_3d_hd_alpha); CUT(g_union); CUT(g_mapped);
     CUT(g_attr_id); CUT(g_attr_flags); CUT(g_trans_id); CUT(g_color2); CUT(g_alpha2); CUT(g_depth2); CUT(g_tex_memo);
+    CUT(g_repl_tab); CUT(g_repl_jobs); CUT(g_repl_poly_job);
 #undef CUT
     return n + gpu2d_scratch_regions(ptr + n, size + n, max - n);
 }
@@ -1255,39 +1260,72 @@ static u64 tex_hash_old(const Poly *p) {
     return hh;
 }
 /* this frame's textures: hash, replacement, and (dump mode) the picture written once.
- * The memo holds this run's replacement pointers: the save states leave it alone. */
+ * Unique (tex, pltt) pairs are deduplicated into an open-addressed table and hashed
+ * in parallel on the worker pool; texpack_find stays on the main thread. */
+static void repl_hash_worker(void *ctx, int k, int n) {
+    int total = *(const int *)ctx;
+    for (int i = k; i < total; i += n) {
+        ReplJob *j = &g_repl_jobs[i];
+        j->hash = tex_hash(j->p);
+        if (j->want_old) j->old_hash = tex_hash_old(j->p);
+    }
+}
 static void attach_replacements(const Poly *const *order, int nt, u32 disp3d) {
     texpack_frame();
     if (((!g_tex_packs || g_compare_ds) && !g_tex_dump) || !(disp3d & 1)) { for (int i = 0; i < nt; i++) ((Poly *)order[i])->repl = NULL; return; }
-    enum { N = N_MEMO };
-#define memo g_tex_memo
+    if (++g_repl_gen == 0) { memset(g_repl_tab, 0, sizeof g_repl_tab); g_repl_gen = 1; }
+    u32 gen = g_repl_gen;
+    int nuniq = 0;
     for (int i = 0; i < nt; i++) {
-        Poly *p = (Poly *)order[i];
-        p->repl = NULL;
+        const Poly *p = order[i];
         int fmt = (p->tex >> 26) & 7;
-        if (!fmt) continue;
-        u32 key = (p->tex & 0x3FFFFFFFu) ^ (p->tex >> 30), k = ((key * 2654435761u) ^ (p->pltt * 40503u)) & (N - 1);
-        if (memo[k].frame != g_frames + 1 || memo[k].tex != (p->tex & 0x3FF0FFFFu) || memo[k].pltt != p->pltt || (memo[k].r && !memo[k].r->rgba)) {
-            memo[k].tex = p->tex & 0x3FF0FFFFu; memo[k].pltt = p->pltt; memo[k].frame = g_frames + 1;
-            memo[k].hash = tex_hash(p);
-            {   int tw = 8 << ((p->tex >> 20) & 7), th = 8 << ((p->tex >> 23) & 7);
-                memo[k].r = th == 64 && (tw == 64 || tw == 32) ? texpack_builtin(tex_hash_old(p)) : NULL;
-                if (!memo[k].r) memo[k].r = texpack_find(memo[k].hash); }
-            if (g_tex_dump && !texpack_dumped(memo[k].hash)) {   /* the texture as the DS decodes it */
-                int w = 8 << ((p->tex >> 20) & 7), h = 8 << ((p->tex >> 23) & 7);
-                u32 *img = g_dump_img;
-                for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-                    int a; u16 c = tex_sample(p, x << 4, y << 4, &a);
-                    u32 r = c & 31, g = (c >> 5) & 31, b = (c >> 10) & 31;
-                    img[y * w + x] = (u32)(a * 255 / 31) << 24 | (r << 3 | r >> 2) << 16 | (g << 3 | g >> 2) << 8 | (b << 3 | b >> 2);
-                }
-                texpack_dump(memo[k].hash, img, w, h);
+        if (!fmt) { g_repl_poly_job[i] = -1; continue; }
+        u32 tmask = p->tex & 0x3FF0FFFFu;
+        u16 pltt = p->pltt;
+        u32 idx = ((tmask * 2654435761u) ^ ((u32)pltt * 40503u)) & (REPL_TAB - 1);
+        int found = -1;
+        for (int probe = 0; probe < REPL_TAB; probe++, idx = (idx + 1) & (REPL_TAB - 1)) {
+            ReplSlot *s = &g_repl_tab[idx];
+            if (s->gen != gen) {
+                s->gen = gen; s->tex = tmask; s->pltt = pltt; s->job = (u16)nuniq;
+                int tw = 8 << ((p->tex >> 20) & 7), th = 8 << ((p->tex >> 23) & 7);
+                g_repl_jobs[nuniq].p = p;
+                g_repl_jobs[nuniq].r = NULL;
+                g_repl_jobs[nuniq].want_old = (u8)(th == 64 && (tw == 64 || tw == 32));
+                found = nuniq++;
+                break;
             }
+            if (s->tex == tmask && s->pltt == pltt) { found = (int)s->job; break; }
         }
-        p->repl = memo[k].r;
+        g_repl_poly_job[i] = found;
+    }
+    if (nuniq >= 8) {
+        void pool_run_n(void (*fn)(void *, int, int), void *ctx, int bands);
+        pool_run_n(repl_hash_worker, &nuniq, nuniq < 16 ? nuniq : 16);
+    } else if (nuniq > 0) {
+        repl_hash_worker(&nuniq, 0, 1);
+    }
+    for (int i = 0; i < nuniq; i++) {
+        ReplJob *j = &g_repl_jobs[i];
+        j->r = j->want_old ? texpack_builtin(j->old_hash) : NULL;
+        if (!j->r) j->r = texpack_find(j->hash);
+        if (g_tex_dump && !texpack_dumped(j->hash)) {
+            const Poly *p = j->p;
+            int w = 8 << ((p->tex >> 20) & 7), h = 8 << ((p->tex >> 23) & 7);
+            u32 *img = g_dump_img;
+            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+                int a; u16 c = tex_sample(p, x << 4, y << 4, &a);
+                u32 r = c & 31, g = (c >> 5) & 31, b = (c >> 10) & 31;
+                img[y * w + x] = (u32)(a * 255 / 31) << 24 | (r << 3 | r >> 2) << 16 | (g << 3 | g >> 2) << 8 | (b << 3 | b >> 2);
+            }
+            texpack_dump(j->hash, img, w, h);
+        }
+    }
+    for (int i = 0; i < nt; i++) {
+        int ji = g_repl_poly_job[i];
+        ((Poly *)order[i])->repl = ji >= 0 ? g_repl_jobs[ji].r : NULL;
     }
 }
-#undef memo
 /* a replacement's texel for texture coordinates s, t (1/16 texel of the original),
  * with the polygon's repeat / mirror / clamp */
 static u16 repl_sample(const Poly *p, s32 s, s32 t, int *alpha) {
@@ -1538,6 +1576,63 @@ static void render_frame(void) {
     render_list(order, nt, disp3d, 1, ext);
 }
 
+static int g_last_skipped_1x;
+int gpu3d_skipped_1x(void) { return g_last_skipped_1x; }
+
+/* True when the OpenGL HD path fully owns the 3D image for this frame and
+ * nothing (display capture, compare mode, cutscenes/iris, map/menu, readback)
+ * needs the 1x CPU software rasterizer's pixel colours. */
+static int can_skip_1x_sw(const Poly *const *order, int nt, int ext) {
+    extern int g_single, g_ledger_on, g_hd2d, g_3d_union, g_3d_skip_parity, g_seam_cam;
+    extern u64 g_last_capture_frame, g_s3d_frame[2];
+    int glshow_active(void);
+    int gl3d_available(void);
+    int gpu_a_on_top(void);
+    static int force_1x = -1;
+    if (force_1x < 0) force_1x = getenv("PH_FORCE1X") != NULL;
+    if (force_1x) return 0;
+    if (g_hd_scale <= 1 || g_frames - g_hd_used >= 20 || ext > 96) return 0;
+    if (!g_single || g_compare_ds || g_ledger_on) return 0;
+    if (!glshow_active() || gl3d_available() != 1) return 0;
+    if (g_frames - g_hd_cpu_used < 20) return 0;
+    int seam_fast = g_seam_cam && !g_game_ph && !g_3d_union;
+    if (!seam_fast) {
+        if (g_3d_union || g_3d_skip_parity >= 0) return 0;
+        int game_ui_mode(void);
+        if (gpu_a_on_top() && (g_game_ph || game_ui_mode() != 2)) return 0;
+        if (g_s3d_frame[0] != ~0ull && g_s3d_frame[1] != ~0ull && g_frames - g_s3d_frame[0] < 12 && g_frames - g_s3d_frame[1] < 12) return 0;
+        u32 capcnt; memcpy(&capcnt, &g_io9[0x64], 4);
+        if ((capcnt & 0x80000000u) || (g_last_capture_frame != ~0ull && g_frames - g_last_capture_frame < 8)) return 0;
+    }
+    u32 dc_a; memcpy(&dc_a, &g_io9[0], 4);
+    u16 wv; memcpy(&wv, &g_io9[0x44], 2);
+    int cy0 = wv >> 8, cy1 = wv & 0xFF;
+    if ((dc_a & 0x2000) && cy0 > 8 && cy1 > cy0 + 40 && cy1 <= 192) return 0;   /* cutscene letterbox: edge_cover */
+    u16 bldcnt; memcpy(&bldcnt, &g_io9[0x50], 2);
+    if ((bldcnt & 0xC0) == 0x40 && (bldcnt & 0x100) && (bldcnt & 0x0E)) return 0;   /* 2D BG alpha-blended onto 3D */
+    if (!g_hd2d && ((bldcnt & 0xC0) == 0x40 || (bldcnt & 0x100))) return 0;
+    int nblack = 0;
+    float bxmin = 1e9f, bxmax = -1e9f, bymin = 1e9f, bymax = -1e9f;
+    for (int i = 0; i < nt; i++) {
+        const Poly *p = order[i];
+        if (!((p->tex >> 26) & 7) && ((p->attr >> 16) & 31) == 31 &&
+            p->v[0].r == 0 && p->v[0].g == 0 && p->v[0].b == 0) {
+            float px0 = p->v[0].sx, px1 = px0;
+            for (int k = 1; k < p->nv; k++) {
+                if (p->v[k].sx < px0) px0 = p->v[k].sx;
+                if (p->v[k].sx > px1) px1 = p->v[k].sx;
+            }
+            if ((p->ymax - p->ymin) > 48.0f && (px1 - px0) > 48.0f) return 0;   /* large black quad / iris */
+            if (px0 < bxmin) bxmin = px0;
+            if (px1 > bxmax) bxmax = px1;
+            if (p->ymin < bymin) bymin = p->ymin;
+            if (p->ymax > bymax) bymax = p->ymax;
+            nblack++;
+        }
+    }
+    if (nblack >= 12 && bxmin < 20.0f + ext && bxmax > 236.0f + ext && bymin < 20.0f && bymax > 172.0f) return 0;
+    return 1;
+}
 /* Clears the buffers, draws the polygons in order, then edge marking, fog and
  * anti-aliasing; S > 1: the high-resolution picture for the presentation. */
 static void render_list(const Poly *const *order, int nt, u32 disp3d, int S, int ext) {
@@ -1548,6 +1643,21 @@ static void render_list(const Poly *const *order, int nt, u32 disp3d, int S, int
     cdepth = (cdepth * 0x200) + ((cdepth + 1) / 0x8000) * 0x1FF;
     g_rs = S; g_rw = (256 + 2 * ext) * S; g_rh = 192 * S;
     g_rt_cc = cc; g_rt_ca = ca; g_rt_cid = cid; g_rt_cdepth = cdepth; g_rt_cflags = (clr >> 15) & 1 ? 0x12 : 0;
+    int skip_sw = (S == 1) && can_skip_1x_sw(order, nt, ext);
+    if (S == 1) g_last_skipped_1x = skip_sw;
+    if (skip_sw) {
+        u16 fill_c = (u16)(cc | 0x8000);
+        for (int y = 0; y < 192; y++) {
+            u16 *wr = g_3d_wide[y];
+            for (int x = 0; x < g_rw; x++) wr[x] = fill_c;
+            memset(g_3d_wide_alpha[y], 31, (size_t)g_rw);
+            memcpy(g_3d_line[y], &wr[ext], 256 * 2);
+            memset(g_3d_alpha[y], 31, 256);
+        }
+        g_3d_wide_ext = ext;
+        g_rs = 0;
+        goto do_hd;
+    }
     double t0 = host_seconds();
     raster_bands(order, nt, disp3d);   /* (each thread clears its rows first) */
     double t1 = host_seconds();
@@ -1659,6 +1769,7 @@ static void render_list(const Poly *const *order, int nt, u32 disp3d, int S, int
         memcpy(g_3d_alpha[y], &g_3d_wide_alpha[y][ext], 256);
     }
     g_3d_wide_ext = ext;
+do_hd:
     { static int env = -1; if (env < 0) { const char *e = getenv("PH_HDSCALE"); env = e ? atoi(e) : 0; if (env) g_hd_scale = env; } }
     /* then the same polygons at g_hd_scale for the presentation. Until it is drawn the
      * back buffer holds no picture: if it isn't drawn this frame (1x chosen, lowered
@@ -1682,6 +1793,19 @@ static void render_list(const Poly *const *order, int nt, u32 disp3d, int S, int
             static int on = -1; static double tt; static int k; if (on < 0) on = getenv("PH_HDPROF") != NULL;
             if (on) { tt += host_seconds() - t0; if (++k == 50) { fprintf(stderr, "[hd] gpu %.2f ms (S=%d, %d polys, disp3d %04x)\n", tt / k * 1e3, S, nt, disp3d); tt = 0; k = 0; } }
         } else {
+        if (skip_sw) {
+            /* OpenGL unexpectedly failed: fill 1x software buffers now. */
+            g_rs = 1;
+            raster_bands(order, nt, disp3d);
+            for (int y = 0; y < 192; y++) {
+                for (int x = 0; x < g_rw; x++) {
+                    g_3d_wide[y][x] = g_alpha[y][x] ? (g_color[y][x] | 0x8000) : 0;
+                    g_3d_wide_alpha[y][x] = g_alpha[y][x];
+                }
+                memcpy(g_3d_line[y], &g_3d_wide[y][ext], 256 * 2);
+                memcpy(g_3d_alpha[y], &g_3d_wide_alpha[y][ext], 256);
+            }
+        }
         if (S > 4) S = 4;   /* (software: at most 4x) */
         Poly *scaled = g_scaled;
         static const Poly *sorder[MAX_POLYS];
@@ -1773,6 +1897,12 @@ static void display_capture(void) {
     u32 cnt; memcpy(&cnt, &g_io9[0x64], 4);
     if (!(cnt & 0x80000000u)) return;
     g_last_capture_frame = g_frames;
+    extern int g_seam_cam, g_single, g_ledger_on;
+    if (g_last_skipped_1x && g_seam_cam && !g_game_ph && g_single && !g_compare_ds && !g_ledger_on) {
+        cnt &= ~0x80000000u;
+        memcpy(&g_io9[0x64], &cnt, 4);
+        return;
+    }
     int bank = (cnt >> 16) & 3, wofs = ((cnt >> 18) & 3) * 0x8000;
     static const int cw[4] = {128, 256, 256, 256}, ch[4] = {128, 64, 128, 192};
     int sz = (cnt >> 20) & 3, w = cw[sz], h = ch[sz];

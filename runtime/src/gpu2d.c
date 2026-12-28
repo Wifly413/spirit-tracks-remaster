@@ -349,49 +349,26 @@ static inline void obj_put(Line2 *L, int x, u16 col, int prio, int semi, int alp
  * file screen's Nintendo WFC Setup button) */
 u32 g_obj_hide[2][4];
 int g_dim3d[2];   /* the 3D picture darkened by the port (0..16), e.g. behind the pause screen */
-static void render_obj(Line2 *L, int e, int y, u8 *winmask) {
+typedef struct {
+    s16 ox, oy, bw, bh, w, h, pa, pb, pc, pd;
+    u16 a1, tile;
+    u8 affine, mode, c256, prio, palno;
+} VisObj;
+static void render_obj(Line2 *L, int e, int y, u8 *winmask, const VisObj *vobj, int nvobj) {
     u32 dc = io32(e, 0);
-    const u8 *oam = &g_oam[e ? 0x400 : 0];
     int map1d = dc & 0x10;
     int bound = map1d ? 32 << ((dc >> 20) & 3) : 32;
     int extpal = (dc >> 31) & 1;
     memset(g_objwin, 0, g_W);
     memset(g_ohas, 0, g_W);
-    for (int i = 0; i < 128 + g_nextra; i++) {
-        u16 a0, a1, a2;
-        int xpos;   /* where the sprite's left edge lands in this pass */
-        if (i < 128) {
-            a0 = rd16v((u8 *)&oam[i * 8]); a1 = rd16v((u8 *)&oam[i * 8 + 2]); a2 = rd16v((u8 *)&oam[i * 8 + 4]);
-            int ox = a1 & 0x1FF; if (ox >= 256) ox -= 512;
-            xpos = ox + g_ext + g_objdx[i];
-        } else {
-            const ExtraObj *xo = &g_extra[i - 128];
-            a0 = xo->a0; a1 = xo->a1; a2 = xo->a2; xpos = xo->x;
-        }
-        if (i < 128 && (g_obj_hide[e][i >> 5] >> (i & 31) & 1)) continue;
-        int affine = a0 & 0x100;
-        if (!affine && (a0 & 0x200)) continue;   /* hidden */
-        int shape = (a0 >> 14) & 3, sz = (a1 >> 14) & 3;
-        int w = obj_w[shape][sz], h = obj_h[shape][sz];
-        int dbl = affine && (a0 & 0x200);
-        int bw = dbl ? w * 2 : w, bh = dbl ? h * 2 : h;
-        int oy = a0 & 0xFF;
-        if (oy >= 192) oy -= 256;
-        int ly = y - oy;
-        if (ly < 0 || ly >= bh) continue;
-        int ox = xpos;
-        int mode = (a0 >> 10) & 3;   /* 0 normal, 1 semi-transparent, 2 window, 3 bitmap */
-        if (mode == 3 && g_job_nobitmap) continue;
-        int c256 = a0 & 0x2000;
-        int prio = (a2 >> 10) & 3;
-        int palno = a2 >> 12;
-        int tile = a2 & 0x3FF;
-        s16 pa = 256, pb = 0, pc = 0, pd = 256;
-        if (affine) {
-            int grp = (a1 >> 9) & 31;
-            pa = (s16)rd16v((u8 *)&oam[grp * 32 + 6]); pb = (s16)rd16v((u8 *)&oam[grp * 32 + 14]);
-            pc = (s16)rd16v((u8 *)&oam[grp * 32 + 22]); pd = (s16)rd16v((u8 *)&oam[grp * 32 + 30]);
-        }
+    for (int i = 0; i < nvobj; i++) {
+        const VisObj *s = &vobj[i];
+        int ly = y - s->oy;
+        if ((unsigned)ly >= (unsigned)s->bh) continue;
+        int ox = s->ox, w = s->w, h = s->h, bw = s->bw, bh = s->bh;
+        int affine = s->affine, mode = s->mode, c256 = s->c256, prio = s->prio, palno = s->palno, tile = s->tile;
+        u16 a1 = s->a1;
+        s16 pa = s->pa, pb = s->pb, pc = s->pc, pd = s->pd;
         u32 row_key = ~0u; const u8 *trow = NULL;
         int lx0 = ox < 0 ? -ox : 0, lx1 = ox + bw > g_W ? g_W - ox : bw;
         for (int lx = lx0; lx < lx1; lx++) {
@@ -528,9 +505,8 @@ static int g_job_layers = 0x1F, g_job_transparent;
  * by the BLDALPHA factors. gpu2d_hd_picture then rebuilds that picture at the 3D
  * engine's high resolution, taking those pixels from the high-resolution render. */
 static int g_mark_on, g_mark_w, g_mark_ext, g_mark_wide3d;
-static u8 g_mk_kind[192 * WMAX], g_mk_eva[192 * WMAX], g_mk_evb[192 * WMAX], g_mk_br[192 * WMAX];
-static u16 g_mk_below[192 * WMAX], g_mk_mb[192];
-static void render_line(Line2 *L, int e, int y, u32 *out) {
+static u8 g_hd_mk[192 * WMAX * 4], g_hd_bl[192 * WMAX * 4];   /* (scratch: the save states skip them) */
+static void render_line(Line2 *L, int e, int y, u32 *out, const VisObj *vobj, int nvobj) {
     u32 dc = io32(e, 0);
     u8 *objtop = g_ext ? &g_objtop_w[e][y * g_W] : &g_objtop[e][y * 256];
     memset(objtop, 0, g_W);
@@ -545,19 +521,28 @@ static void render_line(Line2 *L, int e, int y, u32 *out) {
     { static int force = -1; if (force < 0) { const char *m = getenv("PH_FORCEBG"); force = m ? (int)strtol(m, 0, 16) : 0; }
       dc |= (u32)((force >> (e * 8)) & 0x1F) << 8; }
     int dispmode = (dc >> 16) & 3;
-    if (dispmode == 0) { for (int x = 0; x < g_W; x++) out[x] = 0xFFFFFFFF; return; }
+    if (dispmode == 0) {
+        if (g_mark_on) memset(&g_hd_mk[(size_t)y * g_W * 4], 0, (size_t)g_W * 4);
+        for (int x = 0; x < g_W; x++) out[x] = 0xFFFFFFFF;
+        return;
+    }
     if (e == 0 && dispmode == 2) {   /* VRAM display: an LCDC bank as a bitmap */
+        if (g_mark_on) memset(&g_hd_mk[(size_t)y * g_W * 4], 0, (size_t)g_W * 4);
         int bank = (dc >> 18) & 3;
         for (int x = 0; x < g_W; x++) out[x] = rgb(rd16v(&g_vram[bank][(y * 256 + g_xs[x]) * 2]));
         return;
     }
-    if (dc & 0x80) { for (int x = 0; x < g_W; x++) out[x] = 0xFFFFFFFF; return; }   /* forced blank */
+    if (dc & 0x80) {
+        if (g_mark_on) memset(&g_hd_mk[(size_t)y * g_W * 4], 0, (size_t)g_W * 4);
+        for (int x = 0; x < g_W; x++) out[x] = 0xFFFFFFFF;
+        return;
+    }   /* forced blank */
     u16 back = pal(e, 0);
     u8 mask[WMAX];
     memset(mask, 0x3F, g_W);
     if ((dc & 0x9000) == 0x9000) {   /* OBJ window in use: a first sprite pass fills g_objwin */
         for (int x = 0; x < g_W; x++) { g_top[x] = (Px){back, 4, 5, 31, 0, 0}; g_bot[x] = g_top[x]; }
-        render_obj(L, e, y, mask);
+        render_obj(L, e, y, mask, vobj, nvobj);
     } else memset(g_objwin, 0, g_W);
     build_winmask(L, e, y, mask);
     for (int x = 0; x < g_W; x++) { g_top[x] = (Px){back, 4, 5, 31, 0, 0}; g_bot[x] = g_top[x]; }
@@ -573,7 +558,7 @@ static void render_line(Line2 *L, int e, int y, u32 *out) {
         if (kind == 0) bg_text(L, e, bg, y, mask);
         else bg_affine(L, e, bg, y, kind == 2, mask);
     }
-    if (dc & 0x1000) render_obj(L, e, y, mask);
+    if (dc & 0x1000) render_obj(L, e, y, mask, vobj, nvobj);
     u16 bldcnt = io16(e, 0x50), bldalpha = io16(e, 0x52), bldy = io16(e, 0x54);
     int effect = (bldcnt >> 6) & 3;
     int eva = bldalpha & 31, evb = (bldalpha >> 8) & 31, evy = bldy & 31;
@@ -581,8 +566,12 @@ static void render_line(Line2 *L, int e, int y, u32 *out) {
     if (evb > 16) evb = 16;
     if (evy > 16) evy = 16;
     u16 mb = io16(e, 0x6C);
+    int mmode = (mb >> 14) & 3, mf = mb & 31;
+    if (mf > 16) mf = 16;
     int dim_bg = -1;   /* with the port's dim on: the scene's own layer (3D, or the lowest background: the pause screen's captured field) */
     if (g_dim3d[e]) { int lp = -1; for (int bg = 0; bg < 4; bg++) if ((dc & (0x100u << bg)) && !(bg == 0 && e == 0 && (dc & 8)) && (int)(io16(e, 8 + bg * 2) & 3) >= lp) { lp = io16(e, 8 + bg * 2) & 3; dim_bg = bg; } }
+    u8 *mk_row = g_mark_on ? &g_hd_mk[(size_t)y * g_W * 4] : NULL;
+    u8 *bl_row = g_mark_on ? &g_hd_bl[(size_t)y * g_W * 4] : NULL;
     for (int x = 0; x < g_W; x++) {
         Px t = g_top[x], b = g_bot[x];
         u16 c = t.color;
@@ -604,23 +593,28 @@ static void render_line(Line2 *L, int e, int y, u32 *out) {
             else if (effect == 2) c = bright(t.color, evy, 1);
             else if (effect == 3) c = bright(t.color, evy, 0);
         }
-        if (g_mark_on) {
-            int i = y * WMAX + x, k = 0, br = 0;
+        int mk_k = 0, mk_br = 0;
+        if (mk_row) {
             if (t.is3d) {
-                if (t.alpha < 31 && t2) k = 2;
-                else if (winfx && t1 && effect == 1 && t2) k = 3;
-                else { k = 1; if (winfx && t1 && (effect == 2 || effect == 3)) br = (effect == 2 ? 0x20 : 0x40) | evy; }
-                g_mk_below[i] = b.color; g_mk_eva[i] = (u8)eva; g_mk_evb[i] = (u8)evb;
+                if (t.alpha < 31 && t2) mk_k = 2;
+                else if (winfx && t1 && effect == 1 && t2) mk_k = 3;
+                else { mk_k = 1; if (winfx && t1 && (effect == 2 || effect == 3)) mk_br = (effect == 2 ? 0x20 : 0x40) | evy; }
             }
-            g_mk_kind[i] = (u8)k; g_mk_br[i] = (u8)br;
-            if (x == 0) g_mk_mb[y] = mb;
         }
         if (g_dim3d[e] && ((t.is3d && !(t.alpha < 31 && t2)) || (!t.is3d && t.layer == dim_bg))) {   /* the port's dim (the pause screen, assist.c) */
             c = bright(c, g_dim3d[e], 0);
-            if (g_mark_on) { int i = y * WMAX + x; if (g_mk_kind[i] == 1 && !g_mk_br[i]) g_mk_br[i] = (u8)(0x40 | g_dim3d[e]); }
+            if (mk_row && mk_k == 1 && !mk_br) mk_br = 0x40 | g_dim3d[e];
         }
-        int mmode = (mb >> 14) & 3, mf = mb & 31;
-        if (mf > 16) mf = 16;
+        if (mk_row) {
+            u8 *m = &mk_row[x * 4], *bl = &bl_row[x * 4];
+            if (mk_k) {
+                m[0] = (u8)mk_k; m[1] = (u8)mk_br; m[2] = (u8)eva; m[3] = (u8)evb;
+                bl[0] = (u8)b.color; bl[1] = (u8)(b.color >> 8); bl[2] = (u8)mf; bl[3] = (u8)mmode;
+            } else {
+                m[0] = 0; m[1] = 0; m[2] = 0; m[3] = 0;
+                bl[0] = 0; bl[1] = 0; bl[2] = 0; bl[3] = 0;
+            }
+        }
         if (mmode == 1) c = bright(c, mf, 1);
         else if (mmode == 2) c = bright(c, mf, 0);
         /* (a layer blended over the bare backdrop, like Spirit Tracks' fade sheet on the touch screen, at
@@ -647,7 +641,7 @@ static void reset_affine(int e) {
 /* The lines of a picture are drawn in bands on the worker pool: each band starts
  * from this thread's column slicing and the affine reference points advanced to
  * its first line (they only step by the per-line increments within a frame). */
-typedef struct { int e; u32 *out; int stride; const s16 *xs; s32 ax[2], ay[2]; } EngJob;
+typedef struct { int e; u32 *out; int stride; const s16 *xs; s32 ax[2], ay[2]; const VisObj *vobj; int nvobj; } EngJob;
 static void engine_band(void *ctx, int k, int n) {
     const EngJob *J = ctx;
     int e = J->e, y0 = 192 * k / n, y1 = 192 * (k + 1) / n;
@@ -658,7 +652,7 @@ static void engine_band(void *ctx, int k, int n) {
         g_affy[e][b] = J->ay[b] + y0 * (s16)io16(e, 0x26 + b * 16);
     }
     for (int y = y0; y < y1; y++) {
-        render_line(L, e, y, &J->out[y * J->stride]);
+        render_line(L, e, y, &J->out[y * J->stride], J->vobj, J->nvobj);
         for (int b = 0; b < 2; b++) {
             g_affx[e][b] += (s16)io16(e, 0x22 + b * 16);
             g_affy[e][b] += (s16)io16(e, 0x26 + b * 16);
@@ -668,10 +662,49 @@ static void engine_band(void *ctx, int k, int n) {
 void pool_run(void (*fn)(void *, int, int), void *ctx);
 int pool_size(void);
 void pool_run_n(void (*fn)(void *, int, int), void *ctx, int bands);
+static int collect_vis_objs(int e, VisObj *dst) {
+    const u8 *oam = &g_oam[e ? 0x400 : 0];
+    int n = 0;
+    for (int i = 0; i < 128 + g_nextra; i++) {
+        u16 a0, a1, a2; int xpos;
+        if (i < 128) {
+            if (g_obj_hide[e][i >> 5] >> (i & 31) & 1) continue;
+            a0 = rd16v((u8 *)&oam[i * 8]); a1 = rd16v((u8 *)&oam[i * 8 + 2]); a2 = rd16v((u8 *)&oam[i * 8 + 4]);
+            int ox = a1 & 0x1FF; if (ox >= 256) ox -= 512;
+            xpos = ox + g_ext + g_objdx[i];
+        } else {
+            const ExtraObj *xo = &g_extra[i - 128];
+            a0 = xo->a0; a1 = xo->a1; a2 = xo->a2; xpos = xo->x;
+        }
+        int affine = (a0 & 0x100) != 0;
+        if (!affine && (a0 & 0x200)) continue;
+        int shape = (a0 >> 14) & 3, sz = (a1 >> 14) & 3;
+        int w = obj_w[shape][sz], h = obj_h[shape][sz];
+        int dbl = affine && (a0 & 0x200);
+        int bw = dbl ? w * 2 : w, bh = dbl ? h * 2 : h;
+        int oy = a0 & 0xFF; if (oy >= 192) oy -= 256;
+        if (oy + bh <= 0 || oy >= 192 || xpos + bw <= 0 || xpos >= g_W) continue;
+        int mode = (a0 >> 10) & 3;
+        if (mode == 3 && g_job_nobitmap) continue;
+        VisObj *s = &dst[n++];
+        s->ox = (s16)xpos; s->oy = (s16)oy; s->bw = (s16)bw; s->bh = (s16)bh; s->w = (s16)w; s->h = (s16)h;
+        s->a1 = a1; s->tile = (u16)(a2 & 0x3FF);
+        s->affine = (u8)affine; s->mode = (u8)mode; s->c256 = (u8)((a0 & 0x2000) != 0);
+        s->prio = (u8)((a2 >> 10) & 3); s->palno = (u8)(a2 >> 12);
+        if (affine) {
+            int grp = (a1 >> 9) & 31;
+            s->pa = (s16)rd16v((u8 *)&oam[grp * 32 + 6]); s->pb = (s16)rd16v((u8 *)&oam[grp * 32 + 14]);
+            s->pc = (s16)rd16v((u8 *)&oam[grp * 32 + 22]); s->pd = (s16)rd16v((u8 *)&oam[grp * 32 + 30]);
+        } else { s->pa = 256; s->pb = 0; s->pc = 0; s->pd = 256; }
+    }
+    return n;
+}
 static void render_engine(int e, u32 *out, int stride) {
     reset_affine(e);
     Line2 *L = &g_l2_main;
-    EngJob J = {e, out, stride, g_xs, {g_affx[e][0], g_affx[e][1]}, {g_affy[e][0], g_affy[e][1]}};
+    VisObj vobj[192];
+    int nvobj = (io32(e, 0) & 0x1000) ? collect_vis_objs(e, vobj) : 0;
+    EngJob J = {e, out, stride, g_xs, {g_affx[e][0], g_affx[e][1]}, {g_affy[e][0], g_affy[e][1]}, vobj, nvobj};
     int n = pool_size() * 2; if (n > MAX_BANDS2) n = MAX_BANDS2;
     pool_run_n(engine_band, &J, n);
 }
@@ -1306,24 +1339,23 @@ static void render_frame(void) {
     if (!ext) { g_objdx_ext = 0; memset(g_objdx_e, 0, sizeof g_objdx_e); run_normal_jobs(); return; }
     g_W = 256 + 2 * ext; g_ext = ext;
     for (int e = 0; e < 2; e++) {
+        extern int g_wide_touch_off;
+        int skip_render = g_single && (e == (gpu_a_on_top() ? 0 : 1) || g_wide_touch_off);
         g_wide3d = e == 0 && g_3d_wide_ext == ext;
-        /* side-fill analysis on the DS picture: this frame's normal pass if one ran,
-         * otherwise the one recovered from the previous wide frame (one frame behind) */
-        if (need_normal) choose_seams(e, g_screen[e], g_objtop[e]);
-        else if (g_ana_ok[e] && (g_frames & 1) == (u64)e) choose_seams(e, g_ana[e], g_ana_mask[e]);   /* engines take turns */
-        build_slice(e, ext);
+        u32 dce = io32(e, 0);
+        int pure_3d = e == 0 && g_wide3d && ((dce >> 16) & 3) == 1 && !(dce & 0x0E00) && !(dce & 0x6000);
+        if (!skip_render && !pure_3d) {
+            if (need_normal) choose_seams(e, g_screen[e], g_objtop[e]);
+            else if (g_ana_ok[e] && (g_frames & 1) == (u64)e) choose_seams(e, g_ana[e], g_ana_mask[e]);   /* engines take turns */
+        }
+        if (!skip_render) build_slice(e, ext);
         obj_layout(e, ext);
         memcpy(g_objdx_e[e], g_objdx, sizeof g_objdx); g_objdx_ext = ext;
-        /* the single-screen compositor never shows the top screen's widescreen
-         * picture (it uses layer renders of that screen), so it isn't drawn */
-        { extern int g_wide_touch_off;
-          if (g_single && (e == (gpu_a_on_top() ? 0 : 1) || g_wide_touch_off)) continue; }
+        if (skip_render) continue;
         g_mark_on = e == 0; render_engine(e, g_screen_wide[e], g_W); g_mark_on = 0;
         if (e == 0) { g_mark_w = g_W; g_mark_ext = g_ext; g_mark_wide3d = g_wide3d; }
-        /* every DS column appears unchanged in the wide picture: columns before the left
-         * seam at the start, the centre shifted by ext, the rest shifted by 2*ext */
+        if (pure_3d || (g_frames & 1) != (u64)(1 - e)) continue;   /* only needed by the next frame's turn */
         int sL = g_seam_l[e], eR = g_seam_r[e], W = g_W;
-        if ((g_frames & 1) != (u64)(1 - e)) continue;   /* only needed by the next frame's turn */
         for (int y = 0; y < 192; y++) {
             const u32 *src = &g_screen_wide[e][y * W];
             const u8 *ms = &g_objtop_w[e][y * W];
@@ -1360,24 +1392,24 @@ static void hd_band(void *ctx, int k, int n) {
     const HdJob *J = ctx;
     const u32 *src = J->src; u32 *pic = J->pic; int f = J->f, S = J->S, W = J->W, PW = W * S;
     for (int y = 192 * k / n; y < 192 * (k + 1) / n; y++) {
-        u16 mb = g_mk_mb[y];
-        int mmode = (mb >> 14) & 3, mf = mb & 31; if (mf > 16) mf = 16;
+        const u8 *mr = &g_hd_mk[(size_t)y * W * 4], *blr = &g_hd_bl[(size_t)y * W * 4];
         for (int x = 0; x < W; x++) {
-            int i = y * WMAX + x, k = g_mk_kind[i];
+            const u8 *m = &mr[x * 4], *bl = &blr[x * 4];
+            int mk = m[0];
             u32 lo = src[y * W + x];
-            if (!k) {
+            if (!mk) {
                 for (int j = 0; j < S; j++) { u32 *d = &pic[(y * S + j) * PW + x * S]; for (int q = 0; q < S; q++) d[q] = lo; }
                 continue;
             }
-            u16 below = g_mk_below[i];
-            int br = g_mk_br[i];
+            u16 below = (u16)(bl[0] | bl[1] << 8);
+            int br = m[1], eva = m[2], evb = m[3], mf = bl[2], mmode = bl[3];
             for (int j = 0; j < S; j++)
                 for (int q = 0; q < S; q++) {
                     u16 h = g_3d_hd[f][y * S + j][x * S + q];
                     int a = g_3d_hd_alpha[f][y * S + j][x * S + q];
                     u16 c;
                     if (!(h & 0x8000)) c = below;   /* the 3D doesn't cover this part of the pixel */
-                    else if (k == 2 || (k == 1 && a < 31 && a > 0)) {
+                    else if (mk == 2 || (mk == 1 && a < 31 && a > 0)) {
                         c = h & 0x7FFF;
                         if (a < 31) {
                             int r = ((c & 31) * (a + 1) + (below & 31) * (31 - a)) >> 5;
@@ -1385,7 +1417,7 @@ static void hd_band(void *ctx, int k, int n) {
                             int bb = (((c >> 10) & 31) * (a + 1) + ((below >> 10) & 31) * (31 - a)) >> 5;
                             c = (u16)(r | g << 5 | bb << 10);
                         }
-                    } else if (k == 3) c = blend(h & 0x7FFF, below, g_mk_eva[i], g_mk_evb[i]);
+                    } else if (mk == 3) c = blend(h & 0x7FFF, below, eva, evb);
                     else c = h & 0x7FFF;
                     if (br) c = bright(c, br & 31, (br & 0x20) != 0);
                     if (mmode == 1) c = bright(c, mf, 1);
@@ -1397,7 +1429,6 @@ static void hd_band(void *ctx, int k, int n) {
 }
 void pool_run(void (*fn)(void *, int, int), void *ctx);
 static u32 g_hd_pic[192 * HD_SMAX * 448 * HD_SMAX];
-static u8 g_hd_mk[192 * WMAX * 4], g_hd_bl[192 * WMAX * 4];   /* (scratch: the save states skip them) */
 int gpu2d_scratch_regions(void **ptr, size_t *size, int max) {
     int n = 0;
     if (n < max) { ptr[n] = g_hd_pic; size[n] = sizeof g_hd_pic; n++; }
@@ -1438,16 +1469,6 @@ int gpu2d_hd_gl(int *w, int *h, int *scale) {
     if (W > 256) { if (!g_mark_wide3d) return 0; src = g_screen_wide[0]; ext = g_mark_ext; }
     { extern int g_3d_hd_card[2]; if (!g_3d_hd_card[g_hd_front]) return 0; }
     u8 *mk = g_hd_mk, *bl = g_hd_bl;
-    for (int y = 0; y < 192; y++) {
-        u16 mb = g_mk_mb[y];
-        int mmode = (mb >> 14) & 3, mf = mb & 31; if (mf > 16) mf = 16;
-        u8 *m = &mk[(size_t)y * W * 4], *b = &bl[(size_t)y * W * 4];
-        for (int x = 0; x < W; x++) {
-            int i = y * WMAX + x;
-            m[x * 4] = g_mk_kind[i]; m[x * 4 + 1] = g_mk_br[i]; m[x * 4 + 2] = g_mk_eva[i]; m[x * 4 + 3] = g_mk_evb[i];
-            b[x * 4] = (u8)g_mk_below[i]; b[x * 4 + 1] = (u8)(g_mk_below[i] >> 8); b[x * 4 + 2] = (u8)mf; b[x * 4 + 3] = (u8)mmode;
-        }
-    }
     g_sub_src = src; g_sub_W = W; g_sub_ext = ext; g_sub_ok = 1; g_sub_frame = g_frames;
     int slot = g_frame_rate ? interp_slot(frontend_present_frac()) : g_hd_front;
     if (glshow_hd_compose(slot, src, W, ext, mk, bl, w, h, scale)) return 1;

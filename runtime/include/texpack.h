@@ -3,7 +3,7 @@
 #include "arm.h"
 /* rgba: bytes R, G, B, A per texel. The struct itself is never freed (polygons kept for drawing in between hold
  * pointers to it); its picture is, and rgba is NULL then. serial: no two pictures read have the same one. */
-typedef struct TexRepl_ { u32 *rgba; int w, h; u32 serial; int terrain, mat; const struct TexRepl_ *base; float tint[12]; } TexRepl;   /* mat: what it is made of (MAT_*, textures/fx/materiales.txt) */
+typedef struct TexRepl_ { u32 *rgba; int w, h; u32 serial; int terrain, mat; u8 opaque; const struct TexRepl_ *base; float tint[12]; } TexRepl;   /* mat: what it is made of (MAT_*, textures/fx/materiales.txt) */
 /* base: this is that picture in other colours (a texture whose palette the game animates, gl3d.c tinted()); tint: new colour = 3 rows of (r, g, b, 1) */
 enum { MAT_NONE, MAT_GRASS, MAT_WATER, MAT_GRASSY, MAT_SAND, MAT_PERSON, MAT_SKY, MAT_SURF, MAT_INSIDE = 12 };   /* GRASSY: grass beside something else */
 extern int g_compare_ds;                             /* F3: show the DS's own textures (not a setting: never saved) */

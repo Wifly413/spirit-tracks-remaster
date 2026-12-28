@@ -74,6 +74,9 @@ int glshow_read(u32 *argb, int w, int h);     /* the picture about to be shown *
  * around it (lo: the DS-size picture; mk, bl: 4 bytes per pixel, see gpu2d_hd_gl) */
 int glshow_hd_compose(int slot, const u32 *lo, int W, int ext, const u8 *mk, const u8 *bl, int *w, int *h, int *scale);
 void glshow_hd_draw(float dx, float dy, float dw, float dh, int smooth);
+void glshow_mini_upload(const u32 *px, int w, int h, int stride, u32 ver, int dy0, int dy1);
+void glshow_mini_style(u32 rim_rgb, u32 sh_rgb, int sh_alpha, float outer_rad);
+void glshow_mini_draw(float dx, float dy, float dw, float dh, float r, float b, float shx, float shy, int alpha, int smooth);
 const u32 *glshow_hd_pixels(int *w, int *h);  /* read back (screenshots, thumbnails) */
 extern u64 g_hd_cpu_used;
 int gl3d_fetch(int slot, u16 *out, u8 *out_alpha, int stride, int *w, int *S, int *ext);

@@ -17,7 +17,7 @@ extern u32 g_screen[2][256 * 192];
 extern int g_screen_wide_w, g_screen_wide_ext;
 int gpu_a_on_top(void);
 
-enum { R2D_NONE, R2D_UI, R2D_HUD };
+enum { R2D_NONE, R2D_UI, R2D_HUD, R2D_MAP, R2D_FILE_FADE };
 #define ROLE(r, call) do { int role_ = g_blit_role; g_blit_role = (r); call; g_blit_role = role_; } while (0)
 typedef struct { float x, y, s; int w, h; int engine; int wide; } Placed;
 
@@ -62,6 +62,7 @@ int sc_course_is(const char *name);
 const u32 *sc_touch_picture(int e, int *w);
 int sc_cp_on(void);
 void sc_main_layer(const u32 *px, int w, int h, float x, float y, float dw, float dh);
+void sc_main_layer_ver(u32 ver);
 int sc_g_mainl_soft_ok(const u32 *px);
 const u32 *sc_flat(void);
 void sc_merge_main(void);
@@ -94,7 +95,9 @@ void sc_touched_all(void);
 void sc_canvas_begin(int transparent);
 void sc_canvas_restore(const u32 *kept);
 void sc_canvas_end(void);
+int sc_canvas_empty_rect(int x0, int y0, int x1, int y1);
 int sc_hd2d_swap(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch, float dw, int filt);
+int sc_hd2d_swap_v(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch, float dw, int filt, u32 *ver_out);
 void sc_blit(const u32 *src, int sw, int sh, int cx, int cy, int cw, int ch,
                  float dx, float dy, float dw, float dh, int alpha, float radius, int circle, int srcalpha);
 void sc_fill(float dx, float dy, float dw, float dh, u32 color, int alpha, float radius);
@@ -118,10 +121,17 @@ extern int g_canvas_kept, g_dtrack;
 extern int g_blit_role;
 extern int g_blit_noletters;
 extern int g_backdrop_direct;
+void sc_mini_reset(void);
+void sc_mini_flatten(void);
+int sc_map_gpu(const u32 *img, float dw, float dh, int role);
+int sc_frieze_gpu(const u32 *img, int x0, int y0, int w, int h, float lx, float ly, float dw, float dh, float ls);
+int single_mini_layer(const u32 **px, int *w, int *h, int *stride, u32 *ver, int *dy0, int *dy1,
+                      float *x, float *y, float *dw, float *dh, float *r, float *b, float *shx, float *shy, int *alpha, int *smooth);
+void single_mini_style(u32 *rim, u32 *shc, int *sha, float *orad);
 extern int g_ring_a;
 
 /* single_boards.c */
-void sc_st_file_board(int fs_bgw, float bs);
+void sc_st_file_board(int fs_bgw, float bs, u16 mb);
 static inline int sc_is_dark(u32 c) { return ((c >> 16) & 0xFF) + ((c >> 8) & 0xFF) + (c & 0xFF) < 60; }
 int sc_classify_top(const u32 *img, int *bx0, int *by0, int *bx1, int *by1);
 int sc_black_share(const u32 *img);

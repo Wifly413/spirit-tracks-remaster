@@ -6,8 +6,10 @@ int g_show_dirty = 1;
  * window is addressed in pixels from its top-left corner. */
 static int g_show;                 /* the window is drawn here */
 static char g_show_err[160];
-static GLuint g_qprog, g_cprog, g_svao;
+static GLuint g_qprog, g_cprog, g_mprog, g_svao;
 static struct { GLint dst, screen, src, mode, alpha, color; } Q;
+static struct { GLint dst, screen, src, rect, rad, alpha, sh, rim, shc; } M;
+static GLuint g_mtex; static int g_mtw, g_mth; static u32 g_mver = ~0u; static const u32 *g_mptr;
 static struct { GLint full, lo, mk, bl, S, ov, ovon, wt, wton; } C;
 static GLuint g_wttex; static u32 *g_wt; static int g_wton, g_wtnew, g_wtw;   /* how much of the 2D is laid over the 3D, where part of it is see-through (ui2d.c) */
 enum { NSLOT = 8 };
@@ -33,10 +35,56 @@ static const char *k_quad_fs =
     "in vec2 v_uv; out vec4 o;\n"
     "void main() {\n"
     "  if (u_mode == 3) { o = u_color; return; }\n"
+    /* Integrate over the display pixel. The rotated pattern covers four
+     * different phases of horizontal and vertical edges without history. */
+    "  if (u_mode == 4) {\n"
+    "    vec2 x = dFdx(v_uv), y = dFdy(v_uv);\n"
+    "    vec2 a = (3.0*x+y)*0.125, b = (3.0*y-x)*0.125;\n"
+    "    vec4 s = texture(u_tex,v_uv+a) + texture(u_tex,v_uv-a) + texture(u_tex,v_uv+b) + texture(u_tex,v_uv-b);\n"
+    "    o = vec4(s.rgb*0.25, 1.0); return;\n"
+    "  }\n"
     "  vec4 c = texture(u_tex, v_uv);\n"
     "  if (u_mode == 0) o = vec4(c.rgb, 1.0);\n"
     "  else if (u_mode == 1) o = vec4(c.rgb, c.a * u_alpha);\n"
     "  else o = c * u_alpha;\n"
+    "}\n";
+/* Framed rounded minimap / frieze (shadow + rim + texture) in one pass. */
+static const char *k_mini_fs =
+    "#version 330 core\n"
+    "uniform sampler2D u_tex; uniform vec2 u_screen; uniform vec4 u_rect; uniform vec3 u_rad; uniform vec2 u_sh, u_alpha;\n"
+    "uniform vec3 u_rim, u_shc;\n"
+    "out vec4 o;\n"
+    "float rrcov(vec2 fc, vec2 org, vec2 sz, float rad) {\n"
+    "  vec2 lo = floor(org), hi = ceil(org + sz);\n"
+    "  if (fc.x < lo.x || fc.y < lo.y || fc.x >= hi.x || fc.y >= hi.y) return 0.0;\n"
+    "  if (rad <= 0.0) return 1.0;\n"
+    "  vec2 p = fc - org;\n"
+    "  vec2 q = max(vec2(0.0), max(vec2(rad) - p, p - (sz - vec2(rad))));\n"
+    "  if (q.x > 0.0 && q.y > 0.0) return clamp(0.5 - (length(q) - rad), 0.0, 1.0);\n"
+    "  return 1.0;\n"
+    "}\n"
+    "void main() {\n"
+    "  vec2 fc = vec2(gl_FragCoord.x, u_screen.y - gl_FragCoord.y);\n"
+    "  vec2 org = u_rect.xy, sz = u_rect.zw; float r = u_rad.x, b = u_rad.y, orad = u_rad.z;\n"
+    "  if (r <= 0.0 && b <= 0.0) {\n"
+    "    vec2 lo = floor(org), hi = ceil(org + sz);\n"
+    "    if (fc.x < lo.x || fc.y < lo.y || fc.x >= hi.x || fc.y >= hi.y) discard;\n"
+    "    vec2 uv = clamp((fc - org) / sz, vec2(0.0), vec2(1.0));\n"
+    "    vec3 tc = texture(u_tex, uv).rgb;\n"
+    "    o = vec4(tc * u_alpha.x, u_alpha.x); return;\n"
+    "  }\n"
+    "  float sa = rrcov(fc, org - vec2(b) + u_sh, sz + vec2(2.0 * b), orad) * u_alpha.y;\n"
+    "  vec4 col = vec4(u_shc * sa, sa);\n"
+    "  float ra = rrcov(fc, org - vec2(b), sz + vec2(2.0 * b), orad) * u_alpha.x;\n"
+    "  col = vec4(u_rim * ra, ra) + col * (1.0 - ra);\n"
+    "  float ma = rrcov(fc, org, sz, r) * u_alpha.x;\n"
+    "  if (ma > 0.0) {\n"
+    "    vec2 uv = clamp((fc - org) / sz, vec2(0.0), vec2(1.0));\n"
+    "    vec3 tc = texture(u_tex, uv).rgb;\n"
+    "    col = vec4(tc * ma, ma) + col * (1.0 - ma);\n"
+    "  }\n"
+    "  if (col.a <= 0.0) discard;\n"
+    "  o = col;\n"
     "}\n";
 /* gpu2d.c hd_band, per pixel of the high-resolution picture: the 2D picture where
  * the 3D layer isn't on top, else the 3D colour, blended and brightened as the 2D
@@ -211,7 +259,13 @@ int glshow_start(void *sdl_window) {
     if (!gl3d_load_funcs()) { snprintf(g_show_err, sizeof g_show_err, "OpenGL is missing %s", g_missing); SDL_GL_DeleteContext(c); return 0; }
     g_qprog = gl3d_link(k_quad_vs, k_quad_fs);
     g_cprog = gl3d_link(k_post_vs, k_comp_fs);
+    g_mprog = gl3d_link(k_quad_vs, k_mini_fs);
     if (!g_qprog || !g_cprog) { snprintf(g_show_err, sizeof g_show_err, "the window's shaders didn't compile"); SDL_GL_DeleteContext(c); return 0; }
+    if (g_mprog) {
+#define L(f) M.f = qGetUniformLocation(g_mprog, "u_" #f);
+        L(dst) L(screen) L(src) L(rect) L(rad) L(alpha) L(sh) L(rim) L(shc)
+#undef L
+    }
     g_pprog = gl3d_link(k_post_vs, k_screen_fs);   /* (the screen filters: none without it) */
     if (g_pprog) {
 #define L(f) SF.f = qGetUniformLocation(g_pprog, "u_" #f);
@@ -294,7 +348,17 @@ void glshow_upload(int slot, int x, int y, int w, int h, const u32 *argb, int st
 static void quad(GLuint tex, int tw, int th, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh, int blend, int alpha, int smooth) {
     show_state();
     qBindTexture(GL_TEXTURE_2D, tex);
-    qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, smooth ? GL_LINEAR : GL_NEAREST);
+    int camera = !g_game_ph && !g_compare_ds && tex == g_ctex && !blend && dw > 0 && dh > 0;
+    int reduce = (smooth || camera) && tex == g_ctex && dw > 0 && dh > 0 && sw >= 1.8f * dw && sh >= 1.8f * dh;
+    int resolve = camera && !reduce && sw >= 0.75f * dw && sh >= 0.75f * dh;
+    if (resolve) smooth = 1;
+    if (reduce) {
+        /* A high-resolution camera in a small panel needs a footprint
+         * wider than one bilinear sample, especially on moving foliage. */
+        qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 4);
+        qGenerateMipmap(GL_TEXTURE_2D);
+    }
+    qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, reduce ? GL_LINEAR_MIPMAP_LINEAR : smooth ? GL_LINEAR : GL_NEAREST);
     qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, smooth ? GL_LINEAR : GL_NEAREST);
     if (blend == 0) qDisable(GL_BLEND);
     else {
@@ -302,11 +366,12 @@ static void quad(GLuint tex, int tw, int th, float sx, float sy, float sw, float
         if (blend == 1) qBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         else qBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     }
-    qUniform1i(Q.mode, blend);
+    qUniform1i(Q.mode, resolve ? 4 : blend);
     qUniform1f(Q.alpha, (float)alpha / 255.0f);
     qUniform4f(Q.dst, dx, dy, dw, dh);
     qUniform4f(Q.src, sx / tw, sy / th, sw / tw, sh / th);
     qDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (reduce) qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 }
 void glshow_draw(int slot, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh, int blend, int alpha, int smooth) {
     if (slot < 0 || slot >= NSLOT || !g_st[slot].id) return;
@@ -380,6 +445,7 @@ int glshow_hd_stack(int half, int slot, int ds_w, int *w, int *h) {
     if (!g_show || gl3d_available() != 1) return 0;
     if (g_frames - g_stkframe > 6) g_stk = 0;
     if (half >= 0) {
+        gl3d_ensure_slot(slot);
         int S = g_opic[slot].S, PW = g_opic[slot].w, PH = g_opic[slot].h;
         if (S < 2 || PW != ds_w * S) { g_stk = 0; return 0; }
         if (!g_ctex) { qGenTextures(1, &g_ctex); qGenFramebuffers(1, &g_cfbo); }
@@ -412,6 +478,7 @@ int glshow_hd_compose(int slot, const u32 *lo, int W, int ext, const u8 *mk, con
     static int debug = -1;
     if (debug < 0) debug = getenv("PH_GLDBG") != NULL;
     if (!g_show || gl3d_available() != 1) { if (debug) fprintf(stderr, "[show] hd: show %d state %d\n", g_show, gl3d_available()); return 0; }
+    if (slot < 2) gl3d_ensure_slot(slot);
     int S = g_opic[slot].S;
     if (S < 2 || g_opic[slot].w != W * S || g_opic[slot].ext != ext) {
         if (debug) fprintf(stderr, "[show] hd slot %d: S %d w %d (want %d) ext %d (want %d) age %d\n", slot, S, g_opic[slot].w, W * S, g_opic[slot].ext, ext, (int)(g_frames - g_opic[slot].frame));
@@ -437,12 +504,34 @@ int glshow_hd_compose(int slot, const u32 *lo, int W, int ext, const u8 *mk, con
         int same_2d = !re && lo == g_ovlo && mk == g_ovmk && bl == g_ovbl && g_frames == g_ovframe &&
                       g_ov_cmp == g_compare_ds && g_ov_hd2d == g_hd2d && g_ov_st == g_hd2d_style && g_ov_loads == g_state_loads;
         if (!same_2d) {
+            static u32 *prev_lo; static u8 *prev_mk, *prev_bl; static int prev_w;
             if (lo) {
                 hd2d_overlay(lo, mk, W, S);
-                small_tex(&g_lotex, 1, W, 192, re || !g_lotex, GL_BGRA, lo);
-                small_tex(&g_mktex, 2, W, 192, re || !g_mktex, GL_RGBA, mk);
-                small_tex(&g_bltex, 3, W, 192, re || !g_bltex, GL_RGBA, bl);
+                int need_lo = re || !g_lotex || !g_ovlo;
+                int need_mk = re || !g_mktex;
+                int need_bl = re || !g_bltex;
+                size_t nb = (size_t)W * 192 * 4;
+                if (prev_w != W) {
+                    free(prev_lo); free(prev_mk); free(prev_bl);
+                    prev_lo = malloc(nb); prev_mk = malloc(nb); prev_bl = malloc(nb);
+                    prev_w = prev_lo && prev_mk && prev_bl ? W : 0;
+                    need_lo = need_mk = need_bl = 1;
+                }
+                /* The camera-only pass can leave a dummy or differently sized texture. */
+                if (need_lo || !prev_lo || memcmp(prev_lo, lo, nb) != 0) {
+                    small_tex(&g_lotex, 1, W, 192, re || !g_lotex || !g_ovlo, GL_BGRA, lo);
+                    if (prev_lo) memcpy(prev_lo, lo, nb);
+                } else { qActiveTexture(GL_TEXTURE1); qBindTexture(GL_TEXTURE_2D, g_lotex); }
+                if (need_mk || !prev_mk || memcmp(prev_mk, mk, nb) != 0) {
+                    small_tex(&g_mktex, 2, W, 192, re || !g_mktex, GL_RGBA, mk);
+                    if (prev_mk) memcpy(prev_mk, mk, nb);
+                } else { qActiveTexture(GL_TEXTURE2); qBindTexture(GL_TEXTURE_2D, g_mktex); }
+                if (need_bl || !prev_bl || memcmp(prev_bl, bl, nb) != 0) {
+                    small_tex(&g_bltex, 3, W, 192, re || !g_bltex, GL_RGBA, bl);
+                    if (prev_bl) memcpy(prev_bl, bl, nb);
+                } else { qActiveTexture(GL_TEXTURE3); qBindTexture(GL_TEXTURE_2D, g_bltex); }
             } else {
+                prev_w = 0;
                 g_wton = 0; glshow_hd_overlay(NULL, 0, 0, 0);
                 if (!g_lotex) { static u32 z0[1]; small_tex(&g_lotex, 1, 1, 1, 1, GL_BGRA, z0); }
                 else { qActiveTexture(GL_TEXTURE1); qBindTexture(GL_TEXTURE_2D, g_lotex); }
@@ -476,13 +565,22 @@ int glshow_hd_compose(int slot, const u32 *lo, int W, int ext, const u8 *mk, con
         if (!g_ovtex) qGenTextures(1, &g_ovtex);
         qBindTexture(GL_TEXTURE_2D, g_ovtex);
         qPixelStorei(GL_UNPACK_ALIGNMENT, 4); qPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        static const u32 *g_ovptr;
         if (g_ovtw != g_ovw || g_ovth != g_ovh) {
             qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_ovw, g_ovh, 0, GL_BGRA, GL_UNSIGNED_BYTE, g_ov);
             qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-            g_ovtw = g_ovw; g_ovth = g_ovh; g_ovup = g_ovver;
-        } else if (g_ovup != g_ovver) { qTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, g_ovw, g_ovh, GL_BGRA, GL_UNSIGNED_BYTE, g_ov); g_ovup = g_ovver; }
+            g_ovtw = g_ovw; g_ovth = g_ovh; g_ovup = g_ovver; g_ovptr = g_ov;
+        } else if (g_ovup != g_ovver || g_ovptr != g_ov) {
+            extern int g_hd2d_dy0, g_hd2d_dy1;
+            int y0 = g_hd2d_dy0, y1 = g_hd2d_dy1;
+            if (g_ovptr == g_ov && g_ovup + 1 == g_ovver && y0 >= 0 && y1 > y0 && y1 <= g_ovh && (y1 - y0) < g_ovh)
+                qTexSubImage2D(GL_TEXTURE_2D, 0, 0, y0, g_ovw, y1 - y0, GL_BGRA, GL_UNSIGNED_BYTE, g_ov + (size_t)y0 * g_ovw);
+            else
+                qTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, g_ovw, g_ovh, GL_BGRA, GL_UNSIGNED_BYTE, g_ov);
+            g_ovup = g_ovver; g_ovptr = g_ov;
+        }
         g_ov = NULL;   /* (sent: the pictures in between use the card's copy; the memory may go) */
     } else if (g_ovlive) { qActiveTexture(GL_TEXTURE4); qBindTexture(GL_TEXTURE_2D, g_ovtex); }
     if (g_wton && g_wtnew) { small_tex(&g_wttex, 5, W, 192, g_wtw != W, GL_RGBA, g_wt); g_wtw = W; g_wtnew = 0; }
@@ -501,6 +599,61 @@ int glshow_hd_compose(int slot, const u32 *lo, int W, int ext, const u8 *mk, con
 void glshow_hd_draw(float dx, float dy, float dw, float dh, int smooth) {
     if (!g_ctex || !g_cw_) return;
     quad(g_ctex, g_cw_, g_ch_, 0, 0, (float)g_cw_, (float)g_ch_, dx, dy, dw, dh, 0, 255, smooth);
+}
+void glshow_mini_upload(const u32 *px, int w, int h, int stride, u32 ver, int dy0, int dy1) {
+    if (!g_show || !px || w <= 0 || h <= 0) return;
+    qActiveTexture(GL_TEXTURE0);
+    if (!g_mtex) qGenTextures(1, &g_mtex);
+    qBindTexture(GL_TEXTURE_2D, g_mtex);
+    if (g_mtw != w || g_mth != h) {
+        qPixelStorei(GL_UNPACK_ALIGNMENT, 4); qPixelStorei(GL_UNPACK_ROW_LENGTH, stride);
+        qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_BGRA, GL_UNSIGNED_BYTE, px);
+        qPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        tex_params(1);
+        g_mtw = w; g_mth = h; g_mver = ver; g_mptr = px;
+    } else if (g_mver != ver || g_mptr != px) {
+        qPixelStorei(GL_UNPACK_ALIGNMENT, 4); qPixelStorei(GL_UNPACK_ROW_LENGTH, stride);
+        if (g_mptr == px && g_mver + 1 == ver && dy0 >= 0 && dy1 > dy0 && dy1 <= h && (dy1 - dy0) < h)
+            qTexSubImage2D(GL_TEXTURE_2D, 0, 0, dy0, w, dy1 - dy0, GL_BGRA, GL_UNSIGNED_BYTE, px + (size_t)dy0 * stride);
+        else
+            qTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_BGRA, GL_UNSIGNED_BYTE, px);
+        qPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        g_mver = ver; g_mptr = px;
+    }
+}
+static u32 g_mrim = 0x2A2018u, g_mshc = 0x000000u; static int g_msha = -1; static float g_morad = -1.0f;
+void glshow_mini_style(u32 rim_rgb, u32 sh_rgb, int sh_alpha, float outer_rad) {
+    g_mrim = rim_rgb; g_mshc = sh_rgb; g_msha = sh_alpha; g_morad = outer_rad;
+}
+void glshow_mini_draw(float dx, float dy, float dw, float dh, float r, float b, float shx, float shy, int alpha, int smooth) {
+    if (!g_show || !g_mprog || !g_mtex || !g_mtw || alpha <= 0) return;
+    show_state();
+    qUseProgram(g_mprog);
+    qActiveTexture(GL_TEXTURE0);
+    qBindTexture(GL_TEXTURE_2D, g_mtex);
+    qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, smooth ? GL_LINEAR : GL_NEAREST);
+    qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, smooth ? GL_LINEAR : GL_NEAREST);
+    qEnable(GL_BLEND);
+    qBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    float qx = floorf(dx - b - 1.0f), qy = floorf(dy - b - 1.0f);
+    float qw = ceilf(dx + dw + b + shx + 2.0f) - qx, qh = ceilf(dy + dh + b + shy + 2.0f) - qy;
+    float orad = g_morad >= 0.0f ? g_morad : r + b;
+    float sha = g_msha >= 0 ? (float)g_msha / 256.0f : (float)(alpha / 3) / 256.0f;
+    qUniform2f(M.screen, (float)g_ow, (float)g_oh);
+    qUniform4f(M.dst, qx, qy, qw, qh);
+    qUniform4f(M.src, 0.0f, 0.0f, 1.0f, 1.0f);
+    qUniform4f(M.rect, dx, dy, dw, dh);
+    float rad3[3] = {r, b, orad};
+    float rim3[3] = {(float)((g_mrim >> 16) & 255) / 255.0f, (float)((g_mrim >> 8) & 255) / 255.0f, (float)(g_mrim & 255) / 255.0f};
+    float shc3[3] = {(float)((g_mshc >> 16) & 255) / 255.0f, (float)((g_mshc >> 8) & 255) / 255.0f, (float)(g_mshc & 255) / 255.0f};
+    qUniform3fv(M.rad, 1, rad3);
+    qUniform2f(M.sh, shx, shy);
+    qUniform2f(M.alpha, (float)alpha / 256.0f, sha);
+    qUniform3fv(M.rim, 1, rim3);
+    qUniform3fv(M.shc, 1, shc3);
+    qDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    g_mrim = 0x2A2018u; g_mshc = 0x000000u; g_msha = -1; g_morad = -1.0f;
+    qUseProgram(g_qprog);
 }
 const u32 *glshow_hd_pixels(int *w, int *h) {
     static u32 *buf; static size_t cap;

@@ -21,7 +21,7 @@ int gpu2d_obj_source(int e, int i, u16 *out, int *w, int *h, int *x, int *y, int
 
 /* ---------------------------------------------------------------- the pack */
 typedef struct { u64 hash; u16 w, h; u32 off, len; } Entry;   /* (as in the file, 20 bytes each) */
-typedef struct { const Entry *e; u32 *px; u32 *at; u16 *ds; int k, bad; } Piece;   /* px: 4x, ARGB; at: the same for the size in use; ds: its DS colours */
+typedef struct { const Entry *e; u32 *px, *at, *mini; u16 *ds; int k, bad; } Piece;   /* px: 4x, ARGB; at: the same for the size in use; ds: its DS colours */
 static Entry *g_e; static Piece *g_p; static int g_n = -1; static FILE *g_f;
 static u8 *g_tile; static int g_nt;   /* where each 8x8 tile with some drawing is: 12 bytes each, sorted: u64 its colours' hash, u16 piece, u8 column, u8 row */
 static u64 tile_hash(int i) { u64 h; memcpy(&h, g_tile + (size_t)i * 12, 8); return h; }
@@ -55,6 +55,17 @@ static Piece *piece(u64 h, int w, int ht) {   /* (the file is sorted by hash) */
     return NULL;
 }
 static size_t g_bytes;   /* decoded */
+/* One byte after the pixel array per source texel. Opaque blocks
+ * never sample the background and can be copied without blending. */
+static void classify_blocks(u32 *pixels, int w, int h, int k) {
+    u8 *opaque = (u8 *)(pixels + (size_t)w*h);
+    for (int y = 0; y < h; y += k) for (int x = 0; x < w; x += k) {
+        u32 a = ~0u;
+        for (int j = 0; j < k; j++) for (int i = 0; i < k; i++)
+            a &= pixels[(y+j)*w+x+i];
+        *opaque++ = (a >> 24) == 255;
+    }
+}
 static int piece_load(Piece *p) {
     if (p->px) return 1;
     if (p->bad) return 0;
@@ -63,38 +74,59 @@ static int piece_load(Piece *p) {
     if (b && !fseek(g_f, (long)p->e->off, SEEK_SET) && fread(b, 1, p->e->len, g_f) == p->e->len) q = stbi_load_from_memory(b, (int)p->e->len, &w, &h, &n, 4);
     free(b);
     int ew = p->e->w, eh = p->e->h;
-    if (q && w == ew * 4 && h == eh * 4 + eh / 4 && (p->px = malloc((size_t)w * eh * 16)) && (p->ds = malloc((size_t)ew * eh * 2))) {
-        h = eh * 4; g_bytes += (size_t)w * h * 4 + (size_t)ew * eh * 2;
+    if (q && w == ew * 4 && h == eh * 4 + eh / 4 && (p->px = malloc((size_t)ew * eh * 65)) && (p->ds = malloc((size_t)ew * eh * 2))) {
+        h = eh * 4; g_bytes += (size_t)w * h * 4 + (size_t)ew * eh * 3;
         const u8 *d = q + (size_t)w * h * 4;   /* (under the picture, the DS's own, row after row) */
         for (int i = 0; i < ew * eh; i++, d += 4) p->ds[i] = d[3] ? (u16)(d[0] >> 3 | d[1] >> 3 << 5 | d[2] >> 3 << 10) : 0x8000;
         for (int i = 0; i < w * h; i++) p->px[i] = (u32)q[i * 4 + 3] << 24 | (u32)q[i * 4] << 16 | (u32)q[i * 4 + 1] << 8 | q[i * 4 + 2];
+        classify_blocks(p->px, w, h, 4);
     }
     free(q);
     if (!p->px || !p->ds) { free(p->px); free(p->ds); p->px = NULL; p->ds = NULL; p->bad = 1; }
     return !p->bad;
 }
 /* the 4x picture at a place (in its own pixels), bilinear, see-through ones weighing nothing */
-static u32 sample(const Piece *p, float x, float y) {
+static inline u32 sample(const Piece *p, float x, float y) {
     int w = p->e->w * 4, h = p->e->h * 4;
     x -= 0.5f; y -= 0.5f;
-    int x0 = (int)floorf(x), y0 = (int)floorf(y); float fx = x - x0, fy = y - y0, a = 0, r = 0, g = 0, b = 0;
-    for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
-        int X = x0 + i, Y = y0 + j; X = X < 0 ? 0 : X >= w ? w - 1 : X; Y = Y < 0 ? 0 : Y >= h ? h - 1 : Y;
-        u32 c = p->px[Y * w + X]; float q = (i ? fx : 1 - fx) * (j ? fy : 1 - fy) * (c >> 24);
-        a += q; r += q * ((c >> 16) & 255); g += q * ((c >> 8) & 255); b += q * (c & 255);
-    }
-    if (a < 1) return 0;
-    return (u32)(a + 0.5f) << 24 | (u32)(r / a + 0.5f) << 16 | (u32)(g / a + 0.5f) << 8 | (u32)(b / a + 0.5f);
+    int x0 = (int)x - (x < 0 && x != (int)x), y0 = (int)y - (y < 0 && y != (int)y);
+    float fx = x - x0, fy = y - y0;
+    int ix0 = x0 < 0 ? 0 : x0 >= w ? w - 1 : x0;
+    int ix1 = x0 + 1 < 0 ? 0 : x0 + 1 >= w ? w - 1 : x0 + 1;
+    int iy0 = y0 < 0 ? 0 : y0 >= h ? h - 1 : y0;
+    int iy1 = y0 + 1 < 0 ? 0 : y0 + 1 >= h ? h - 1 : y0 + 1;
+    const u32 *r0 = p->px + (size_t)iy0 * w, *r1 = p->px + (size_t)iy1 * w;
+    u32 c00 = r0[ix0], c10 = r0[ix1], c01 = r1[ix0], c11 = r1[ix1];
+    float wx0 = 1.0f - fx, wy0 = 1.0f - fy;
+    float q00 = wx0 * wy0 * (c00 >> 24), q10 = fx * wy0 * (c10 >> 24);
+    float q01 = wx0 * fy * (c01 >> 24), q11 = fx * fy * (c11 >> 24);
+    float a = q00 + q10 + q01 + q11;
+    if (a < 1.0f) return 0;
+    float inv = 1.0f / a;
+    float r = q00 * ((c00 >> 16) & 255) + q10 * ((c10 >> 16) & 255) + q01 * ((c01 >> 16) & 255) + q11 * ((c11 >> 16) & 255);
+    float g = q00 * ((c00 >> 8) & 255) + q10 * ((c10 >> 8) & 255) + q01 * ((c01 >> 8) & 255) + q11 * ((c11 >> 8) & 255);
+    float b = q00 * (c00 & 255) + q10 * (c10 & 255) + q01 * (c01 & 255) + q11 * (c11 & 255);
+    return (u32)(a + 0.5f) << 24 | (u32)(r * inv + 0.5f) << 16 | (u32)(g * inv + 0.5f) << 8 | (u32)(b * inv + 0.5f);
 }
 static const u32 *piece_at(Piece *p, int k) {
     if (k == 4) return p->px;
-    if (p->at && p->k == k) return p->at;
+    /* The minimap and full-size HUD can use the same piece at two scales
+     * within one frame. Keep the 2x copy until the normal cache trim. */
+    u32 **slot = k == 2 ? &p->mini : &p->at;
+    if (*slot && (k == 2 || p->k == k)) return *slot;
     int w = p->e->w * k, h = p->e->h * k; float s = 4.0f / k;
-    if (p->at) g_bytes -= (size_t)p->e->w * p->e->h * p->k * p->k * 4;
-    free(p->at); p->at = malloc((size_t)w * h * 4); p->k = k;
-    if (p->at) g_bytes += (size_t)w * h * 4;
-    if (p->at) for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) p->at[y * w + x] = sample(p, (x + 0.5f) * s, (y + 0.5f) * s);
-    return p->at;
+    if (*slot) g_bytes -= (size_t)p->e->w * p->e->h * (p->k * p->k * 4 + 1);
+    free(*slot);
+    size_t bytes = (size_t)w * h * 4 + (size_t)p->e->w * p->e->h;
+    u32 *pixels = *slot = malloc(bytes);
+    if (k != 2) p->k = k;
+    if (pixels) {
+        g_bytes += bytes;
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
+            pixels[y * w + x] = sample(p, (x + 0.5f) * s, (y + 0.5f) * s);
+        classify_blocks(pixels, w, h, k);
+    }
+    return pixels;
 }
 
 /* ---------------------------------------------------------------- the sprites of the last frames */
@@ -105,6 +137,15 @@ static Pic g_pic[NPIC]; static int g_npic;
 typedef struct { const Pic *c; Piece *p; s16 x, dx, y, w, h, bw, bh; u8 flip, affine; s16 m[4]; u8 prio, e; } Spr;
 typedef struct { Spr s[256]; int n; Fx2d fx[2]; } Snap;
 static Snap g_snap[2]; static int g_snow;
+/* The full overlay often repeats while the 3D camera moves. Cache only the
+ * placement search, so loading HD pieces, pairing and drawing still use the
+ * current snapshot. Pic data is immutable until g_pic is cleared. */
+typedef struct { Spr sprite; Fx2d fx; int best, bx, total, blit; } Placement;
+static struct {
+    Placement at[256];
+    int width;
+    u32 pixels[192 * WIDE_WMAX];
+} *g_places;
 extern int g_hd2d;
 /* The game writes the words of its buttons and signs into the sprites' own tiles: such a sprite isn't in the pack, but most
  * of its tiles still are the ones of a piece, at the same places. */
@@ -136,6 +177,18 @@ static Piece *written(const u16 *q, int w, int h) {
 extern u16 g_3d_wide[192][WIDE_WMAX];
 typedef struct { u16 raw, mix; u8 prio; } See;   /* raw 0x8000: none here; mix: what the DS's picture shows */
 static See g_see[192 * WIDE_WMAX]; static int g_seen, g_seew; static u8 g_seea; static Fx2d g_seefx;
+/* Only [left,right) is initialised in each row. Clear newly covered columns
+ * (including gaps) without disturbing earlier sprites or their priorities. */
+static int g_see_left[192], g_see_right[192];
+static void see_span(int y, int W, int left, int right) {
+    See *row = g_see + y * W;
+    int l = g_see_left[y], r = g_see_right[y];
+    if (!r) l = r = left;
+    if (left < l) memset(row + left, 0xFF, (l - left) * sizeof *row);
+    if (right > r) memset(row + r, 0xFF, (right - r) * sizeof *row);
+    g_see_left[y] = left < l ? left : l;
+    g_see_right[y] = right > r ? right : r;
+}
 static int semi(int i) { return ((g_oam[i * 8 + 1] >> 2) & 3) == 1; }
 static int obj_source(int e, int i, u16 *out, int *w, int *h, int *x, int *y, int *flip, int *aff, u64 *key) {
     int s = !e && g_seen && semi(i); u8 *m = &g_oam[i * 8 + 1], was = *m;
@@ -149,13 +202,17 @@ static void see_note(void) {
     int any = 0; for (int i = 0; i < 128 && !any; i++) any = semi(i);
     if (!any || !f.eva || f.eva + f.evb != 16 || !(f.t2 & 0x21)) return;
     static s16 xs[1024]; static u16 q[64 * 64]; int W = gpu2d_wide_cols(0, xs), n = 0; if (W > WIDE_WMAX) return;
-    for (int i = 0; i < 192 * W; i++) g_see[i] = (See){0x8000, 0, 9};
+    memset(g_see_right, 0, sizeof g_see_right);
     g_seen = 1;
     for (int i = 127; i >= 0; i--) {   /* (the first ones are in front; the priority counts first) */
         int w, h, x, y, flip, a[6]; if (!semi(i) || !obj_source(0, i, q, &w, &h, &x, &y, &flip, a, NULL)) continue;
         int bw = a[4] == 2 ? w * 2 : w, bh = a[4] == 2 ? h * 2 : h; x += gpu2d_obj_wide_dx(0, i);
-        for (int ly = 0; ly < bh; ly++) for (int lx = 0; lx < bw; lx++) {
-            int X = x + lx, Y = y + ly, tx, ty; if (X < 0 || Y < 0 || X >= W || Y >= 192) continue;
+        int left = x < 0 ? 0 : x, right = x + bw > W ? W : x + bw;
+        if (left >= right) continue;
+        int top = y < 0 ? 0 : y, bottom = y + bh > 192 ? 192 : y + bh;
+        for (int Y = top; Y < bottom; Y++) see_span(Y, W, left, right);
+        for (int Y = top; Y < bottom; Y++) for (int X = left; X < right; X++) {
+            int lx = X - x, ly = Y - y, tx, ty;
             if (a[4]) {
                 int cx = lx - bw / 2, cy = ly - bh / 2; tx = ((a[0] * cx + a[1] * cy) >> 8) + w / 2; ty = ((a[2] * cx + a[3] * cy) >> 8) + h / 2;
                 if (tx < 0 || ty < 0 || tx >= w || ty >= h) continue;
@@ -173,17 +230,36 @@ int ui2d_see_through(u32 *src, const u32 *lo, int W, u32 *wt) {
     if (!g_seen || W != g_seew || g_compare_ds) return 0;
     #define T15(c) (u16)(((c) >> 19 & 31) | ((c) >> 11 & 31) << 5 | ((c) >> 3 & 31) << 10)
     int all = 0, ok = 0; u8 bar[192];   /* bar: a line of the cutscenes' black bars. The 3D isn't seen there, so nothing is laid over it (the message box had white specks where it met them) */
-    for (int y = 0; y < 192; y++) { int open = 0, black = 0; for (int x = 0; x < W && !open; x++) if (g_see[y * W + x].raw & 0x8000) { u32 c = src[y * W + x]; open = !(c >> 24); black += c == 0xFF000000u; } bar[y] = !open && black >= 16; }
-    for (int i = 0; i < 192 * W; i++) if (!bar[i / W] && !(g_see[i].raw & 0x8000) && src[i] >> 24) { all++; ok += T15(lo[i]) == fx_screen(&g_seefx, g_see[i].mix); }
+    for (int y = 0; y < 192; y++) {
+        int l = g_see_left[y], r = g_see_right[y], open = 0, black = 0;
+        if (!r) continue;
+        /* Black bars still depend on the entire row, including both margins. */
+        for (int x = 0; x < W && !open; x++) if (x < l || x >= r || (g_see[y * W + x].raw & 0x8000)) {
+            u32 c = src[y * W + x]; open = !(c >> 24); black += c == 0xFF000000u;
+        }
+        bar[y] = !open && black >= 16;
+        if (bar[y]) continue;
+        for (int i = y * W + l; i < y * W + r; i++) if (!(g_see[i].raw & 0x8000) && src[i] >> 24) {
+            all++; ok += T15(lo[i]) == fx_screen(&g_seefx, g_see[i].mix);
+        }
+    }
     if (ok < 16 || ok * 10 < all * 6) return 0;   /* (something else is going on: left as it was) */
-    for (int i = 0; i < 192 * W; i++) wt[i] = 0xFFFFFFFFu;
-    for (int y = 0; y < 192; y++) for (int x = 0; x < W && !bar[y]; x++) {
-        int i = y * W + x; if ((g_see[i].raw & 0x8000) || !(src[i] >> 24) || T15(lo[i]) != fx_screen(&g_seefx, g_see[i].mix)) continue;
-        u16 c = fx_screen(&g_seefx, g_see[i].raw);
-        src[i] = 0xFF000000u | (u32)((c & 31) * 255 / 31) << 16 | (u32)((c >> 5 & 31) * 255 / 31) << 8 | (u32)((c >> 10 & 31) * 255 / 31);
-        for (int j = -2; j < 3; j++) for (int k = -2; k < 3; k++) {   /* (and its smooth outline, over the 3D beside it) */
-            int X = x + k, Y = y + j; if (X < 0 || Y < 0 || X >= W || Y >= 192) continue;
-            if ((!j && !k) || !(src[Y * W + X] >> 24)) wt[Y * W + X] = g_seea * 0x01010101u;
+    memset(wt, 0xFF, (size_t)192 * W * 4);
+    u32 weight = g_seea * 0x01010101u;
+    for (int y = 0; y < 192; y++) if (g_see_right[y] && !bar[y]) {
+        int until = 0;
+        for (int x = g_see_left[y]; x < g_see_right[y]; x++) {
+            int i = y * W + x; if ((g_see[i].raw & 0x8000) || !(src[i] >> 24) || T15(lo[i]) != fx_screen(&g_seefx, g_see[i].mix)) continue;
+            u16 c = fx_screen(&g_seefx, g_see[i].raw);
+            src[i] = 0xFF000000u | (u32)((c & 31) * 255 / 31) << 16 | (u32)((c >> 5 & 31) * 255 / 31) << 8 | (u32)((c >> 10 & 31) * 255 / 31);
+            wt[i] = weight;
+            /* Neighbouring outlines overlap. Only the centre changes colour, and
+             * it stays opaque, so each column needs testing just once per row. */
+            int left = x - 2 > until ? x - 2 : until;
+            until = x + 3 < W ? x + 3 : W;
+            for (int Y = y < 2 ? 0 : y - 2; Y <= y + 2 && Y < 192; Y++) {
+                for (int X = left; X < until; X++) if (!(src[Y * W + X] >> 24)) wt[Y * W + X] = weight;
+            }
         }
     }
     #undef T15
@@ -235,10 +311,11 @@ void ui2d_snapshot(void) {
     if (!g_hd2d || g_compare_ds || ui2d_count() <= 0) { g_snap[0].n = g_snap[1].n = 0; return; }
     if (g_npic > NPIC * 3 / 4) {   /* (many fades: start again) */
         for (int i = 0; i < NPIC; i++) free(g_pic[i].px);
+        if (g_places) g_places->width = 0;
         memset(g_pic, 0, sizeof g_pic); g_npic = 0; g_snap[0].n = g_snap[1].n = 0; g_nf = 0;
     }
     if (g_bytes > (size_t)192 << 20) {
-        for (int i = 0; i < g_n; i++) { free(g_p[i].px); free(g_p[i].at); free(g_p[i].ds); g_p[i].px = g_p[i].at = NULL; g_p[i].ds = NULL; }
+        for (int i = 0; i < g_n; i++) { free(g_p[i].px); free(g_p[i].at); free(g_p[i].mini); free(g_p[i].ds); g_p[i].px = g_p[i].at = g_p[i].mini = NULL; g_p[i].ds = NULL; }
         g_bytes = 0;
     }
     see_note();
@@ -298,36 +375,79 @@ static int same(const Found *f, int *total) {   /* pixels the picture shows as t
         *total = all; return other || s->c->plain ? eq : 0;
     }
     int x0 = f->x < 0 ? -f->x : 0, x1 = f->x + s->w > g_cw ? g_cw - f->x : s->w, y0 = f->y < 0 ? -f->y : 0, y1 = f->y + s->h > g_ch ? g_ch - f->y : s->h;
-    int st = s->flip & 1 ? -1 : 1;
-    for (int y = y0; y < y1; y++) {
-        const u32 *p = &g_src[(g_cy + f->y + y) * g_sw + g_cx + f->x + x0];
-        const u16 *q = &f->px[(s->flip & 2 ? s->h - 1 - y : y) * s->w + (s->flip & 1 ? s->w - 1 : 0)];
-        for (int x = x0; x < x1; x++) {
-            u16 c = q[x * st];
-            if ((c & 0x8000) || (p[x - x0] >> 24) != 255 || to15(p[x - x0]) != (c = lit(f, c))) continue;
-            eq++; if (c1 & 0x8000) c1 = c; other += c != c1;
+    int flipx = s->flip & 1, flipy = s->flip & 2;
+    if (!f->fx && !flipx) {
+        /* The AND and OR of the matched colours differ exactly when at least
+         * two colours matched. Independent reductions let the compiler compare
+         * several pixels together, without having to find the first one. */
+        u32 bits_and = 0x7FFF, bits_or = 0;
+        for (int y = y0; y < y1; y++) {
+            const u32 *p = &g_src[(g_cy + f->y + y) * g_sw + g_cx + f->x + x0];
+            const u16 *q = &f->px[(flipy ? s->h - 1 - y : y) * s->w + x0];
+            for (int x = 0; x < x1 - x0; x++) {
+                u32 pv = p[x], c = q[x];
+                /* to15 never sets the transparent bit. */
+                u32 match = ((pv >> 24) == 255) & (to15(pv) == c);
+                eq += match;
+                bits_and &= c | (match - 1u);
+                bits_or |= c & (0u - match);
+            }
+        }
+        other = bits_and != bits_or;
+    } else {
+        int st = flipx ? -1 : 1;
+        for (int y = y0; y < y1; y++) {
+            const u32 *p = &g_src[(g_cy + f->y + y) * g_sw + g_cx + f->x + x0];
+            const u16 *q = &f->px[(flipy ? s->h - 1 - y : y) * s->w + (flipx ? s->w - 1 : 0)];
+            for (int x = x0; x < x1; x++) {
+                u32 pv = p[x - x0];
+                if ((pv >> 24) != 255) continue;
+                u16 c = q[x * st];
+                if ((c & 0x8000) || to15(pv) != (c = lit(f, c))) continue;
+                eq++; if (c1 & 0x8000) c1 = c; other += c != c1;
+            }
         }
     }
     *total = s->c->solid; return other || s->c->plain ? eq : 0;
 }
+static Placement *placements(const Snap *S) {
+    if (S != &g_snap[g_snow] || !S->n || g_ui2d_clean || g_cx || g_cy ||
+        g_ch != 192 || g_cw != g_sw || g_sw < 256 || g_sw > WIDE_WMAX) return NULL;
+    if (!g_places && !(g_places = calloc(1, sizeof *g_places))) return NULL;
+    size_t bytes = (size_t)g_sw * 192 * sizeof *g_src;
+    if (g_places->width != g_sw || memcmp(g_places->pixels, g_src, bytes)) {
+        memcpy(g_places->pixels, g_src, bytes);
+        memset(g_places->at, 0, sizeof g_places->at);
+        g_places->width = g_sw;
+    }
+    return g_places->at;
+}
 static int look(const Snap *S, u32 *sig) {
     int layers, good = 0, turned = 0, engine = ui2d_engine(g_src, &layers); g_nf = 0;
     if (!(layers >> 4 & 1)) return 0;
+    Placement *places = placements(S);
     static int seen[256];   /* (how much of each is seen; negative: hardly any) */
     for (int i = 0; i < S->n; i++) {
         const Spr *s = &S->s[i];
         if (engine >= 0 && s->e != engine) continue;
         if (s->affine && (turned += s->bw * s->bh) > 128 * 128) continue;   /* (each of their pixels is worked out: a few, not a screenful) */
         const Fx2d *fx = &S->fx[s->e]; int dark = fx->effect >= 2 && fx->t1 >> 4 & 1;
-        int off[3] = {s->dx, (g_sw - 256) / 2, 0}, best = 0, bx = 0, total = 0, blit = 0;
-        for (int o = g_sw == 256 ? 2 : 0; o < (dark ? 6 : 3); o++) {   /* (then without the engine's effect: a window may turn it off) */
-            int q = o % 3; if (g_sw == 256 && q != 2) continue;
-            if ((q == 1 && off[1] == off[0]) || (q == 2 && g_sw != 256 && (off[2] == off[0] || off[2] == off[1]))) continue;
-            Found f = {s, s->c->px, s->x + off[q] - g_cx, s->y - g_cy, dark || fx->mm ? fx : NULL, dark && o < 3};
-            if (f.x + s->bw <= 0 || f.y + s->bh <= 0 || f.x >= g_cw || f.y >= g_ch) continue;
-            int all, eq = same(&f, &all);
-            if (eq > best) { best = eq; bx = f.x; total = all; blit = f.lit; }
-            if (eq * 10 > all * 9) break;
+        Placement *p = places ? &places[i] : NULL;
+        int best = 0, bx = 0, total = 0, blit = 0;
+        if (p && !memcmp(&p->sprite, s, sizeof *s) && !memcmp(&p->fx, fx, sizeof *fx)) {
+            best = p->best; bx = p->bx; total = p->total; blit = p->blit;
+        } else {
+            int off[3] = {s->dx, (g_sw - 256) / 2, 0};
+            for (int o = g_sw == 256 ? 2 : 0; o < (dark ? 6 : 3); o++) {   /* (then without the engine's effect: a window may turn it off) */
+                int q = o % 3; if (g_sw == 256 && q != 2) continue;
+                if ((q == 1 && off[1] == off[0]) || (q == 2 && g_sw != 256 && (off[2] == off[0] || off[2] == off[1]))) continue;
+                Found f = {s, s->c->px, s->x + off[q] - g_cx, s->y - g_cy, dark || fx->mm ? fx : NULL, dark && o < 3};
+                if (f.x + s->bw <= 0 || f.y + s->bh <= 0 || f.x >= g_cw || f.y >= g_ch) continue;
+                int all, eq = same(&f, &all);
+                if (eq > best) { best = eq; bx = f.x; total = all; blit = f.lit; }
+                if (eq * 10 > all * 9) break;
+            }
+            if (p) *p = (Placement){*s, *fx, best, bx, total, blit};
         }
         if (best < 6) continue;   /* (hidden, faded, or not in this picture) */
         if (!piece_load(s->p)) continue;
@@ -404,6 +524,14 @@ static inline u32 over(u32 c, u32 o) {
     u32 na = a + oa * (255 - a) / 255, wo = na - a;
     return na << 24 | ((((c >> 16) & 255) * a + ((o >> 16) & 255) * wo) / na) << 16 | ((((c >> 8) & 255) * a + ((o >> 8) & 255) * wo) / na) << 8 | (((c & 255) * a + (o & 255) * wo) / na);
 }
+/* Mark the square neighbourhood of a run [x0,x1). On the train, controls
+ * on opposite edges leave most pixels between them outside both masks. */
+static void mark_run(u8 *mask, int y, int x0, int x1, int radius) {
+    int l = x0 > radius ? x0 - radius : 0, r = x1 + radius < g_cw ? x1 + radius : g_cw;
+    int top = y > radius ? y - radius : 0, bottom = y + radius < g_ch ? y + radius : g_ch - 1;
+    for (int row = top; row <= bottom; row++)
+        memset(mask + (size_t)row * g_cw + l, 1, (size_t)(r - l));
+}
 /* The enlarged picture still holds the DS's own sprites, smoothed by the filter: around an HD piece drawn finer than its
  * DS one they would show as specks. So what is behind is put there first: the pixels a found sprite has, up to REACH deep,
  * get the nearest place free of it, and those just outside, where only the 3D shows, are cleared of its rim. */
@@ -412,34 +540,42 @@ static void behind(u32 *dst, int k) {
     enum { REACH = 5 };
     static u8 *st; static int *from, *q; static size_t cap;   /* st: 0 free, 1 the sprite's, 2 beside it (the filter's rim may reach in) */
     size_t N = (size_t)g_cw * g_ch;
-    if (N > cap) { free(st); free(from); free(q); st = malloc(N); from = malloc(N * sizeof *from); q = malloc(N * sizeof *q); cap = st && from && q ? N : 0; if (!cap) return; }
+    if (N > cap) { free(st); free(from); free(q); st = malloc(3 * N); from = malloc(N * sizeof *from); q = malloc(N * sizeof *q); cap = st && from && q ? N : 0; if (!cap) return; }
     size_t W = (size_t)g_cw * k;
     #define SRC(x, y) (g_src[(g_cy + (y)) * g_sw + g_cx + (x)])
-    int ox0 = g_cw, oy0 = g_ch, ox1 = -1, oy1 = -1;
-    int sx0 = g_cw, sy0 = g_ch, sx1 = -1, sy1 = -1;
+    /* A rim can surround any sprite. Flood seeds must be within two
+     * pixels of a sprite that still needs a background. */
+    u8 *rim = st + N, *seed = rim + N;
+    memset(st, 0, 3 * N);
+    int any = 0, need = 0;
     for (int y = 0; y < g_ch; y++) {
         size_t row = (size_t)y * g_cw;
+        int owned = -1, uncovered = -1;
         for (int x = 0; x < g_cw; x++) {
             size_t i = row + x;
-            u8 v = g_own[i] && !g_done[i];
-            st[i] = v; from[i] = -1;
-            if (g_own[i]) { if (x < ox0) ox0 = x; if (x > ox1) ox1 = x; if (y < oy0) oy0 = y; if (y > oy1) oy1 = y; }
-            if (v) { if (x < sx0) sx0 = x; if (x > sx1) sx1 = x; if (y < sy0) sy0 = y; if (y > sy1) sy1 = y; }
+            if (g_own[i]) {
+                if (owned < 0) { owned = x; any = 1; }
+                if (!g_done[i]) {
+                    if (uncovered < 0) { uncovered = x; need = 1; }
+                    st[i] = 1;
+                    continue;
+                }
+            } else if (owned >= 0) { mark_run(rim, y, owned, x, 1); owned = -1; }
+            if (uncovered >= 0) { mark_run(seed, y, uncovered, x, 2); uncovered = -1; }
         }
+        if (owned >= 0) mark_run(rim, y, owned, g_cw, 1);
+        if (uncovered >= 0) mark_run(seed, y, uncovered, g_cw, 2);
     }
-    if (ox1 < 0) return;
-    int rx0 = ox0 > 0 ? ox0 - 1 : 0, ry0 = oy0 > 0 ? oy0 - 1 : 0;
-    int rx1 = ox1 + 1 < g_cw ? ox1 + 1 : g_cw - 1, ry1 = oy1 + 1 < g_ch ? oy1 + 1 : g_ch - 1;
+    if (!any) return;
     int n = 0, a = 0;
-    for (int y = ry0; y <= ry1; y++) for (int x = rx0; x <= rx1; x++) {
+    for (int y = 0; y < g_ch; y++) for (int x = 0; x < g_cw; x++) {
         size_t i = (size_t)y * g_cw + x;
-        if (g_own[i]) continue;
-        int mine = 0, other = 0;
-        for (int j = -1; j < 2; j++) for (int l = -1; l < 2; l++) {
+        if (!rim[i] || g_own[i]) continue;
+        int other = 0;
+        for (int j = -1; j < 2 && !other; j++) for (int l = -1; l < 2; l++) {
             int X = x + l, Y = y + j; if (X < 0 || Y < 0 || X >= g_cw || Y >= g_ch) continue;
-            if (g_own[(size_t)Y * g_cw + X]) mine = 1; else if (SRC(X, Y) >> 24) other = 1;
+            if (!g_own[(size_t)Y * g_cw + X] && SRC(X, Y) >> 24) { other = 1; break; }
         }
-        if (!mine) continue;
         if (!other) for (int yy = 0; yy < k; yy++) memset(&dst[((size_t)y * k + yy) * W + (size_t)x * k], 0, (size_t)k * 4);   /* (nothing but the 3D here) */
         else {
             st[i] = 2;
@@ -449,33 +585,32 @@ static void behind(u32 *dst, int k) {
             if (flat) { st[i] = 0; for (int yy = 0; yy < k; yy++) for (int xx = 0; xx < k; xx++) dst[((size_t)y * k + yy) * W + (size_t)x * k + xx] = c; }
         }
     }
-    if (sx1 < 0) {
-        #undef SRC
-        return;
-    }
-    int qx0 = sx0 > 2 ? sx0 - 2 : 0, qy0 = sy0 > 2 ? sy0 - 2 : 0;
-    int qx1 = sx1 + 2 < g_cw ? sx1 + 2 : g_cw - 1, qy1 = sy1 + 2 < g_ch ? sy1 + 2 : g_ch - 1;
+    #undef SRC
+    if (!need) return;
+    /* st is already cleared for this pass. Its high bit marks queued
+     * pixels, so the source-index array needs no separate clear. */
+    /* Preserve row-major seed order so ties use exactly the same colour. */
     for (int pass = 0; pass < 2 && !n; pass++)   /* starting places: free ones beside; without any, the rim itself */
-        for (int y = qy0; y <= qy1; y++) for (int x = qx0; x <= qx1; x++) {
-            size_t i = (size_t)y * g_cw + x;
-            if (g_own[i] || (st[i] == 2 && !pass)) continue;
-            for (int j = -2; j < 3 && from[i] < 0; j++) for (int l = -2; l < 3; l++) {
-                int X = x + l, Y = y + j;
-                if (X >= 0 && Y >= 0 && X < g_cw && Y < g_ch && st[(size_t)Y * g_cw + X] == 1) { from[i] = (int)i; q[n++] = (int)i; break; }
-            }
+        for (size_t i = 0; i < N; i++) {
+            if (!seed[i] || g_own[i] || (st[i] == 2 && !pass)) continue;
+            st[i] |= 128; from[i] = (int)i; q[n++] = (int)i;
         }
     for (int d = 0; d < REACH + 1 && a < n; d++)
         for (int e = n; a < e; a++) {
-            int x = q[a] % g_cw, y = q[a] / g_cw;
-            for (int j = -1; j < 2; j++) for (int l = -1; l < 2; l++) {
-                int X = x + l, Y = y + j; if (X < 0 || Y < 0 || X >= g_cw || Y >= g_ch) continue;
-                size_t i = (size_t)Y * g_cw + X;
-                if (from[i] >= 0 || !st[i]) continue;
-                from[i] = from[q[a]]; q[n++] = (int)i;
+            int at = q[a], x = at % g_cw;
+            int lo = x ? -1 : 0, hi = x+1 < g_cw ? 1 : 0;
+            int top = at >= g_cw ? at-g_cw : at;
+            int bottom = at < (g_ch-1)*g_cw ? at+g_cw : at;
+            for (int row = top; row <= bottom; row += g_cw) {
+                for (int i = row+lo; i <= row+hi; i++) {
+                    if (!st[i] || (st[i] & 128)) continue;
+                    st[i] |= 128;
+                    from[i] = from[at]; q[n++] = i;
+                }
             }
         }
     for (int m = 0; m < n; m++) {
-        int i = q[m]; if (st[i] != 1) continue;
+        int i = q[m]; if (st[i] != (128 | 1)) continue;
         size_t to = ((size_t)(i / g_cw) * W + i % g_cw) * k, fr = ((size_t)(from[i] / g_cw) * W + from[i] % g_cw) * k;
         for (int yy = 0; yy < k; yy++) memcpy(&dst[to + yy * W], &dst[fr + yy * W], (size_t)k * 4);
         g_done[i] = 1;
@@ -500,9 +635,32 @@ void ui2d_draw(u32 *dst, int k, const u32 *box) {   /* box: the picture, when a 
     if (N > g_owncap) { free(g_own); free(g_done); g_own = malloc(N * 2); g_done = malloc(N); g_owncap = g_own && g_done ? N : 0; if (!g_owncap) return; }
     memset(g_own, 0, N * 2); memset(g_done, 0, N);
     for (int n = 0; n < g_nf; n++) {   /* the foremost sprite each pixel shows */
-        const Found *f = &g_found[n];
-        for (int ly = 0; ly < f->s->bh; ly++) for (int lx = 0; lx < f->s->bw; lx++)
-            if (shown(f, lx, ly) == 1) g_own[(f->y + ly) * g_cw + f->x + lx] = (u16)(n + 1);
+        const Found *f = &g_found[n]; const Spr *s = f->s;
+        if (!s->affine && !f->fx && !g_ui2d_clean) {
+            int x0 = f->x < 0 ? -f->x : 0, x1 = f->x + s->w > g_cw ? g_cw - f->x : s->w;
+            int y0 = f->y < 0 ? -f->y : 0, y1 = f->y + s->h > g_ch ? g_ch - f->y : s->h;
+            int flipx = s->flip & 1, flipy = s->flip & 2;
+            for (int ly = y0; ly < y1; ly++) {
+                int Y = f->y + ly;
+                const u32 *p = &g_src[(g_cy + Y) * g_sw + g_cx + f->x];
+                const u16 *q = &f->px[(flipy ? s->h - 1 - ly : ly) * s->w];
+                u16 *own = &g_own[Y * g_cw + f->x];
+                if (!flipx) {
+                    for (int lx = x0; lx < x1; lx++) {
+                        u32 pv = p[lx]; u16 c = q[lx];
+                        if (!(c & 0x8000) && (pv >> 24) == 255 && to15(pv) == c) own[lx] = (u16)(n + 1);
+                    }
+                } else {
+                    for (int lx = x0; lx < x1; lx++) {
+                        u32 pv = p[lx]; u16 c = q[s->w - 1 - lx];
+                        if (!(c & 0x8000) && (pv >> 24) == 255 && to15(pv) == c) own[lx] = (u16)(n + 1);
+                    }
+                }
+            }
+        } else {
+            for (int ly = 0; ly < s->bh; ly++) for (int lx = 0; lx < s->bw; lx++)
+                if (shown(f, lx, ly) == 1) g_own[(f->y + ly) * g_cw + f->x + lx] = (u16)(n + 1);
+        }
     }
     if (g_bg) bg2d_draw(dst, k, g_own, g_done);   /* (the backgrounds first: also behind the sprites) */
     behind(dst, k);
@@ -513,12 +671,27 @@ void ui2d_draw(u32 *dst, int k, const u32 *box) {   /* box: the picture, when a 
         const u32 *hd = s->affine ? s->p->px : piece_at(s->p, k);
         if (!hd) continue;
         int pw = s->w * k, ph = s->h * k;
+        int bw = s->bw, bh = s->bh;
+        const u8 *opaque = !s->affine && !f->fx ? (const u8 *)(hd + (size_t)pw*ph) : NULL;
+        static s8 vis[128 * 128];
+        if (bw <= 128 && bh <= 128) {
+            for (int ly = 0; ly < bh; ly++) {
+                int Y = f->y + ly;
+                for (int lx = 0; lx < bw; lx++) {
+                    /* The ownership pass already checked colour and lighting.
+                     * A solid pixel is drawn if it won or a later sprite won. */
+                    int X = f->x + lx;
+                    int covered = X >= 0 && Y >= 0 && X < g_cw && Y < g_ch && g_own[Y * g_cw + X] >= n + 1;
+                    vis[ly * bw + lx] = (spr_px(s, f->px, lx, ly) & 0x8000) ? -1 : (s8)covered;
+                }
+            }
+        }
         /* 1 drawn there (shown, or behind a sprite in front that is drawn too), 0 hidden by something else, -1 clear */
-        #define SEEN(lx, ly) ({ int v_ = shown(f, lx, ly); if (!v_) { int X_ = f->x + (lx), Y_ = f->y + (ly); v_ = X_ >= 0 && Y_ >= 0 && X_ < g_cw && Y_ < g_ch && g_own[Y_ * g_cw + X_] > n + 1; } v_; })
+        #define SEEN(lx, ly) ((lx) >= 0 && (ly) >= 0 && (lx) < bw && (ly) < bh ? (int)vis[(ly) * bw + (lx)] : -1)
         for (int pass = 0; pass < 2; pass++)   /* the outline's reach outside first (it reads the picture beside), then the sprite */
-        for (int ly = 0; ly < s->bh; ly++) {
+        for (int ly = 0; ly < bh; ly++) {
             int Y = f->y + ly; if (Y < 0 || Y >= g_ch) continue;
-            for (int lx = 0; lx < s->bw; lx++) {
+            for (int lx = 0; lx < bw; lx++) {
                 int X = f->x + lx; if (X < 0 || X >= g_cw) continue;
                 int v = SEEN(lx, ly);
                 if (!v || (v < 0) != pass) continue;
@@ -527,34 +700,88 @@ void ui2d_draw(u32 *dst, int k, const u32 *box) {   /* box: the picture, when a 
                     if (!v) continue;
                     v = -1;
                 }
+                if (opaque) {
+                    int flipx = s->flip & 1, flipy = s->flip & 2;
+                    int sx = flipx ? bw-1-lx : lx, sy = flipy ? bh-1-ly : ly;
+                    if (opaque[sy*bw + sx]) {
+                        if (v > 0) g_done[Y * g_cw + X] = 1;
+                        /* Merge adjacent visible blocks in this pass. A clear
+                         * DS pixel still needs its own outline test. */
+                        int run = 1;
+                        if (v > 0 && !flipx) {
+                            while (lx+run < bw && X+run < g_cw &&
+                                   vis[ly*bw + lx+run] == 1 && opaque[sy*bw + sx+run]) {
+                                g_done[Y*g_cw + X+run] = 1;
+                                run++;
+                            }
+                        }
+                        for (int yy = 0; yy < k; yy++) {
+                            int hy = ly*k + yy;
+                            const u32 *p = hd + (size_t)(flipy ? ph-1-hy : hy)*pw + sx*k;
+                            u32 *d = dst + (size_t)(Y*k+yy)*W + X*k;
+                            if (!flipx) memcpy(d, p, (size_t)run*k*sizeof *d);
+                            else for (int xx = 0; xx < k; xx++) d[xx] = p[k-1-xx];
+                        }
+                        lx += run-1;
+                        continue;
+                    }
+                }
                 int nx = 0, ny = 0;   /* where to look for what is behind */
                 if (v > 0 && !g_done[Y * g_cw + X]) {
                     static const s8 nb[8][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
                     for (int out = 0; out < 2 && !nx && !ny; out++)   /* (inside the sprite's box first) */
                         for (int q = 0; q < 8; q++) {
-                            int ax = lx + nb[q][0], ay = ly + nb[q][1], in = ax >= 0 && ay >= 0 && ax < s->bw && ay < s->bh;
+                            int ax = lx + nb[q][0], ay = ly + nb[q][1], in = ax >= 0 && ay >= 0 && ax < bw && ay < bh;
                             int PX = f->x + ax, PY = f->y + ay;
-                            if (in == out || PX < 0 || PY < 0 || PX >= g_cw || PY >= g_ch || shown(f, ax, ay) != -1) continue;
+                            if (in == out || PX < 0 || PY < 0 || PX >= g_cw || PY >= g_ch || (in && vis[ay * bw + ax] != -1)) continue;
                             nx = nb[q][0]; ny = nb[q][1]; break;
                         }
                 }
                 if (v > 0) g_done[Y * g_cw + X] = 1;
-                for (int yy = 0; yy < k; yy++) {
-                    u32 *d = &dst[(size_t)(Y * k + yy) * W + X * k];
-                    for (int xx = 0; xx < k; xx++, d++) {
-                        u32 c;
-                        if (s->affine) {
-                            float ax = lx + (xx + 0.5f) / k - s->bw * 0.5f, ay = ly + (yy + 0.5f) / k - s->bh * 0.5f;
-                            /* (the DS works a pixel out at its corner and rounds down: mirrored, that is a whole pixel over) */
-                            float tx = (s->m[0] * (ax - (s->m[0] < 0)) + s->m[1] * (ay - (s->m[1] < 0))) / 256 + s->w * 0.5f, ty = (s->m[2] * (ax - (s->m[2] < 0)) + s->m[3] * (ay - (s->m[3] < 0))) / 256 + s->h * 0.5f;
-                            c = tx < 0 || ty < 0 || tx >= s->w || ty >= s->h ? 0 : sample(s->p, tx * 4, ty * 4);
-                        } else {
-                            int hx = lx * k + xx, hy = ly * k + yy;
-                            c = hd[(size_t)(s->flip & 2 ? ph - 1 - hy : hy) * pw + (s->flip & 1 ? pw - 1 - hx : hx)];
+                if (s->affine) {
+                    float invk = 1.0f / (float)k;
+                    float m0 = s->m[0] * (1.0f / 256.0f), m1 = s->m[1] * (1.0f / 256.0f);
+                    float m2 = s->m[2] * (1.0f / 256.0f), m3 = s->m[3] * (1.0f / 256.0f);
+                    float ax0 = lx + 0.5f * invk - bw * 0.5f;
+                    float cx0 = ax0 - (s->m[0] < 0), cx2 = ax0 - (s->m[2] < 0);
+                    float dtx = m0 * invk, dty = m2 * invk;
+                    for (int yy = 0; yy < k; yy++) {
+                        float ay = ly + (yy + 0.5f) * invk - bh * 0.5f;
+                        float tx = m0 * cx0 + m1 * (ay - (s->m[1] < 0)) + s->w * 0.5f;
+                        float ty = m2 * cx2 + m3 * (ay - (s->m[3] < 0)) + s->h * 0.5f;
+                        u32 *d = &dst[(size_t)(Y * k + yy) * W + X * k];
+                        for (int xx = 0; xx < k; xx++, d++, tx += dtx, ty += dty) {
+                            u32 c = tx < 0 || ty < 0 || tx >= s->w || ty >= s->h ? 0 : sample(s->p, tx * 4, ty * 4);
+                            if ((nx || ny) && (c >> 24) < 255)
+                                *d = dst[(size_t)((Y + ny) * k + (ny < 0 ? 0 : ny > 0 ? k - 1 : yy)) * W + (X + nx) * k + (nx < 0 ? 0 : nx > 0 ? k - 1 : xx)];
+                            *d = over(lit8(f, c), *d);
                         }
-                        if ((nx || ny) && (c >> 24) < 255)   /* (the far side of the pixel beside: the enlarged picture blends the near one) */
-                            *d = dst[(size_t)((Y + ny) * k + (ny < 0 ? 0 : ny > 0 ? k - 1 : yy)) * W + (X + nx) * k + (nx < 0 ? 0 : nx > 0 ? k - 1 : xx)];
-                        *d = over(lit8(f, c), *d);
+                    }
+                } else {
+                    int flipx = s->flip & 1, flipy = s->flip & 2, plain = !f->fx && !(nx || ny);
+                    for (int yy = 0; yy < k; yy++) {
+                        int hy = ly * k + yy;
+                        const u32 *hrow = &hd[(size_t)(flipy ? ph - 1 - hy : hy) * pw];
+                        u32 *d = &dst[(size_t)(Y * k + yy) * W + X * k];
+                        if (plain && !flipx) {
+                            const u32 *hr = hrow + lx * k;
+                            for (int xx = 0; xx < k; xx++, d++) {
+                                u32 c = hr[xx], ca = c >> 24;
+                                if (ca == 255) *d = c;
+                                else if (ca) *d = over(c, *d);
+                            }
+                        } else {
+                            for (int xx = 0; xx < k; xx++, d++) {
+                                int hx = lx * k + xx;
+                                u32 c = hrow[flipx ? pw - 1 - hx : hx];
+                                if ((nx || ny) && (c >> 24) < 255)
+                                    *d = dst[(size_t)((Y + ny) * k + (ny < 0 ? 0 : ny > 0 ? k - 1 : yy)) * W + (X + nx) * k + (nx < 0 ? 0 : nx > 0 ? k - 1 : xx)];
+                                if (f->fx) c = lit8(f, c);
+                                u32 ca = c >> 24;
+                                if (ca == 255) *d = c;
+                                else if (ca) *d = over(c, *d);
+                            }
+                        }
                     }
                 }
             }
@@ -599,9 +826,10 @@ static inline int grey_line(u32 c) {
 static inline int light(u32 c) { return c >> 24 == 255 && ((c >> 16) & 255) > 0xB4 && ((c >> 8) & 255) > 0xB4 && (c & 255) > 0x98; }
 int frame_find(const u32 *p, int w, int h, u32 *sig) {
     g_nfr = 0;
-    for (int y = 0; y + 24 < h && g_nfr < 4; y++)
+    for (int y = 0; y + 24 < h && g_nfr < 4; y++) {
+        const u32 *row = &p[y * w];
         for (int x = 0; x < w; x++) {
-            if (!grey_line(p[y * w + x]) || (y && p[(y - 1) * w + x] >> 24)) continue;
+            if ((row[x] >> 24) != 255 || !grey_line(row[x]) || (y && p[(y - 1) * w + x] >> 24)) continue;
             int e = x; while (e < w && grey_line(p[y * w + e]) && !(y && p[(y - 1) * w + e] >> 24) && light(p[(y + 1) * w + e])) e++;
             if (e - x < 48) { if (e > x) x = e; continue; }
             /* a top line from x to e: down from a little before it, the left side; as much past its end, the right one */
@@ -623,6 +851,7 @@ int frame_find(const u32 *p, int w, int h, u32 *sig) {
             }
             x = e;
         }
+    }
     for (int i = 0; i < g_nfr; i++) { const u32 *q = (const u32 *)&g_fr[i]; for (size_t k = 0; k < sizeof g_fr[i] / 4; k++) *sig = (*sig ^ q[k]) * 16777619u; }
     return g_nfr;
 }

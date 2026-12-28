@@ -115,16 +115,34 @@ static int tt_init(void) {
     if (g_tt_ok) g_tt_scale1 = stbtt_ScaleForMappingEmToPixels(&g_tt, 1.0f);
     return g_tt_ok;
 }
-int tf_has_char(u32 code) { return tt_init() && stbtt_FindGlyphIndex(&g_tt, (int)code) != 0; }
+int tf_has_char(u32 code) {
+    if (!tt_init()) return 0;
+    static struct { u32 code; u8 ok, has; } hc[256];
+    u32 h = (code * 2654435761u) >> 24;
+    if (hc[h].ok && hc[h].code == code) return hc[h].has;
+    u8 v = stbtt_FindGlyphIndex(&g_tt, (int)code) != 0;
+    hc[h].code = code; hc[h].has = v; hc[h].ok = 1;
+    return v;
+}
 /* a letter's coverage at an em size, with a quarter-pixel shift (cached) */
 typedef struct { u32 code; int em4, sub; int w, h, x0, y0; float ix0, ix1; u8 *cov; u64 used; } TtGlyph;
-#define TT_CACHE 384
+#define TT_CACHE 512
 static TtGlyph g_ttc[TT_CACHE];
+static struct { u32 code; int ix0, ix1; u8 ok; } g_boxc[256];
+static inline void tt_code_box(u32 code, int *ix0, int *ix1) {
+    u32 h = (code * 2654435761u) >> 24;
+    if (g_boxc[h].ok && g_boxc[h].code == code) { *ix0 = g_boxc[h].ix0; *ix1 = g_boxc[h].ix1; return; }
+    int a, b, c, d; stbtt_GetCodepointBox(&g_tt, (int)code, &a, &b, &c, &d);
+    g_boxc[h].code = code; g_boxc[h].ix0 = a; g_boxc[h].ix1 = c; g_boxc[h].ok = 1;
+    *ix0 = a; *ix1 = c;
+}
 static const TtGlyph *tt_glyph(u32 code, float em, int sub) {
     int em4 = (int)lroundf(em * 4);
-    TtGlyph *old = &g_ttc[0];
-    for (int i = 0; i < TT_CACHE; i++) {
-        TtGlyph *t = &g_ttc[i];
+    u32 h0 = ((code * 2654435761u) ^ ((u32)em4 * 40503u) ^ ((u32)sub * 101u)) & (TT_CACHE - 1);
+    /* 8-way set-associative probe in g_ttc[512]: O(1) hit instead of 384-entry linear scan per letter. */
+    TtGlyph *old = &g_ttc[h0];
+    for (int p = 0; p < 8; p++) {
+        TtGlyph *t = &g_ttc[(h0 + p) & (TT_CACHE - 1)];
         if (t->cov && t->code == code && t->em4 == em4 && t->sub == sub) { t->used = g_frames; return t; }
         if (!t->cov || (old->cov && t->used < old->used)) old = t;
     }
@@ -136,8 +154,8 @@ static const TtGlyph *tt_glyph(u32 code, float em, int sub) {
     if (w <= 0 || h <= 0) { w = h = 0; }
     old->cov = malloc(w * h > 0 ? (size_t)w * h : 1);
     if (w * h > 0) stbtt_MakeCodepointBitmapSubpixel(&g_tt, old->cov, w, h, w, s, s, sub * 0.25f, 0, (int)code);
-    int ix0, iy0, ix1, iy1;   /* the letter's outline box, unshifted (centring) */
-    stbtt_GetCodepointBox(&g_tt, (int)code, &ix0, &iy0, &ix1, &iy1);
+    int ix0, ix1;   /* the letter's outline box, unshifted (centring) */
+    tt_code_box(code, &ix0, &ix1);
     old->code = code; old->em4 = em4; old->sub = sub; old->w = w; old->h = h; old->x0 = x0; old->y0 = y0;
     old->ix0 = ix0 * s; old->ix1 = ix1 * s; old->used = g_frames;
     return old;
@@ -257,10 +275,12 @@ static int locate(const u32 *s, int sw, int cx, int cy, int cw, int ch, u32 canv
         if (v == full0 && o && nf < 6 && step++ % 3 == 0) fo[nf++] = o; else if (!v && nc < 6 && (i * 7 + j * 5) % 11 == 0) co[nc++] = o;
     }
     int bx0 = cx + i0, by0 = cy + j0, bx1 = cx + cw - (g[r0].cw - i0), by1 = cy + ch - (g[r0].chh - j0);
-    for (int y = cy; y < cy + ch; y++)
-        for (int x = cx; x < cx + cw; x++) {
+    int y0_ = by0 < cy ? cy : by0, y1_ = by1 < cy + ch ? by1 : cy + ch - 1;
+    int x0_ = bx0 < cx ? cx : bx0, x1_ = bx1 < cx + cw ? bx1 : cx + cw - 1;
+    for (int y = y0_; y <= y1_; y++)
+        for (int x = x0_; x <= x1_; x++) {
             const u32 *q = &s[y * sw + x]; u32 c0 = *q;
-            if (!(c0 >> 24) || x < bx0 || x > bx1 || y < by0 || y > by1) continue;
+            if (!(c0 >> 24)) continue;
             int k0 = 0; while (k0 < nf && q[fo[k0]] == c0) k0++;
             if (k0 < nf) continue;
             for (k0 = 0; k0 < nc && q[co[k0]] == c0;) k0++;
@@ -311,7 +331,19 @@ int tf_prepare(const u32 *s, int sw, int cx, int cy, int cw, int ch, const u32 *
     int np = 0;
     Clean *cl = NULL;
     u32 hash = 2166136261u;   /* (the crop's pixels, for locate: a picture unchanged since a search that failed isn't searched again) */
-    for (int y = cy; y < cy + ch; y++) { const u32 *r = &s[y * sw + cx]; u32 h = 0; for (int x = 0; x < cw; x++) h = (h ^ r[x]) * 16777619u + (u32)x; hash = (hash ^ h) * 16777619u; }
+    for (int y = cy; y < cy + ch; y++) {
+        const u32 *r = &s[y * sw + cx];
+        u32 h0 = 0, h1 = 0, h2 = 0, h3 = 0;
+        int x = 0;
+        for (; x + 3 < cw; x += 4) {
+            h0 = (h0 ^ r[x]) * 16777619u + (u32)x;
+            h1 = (h1 ^ r[x + 1]) * 16777619u + (u32)(x + 1);
+            h2 = (h2 ^ r[x + 2]) * 16777619u + (u32)(x + 2);
+            h3 = (h3 ^ r[x + 3]) * 16777619u + (u32)(x + 3);
+        }
+        for (; x < cw; x++) h0 = (h0 ^ r[x]) * 16777619u + (u32)x;
+        hash = (hash ^ h0 ^ (h1 * 2654435761u) ^ (h2 * 40503u) ^ (h3 * 65537u)) * 16777619u;
+    }
     for (int c = 0; c < ncv; c++) {
         int ox, oy;
         int lok = locate(s, sw, cx, cy, cw, ch, cvs[c], hash, &ox, &oy);
@@ -397,7 +429,6 @@ float g_tf_em = 12.6f, g_tf_base = 0.0f;
 void tf_draw(u32 *dst, int dw, int dh, int pitch, float k, const TfPlaced *p, int n) {
     if (!tt_init()) return;
     { static int env = -1; if (env < 0) { const char *e = getenv("PH_TFEM"); if (e) g_tf_em = (float)atof(e); e = getenv("PH_TFBASE"); if (e) g_tf_base = (float)atof(e); env = 1; } }
-    int asc, desc, gap; stbtt_GetFontVMetrics(&g_tt, &asc, &desc, &gap);
     for (int i = 0; i < n; i++) {
         const TfPlaced *q = &p[i];
         float em = g_tf_em * k * (g_tf_fit && q->base < 14 ? q->base / 14.0f : 1);   /* (14: the talk's font) */
@@ -405,27 +436,40 @@ void tf_draw(u32 *dst, int dw, int dh, int pitch, float k, const TfPlaced *p, in
         float mx = (q->pen + q->left + q->gw * 0.5f) * k;
         float by = (q->y + q->base + g_tf_base) * k;
         float s = g_tt_scale1 * em;
-        int ix0, iy0, ix1, iy1; stbtt_GetCodepointBox(&g_tt, (int)q->ch, &ix0, &iy0, &ix1, &iy1);
+        int ix0, ix1; tt_code_box(q->ch, &ix0, &ix1);
         float gx = mx - (ix0 + ix1) * 0.5f * s;   /* the pen position that centres the letter */
         int px = (int)floorf(gx); int sub = (int)((gx - px) * 4) & 3;
         const TtGlyph *t = tt_glyph(q->ch, em, sub);
         if (!t->w) continue;
         int x0 = px + t->x0, y0 = (int)lroundf(by) + t->y0;
-        u32 c = q->col; int cr = (c >> 16) & 255, cg = (c >> 8) & 255, cb = c & 255;
-        for (int j = 0; j < t->h; j++) {
-            int y = y0 + j; if (y < 0 || y >= dh) continue;
-            for (int ii = 0; ii < t->w; ii++) {
-                int x = x0 + ii; if (x < 0 || x >= dw) continue;
-                int a = t->cov[j * t->w + ii]; if (!a) continue;
-                u32 *d = &dst[y * pitch + x]; u32 o = *d;
+        u32 c = q->col, crgb = c & 0x00FFFFFFu, cfull = 0xFF000000u | crgb;
+        int cr = (c >> 16) & 255, cg = (c >> 8) & 255, cb = c & 255;
+        int j0 = y0 < 0 ? -y0 : 0, j1 = y0 + t->h > dh ? dh - y0 : t->h;
+        int i0 = x0 < 0 ? -x0 : 0, i1 = x0 + t->w > dw ? dw - x0 : t->w;
+        for (int j = j0; j < j1; j++) {
+            const u8 *crow = &t->cov[j * t->w];
+            u32 *drow = &dst[(y0 + j) * pitch + x0];
+            for (int ii = i0; ii < i1; ii++) {
+                int a = crow[ii]; if (!a) continue;
+                if (a == 255) { drow[ii] = cfull; continue; }
+                u32 o = drow[ii];
                 int da = o >> 24;
+                if (!da) { drow[ii] = (u32)a << 24 | crgb; continue; }
+                if (da == 255) {
+                    int ia = 255 - a;
+                    int r = ((((o >> 16) & 255) * ia + cr * a + 128) * 257) >> 16;
+                    int g = ((((o >> 8) & 255) * ia + cg * a + 128) * 257) >> 16;
+                    int b = (((o & 255) * ia + cb * a + 128) * 257) >> 16;
+                    drow[ii] = 0xFF000000u | (u32)r << 16 | (u32)g << 8 | (u32)b;
+                    continue;
+                }
                 int oa = da + ((255 - da) * a + 127) / 255;
                 if (!oa) continue;
-                int wd = da * (255 - a) / 255;   /* the old colour's share of the new alpha, times 255 */
+                int wd = da * (255 - a) / 255;
                 int r = ((((o >> 16) & 255) * wd) + cr * a + oa / 2) / oa;
                 int g = ((((o >> 8) & 255) * wd) + cg * a + oa / 2) / oa;
                 int b = (((o & 255) * wd) + cb * a + oa / 2) / oa;
-                *d = (u32)oa << 24 | (u32)(r > 255 ? 255 : r) << 16 | (u32)(g > 255 ? 255 : g) << 8 | (u32)(b > 255 ? 255 : b);
+                drow[ii] = (u32)oa << 24 | (u32)(r > 255 ? 255 : r) << 16 | (u32)(g > 255 ? 255 : g) << 8 | (u32)(b > 255 ? 255 : b);
             }
         }
     }
@@ -435,7 +479,7 @@ void tf_draw(u32 *dst, int dw, int dh, int pitch, float k, const TfPlaced *p, in
 int tf_letter(u32 code, float em, float mx, float by, int *x0, int *y0, int *w, int *h, const u8 **cov) {
     if (!tf_has_char(code)) return 0;
     float s = g_tt_scale1 * em;
-    int ix0, iy0, ix1, iy1; stbtt_GetCodepointBox(&g_tt, (int)code, &ix0, &iy0, &ix1, &iy1);
+    int ix0, ix1; tt_code_box(code, &ix0, &ix1);
     float gx = mx - (ix0 + ix1) * 0.5f * s;
     int px = (int)floorf(gx); int sub = (int)((gx - px) * 4) & 3;
     const TtGlyph *t = tt_glyph(code, em, sub);

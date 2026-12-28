@@ -19,6 +19,7 @@
     X(void, ColorMaski, (GLuint, GLboolean, GLboolean, GLboolean, GLboolean)) \
     X(void, StencilFunc, (GLenum, GLint, GLuint)) X(void, StencilOp, (GLenum, GLenum, GLenum)) X(void, StencilMask, (GLuint)) \
     X(void, BlendFuncSeparate, (GLenum, GLenum, GLenum, GLenum)) X(void, BlendEquation, (GLenum)) \
+    X(void, DrawElements, (GLenum, GLsizei, GLenum, const void *)) \
     X(void, DrawArrays, (GLenum, GLint, GLsizei)) X(void, PixelStorei, (GLenum, GLint)) \
     X(void, ReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *)) X(void, Finish, (void)) \
     X(void, GenTextures, (GLsizei, GLuint *)) X(void, DeleteTextures, (GLsizei, const GLuint *)) \
@@ -74,6 +75,7 @@ void gl3d_vertices(GLuint *vao, GLuint *vbo, int seam);
 
 enum { VTXF = 12 };   /* floats a vertex: screen x y depth w, colour, s t, clip x y w */
 #define RN 4                             /* pieces along a side */
+#define RP ((RN + 1) * (RN + 2) / 2)     /* unique points on a triangular grid */
 #define RV (RN * RN * 3)                 /* corners drawn */
 static inline u16 reg16(const GlFrame *f, u32 a) { u16 v; memcpy(&v, &f->regs[a - 0x300], 2); return v; }
 static inline void cross3(const float *a, const float *b, float *o) { o[0] = a[1] * b[2] - a[2] * b[1]; o[1] = a[2] * b[0] - a[0] * b[2]; o[2] = a[0] * b[1] - a[1] * b[0]; }
@@ -83,24 +85,33 @@ static inline int vnear(const Vtx *a, const Vtx *b) { return abs(a->x - b->x) < 
 static inline int persp(const Poly *p) { for (int k = 0; k < p->nv; k++) if (p->v[k].w != 4096) return 1; return 0; }
 
 static inline float *pack_vertex(float *q, const Vtx *v) {
+    const float inv = 1.0f / 4096.0f;
     *q++ = v->sx; *q++ = v->sy; *q++ = v->sz; *q++ = (float)v->w;
     *q++ = (float)v->r; *q++ = (float)v->g; *q++ = (float)v->b; *q++ = (float)v->s; *q++ = (float)v->t;
-    *q++ = (float)v->x / 4096.0f; *q++ = (float)v->y / 4096.0f; *q++ = (float)v->w / 4096.0f;
+    *q++ = (float)v->x * inv; *q++ = (float)v->y * inv; *q++ = (float)v->w * inv;
     return q;
 }
 
 /* Model subdivision and the shadow caster draw pipeline. */
-extern int *g_bendof;
+extern int *g_bendof, *g_first, *g_count;
+extern u32 *g_indices;   /* g_first and g_count are measured in indices */
 void gl3d_round(const Poly *const *order, int n, const GlFrame *f);
 int gl3d_round_count(int i);
-float *gl3d_round_put(int i, const Poly *p, const float *lens, float *q);
+float *gl3d_round_put(int i, const Poly *p, const float *lens, float *q, u32 *idx, u32 base);
 void gl3d_shadow_begin(const float *lm);
 void gl3d_shadow_draw(const Poly *p, const GlFrame *f, int i, int fmt, int own, int first, int count);
+GLuint gl3d_shadow_tex(const Poly *p, const GlFrame *f, int *rw, int *rh);
+GLuint gl3d_shadow_tex_at(int i, int n, const Poly *p, const GlFrame *f, int *rw, int *rh);
+void gl3d_shadow_batch(int mode, int fmt, GLuint tex, int tw, int th, int rw, int rh, int wrap, int first, int count);
 int gl3d_sea(const Poly *sea, const GlFrame *f);
+void gl3d_clear_deferred(int slot);
+void gl3d_ensure_slot(int slot);
+int gl3d_render_now(const Poly *const *order, int n, const GlFrame *f);
+int interp3d_draw_slot(int slot);
 
 typedef struct {
     GLint propia, junta, lado, borde, rect2, corta, size, pass, mode, alpha, polyid, fmt, wrap, disp,
-           aref, wbuf, zbias, nofog, S, nedge, tsize, rsize, toon, edge, yr, smooth, hard, strect, raya, light, lm, sun,
+           aref, wbuf, zbias, nofog, S, nedge, tsize, rsize, toon, edge, yr, smooth, hard, strect, raya, lm, sun,
            smap, sdark, stex, sbias, sreach, glowlo, glowon, filt, mat, mar, maru, marv, marc, fx, out,
            time, wm, eye, sunw, agua, brotes, suelo, ms, tint, tm;
 } PolyUniforms;
@@ -108,8 +119,10 @@ extern PolyUniforms g_poly_uniforms;
 
 /* Effects in drawing order. */
 extern int g_sun_shadows, g_sun_game, g_glow, g_dof, g_cine_now;
-int gl3d_sun(const Poly *const *order, int n, const GlFrame *f);
+float *gl3d_reserve_vertices(int count);
+int gl3d_sun(const Poly *const *order, int n, const GlFrame *f, int nvtx);
 void gl3d_cam_world(const SceneCam *k, float m[12], float eye[3]);
+void gl3d_list_camera(SceneCam *cam);
 int gl3d_world(const Poly *const *order, int n, const GlFrame *f, int sun, int *lighting, float rim[2]);
 int gl3d_glow_ready(const Poly *const *order, int n);
 int gl3d_wide(const Poly *p);
@@ -117,4 +130,6 @@ GLuint gl3d_ao(const GlFrame *f, int PW, int PH, int S, int wb);
 GLuint gl3d_post_target(GLuint dst, int glow, int dof);
 int gl3d_dof_ready(void);
 void gl3d_finish(GLuint dst, int glow, int dof, int PW, int PH, int S);
+void gl3d_warmup(void);
+void gl3d_fx_warmup(int pw, int ph, GLuint *smap_out, GLuint *ao_out);
 #endif

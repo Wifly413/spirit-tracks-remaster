@@ -201,13 +201,16 @@ void bg2d_snapshot(void) {
             if (!gpu2d_bg_info(e, bg, &b) || b.prio != prio) continue;
             int w = b.w / 8, h = b.h / 8; if (w * h > 4096) continue;
             static u64 key[4096]; u64 sum = (u64)w << 32 ^ (u64)h ^ 0x9E3779B97F4A7C15ull;
-            for (int i = 0; i < w * h; i++) { key[i] = gpu2d_bg_key(e, &b, i % w, i / w) | 1; sum = (sum ^ key[i]) * 0xD6E8FEB86659FD93ull; sum ^= sum >> 32; }
+            for (int cy = 0, i = 0; cy < h; cy++) for (int cx = 0; cx < w; cx++, i++) {
+                key[i] = gpu2d_bg_key(e, &b, cx, cy) | 1;
+                sum = (sum ^ key[i]) * 0xD6E8FEB86659FD93ull; sum ^= sum >> 32;
+            }
             Table *t = &g_tab[e][bg][0];
             if (t->sum != sum || !t->ver) t = &g_tab[e][bg][1];
             if (t->sum != sum || !t->ver) {   /* a new map: into the table the frame before doesn't use */
                 for (int i = 0; i < P->n[e]; i++) if (P->l[e][i].t == t) { t = &g_tab[e][bg][0]; break; }
                 t->sum = sum; t->ver = ++g_ver; t->w = w; t->h = h;
-                for (int i = 0; i < w * h; i++) t->r[i] = (Ref){cell_of(key[i], e, &b, i % w, i / w), -1, 0, 0};
+                for (int cy = 0, i = 0; cy < h; cy++) for (int cx = 0; cx < w; cx++, i++) t->r[i] = (Ref){cell_of(key[i], e, &b, cx, cy), -1, 0, 0};
                 resolve(t);
                 if (!t->hd) line_art(t, e * 8 + bg * 2 + (t == &g_tab[e][bg][1]));
             }
@@ -246,15 +249,25 @@ static int ds_col(int X) { return g_sw == 256 ? X : g_sw == g_s->W ? g_s->xs[g_e
  * have on screen: with the engine's effect, and (a window may turn it off) without */
 typedef struct { const Ref *r[4]; int px[4], py[4], top, below, fringe, fx; u16 c, c0; } At;
 static inline u16 at_col(const At *a, int i) { return i < 0 ? g_s->back[g_e] : a->r[i]->c->px[a->py[i] * 8 + a->px[i]]; }
-static inline void look_at(At *a, int c, int y) {
+/* Scoring only needs the top tile and, for an opaque sample, its possible
+ * colours. Fringe coverage and HD filtering belong to the drawing pass. */
+static inline void look_at(At *a, int c, int y, int scoring, int opaque) {
     const Lay *L = g_s->l[g_e]; const Fx2d *f = &g_s->fx[g_e]; a->top = a->below = -1; a->fringe = a->fx = 0;
     for (int i = 0; i < g_s->n[g_e]; i++) {
         if (!(g_layers >> L[i].bg & 1)) { a->r[i] = NULL; continue; }
         const Ref *r = a->r[i] = ref_at(&L[i], c, y, &a->px[i], &a->py[i]);
         if (!r) continue;
-        int hd = ready(r);
-        if (r->c->px[a->py[i] * 8 + a->px[i]] & 0x8000) { if (hd && a->top < 0 && !g_img[r->img].solid) a->fringe |= 1 << i; continue; }
-        if (a->top < 0) { a->top = i; if (f->effect != 1 && (!hd || g_img[r->img].solid)) break; } else { a->below = i; break; }
+        if (r->c->px[a->py[i] * 8 + a->px[i]] & 0x8000) {
+            if (!scoring && a->top < 0 && ready(r) && !g_img[r->img].solid) a->fringe |= 1 << i;
+            continue;
+        }
+        if (a->top >= 0) { a->below = i; break; }
+        a->top = i;
+        if (scoring) {
+            if (!ready(r)) { a->top = -1; return; }
+            if (!opaque) return;
+            if (f->effect != 1 || !(f->t1 >> L[i].bg & 1)) break;
+        } else if (f->effect != 1 && (!ready(r) || g_img[r->img].solid)) break;
     }
     if (a->top < 0) return;
     u16 t = at_col(a, a->top); a->c0 = a->c = fx_screen(f, t);
@@ -269,10 +282,10 @@ static int score(int *of) {   /* a sample of the picture's pixels: how many show
     for (int y = 2; y < g_ch; y += 5) for (int x = 2 + y % 3; x < g_cw; x += 5) {
         int c = ds_col(g_cx + x); if (c < 0) continue;
         u32 p = g_src[(g_cy + y) * g_sw + g_cx + x];
-        At a; look_at(&a, c, g_cy + y);
-        if (a.top < 0 || !ready(a.r[a.top])) continue;
+        int opaque = (p >> 24) == 255; At a; look_at(&a, c, g_cy + y, 1, opaque);
+        if (a.top < 0) continue;
         all++; u16 q = to15(p);
-        if ((p >> 24) == 255 && (q == a.c || q == a.c0)) { hit++; if (c1 & 0x8000) c1 = q; other += q != c1; }
+        if (opaque && (q == a.c || q == a.c0)) { hit++; if (c1 & 0x8000) c1 = q; other += q != c1; }
     }
     *of = all; return other || hit > 60 ? hit * 3 - all * 2 + 1000 : 0;   /* (a miss counts for two hits) */
 }
@@ -333,13 +346,45 @@ static inline u32 mix4(const Img *m, int u, int v) {   /* the HD picture at u, v
     if (a < 65536) return 0;
     return ((a + 32768) >> 16) << 24 | ((r + a / 2) / a) << 16 | ((g + a / 2) / a) << 8 | ((b + a / 2) / a);
 }
-typedef struct { u32 *dst; int k; const u16 *own; u8 *done; } Job;
+/* At 2x each subpixel of an aligned 4x map is exactly halfway between
+ * four samples. Cancel the common weight (16384) in mix4, including in
+ * the alpha-weighted division. Only aligned cells use this path. */
+static inline u32 half_sample(const u32 *p, int stride) {
+    u32 a = p[0], b = p[1], c = p[stride], d = p[stride+1];
+    if (!((a | b | c | d) >> 24)) return 0;
+    if ((a & b & c & d) >> 24 == 255) {
+        u32 rb = (a & 0xFF00FF) + (b & 0xFF00FF) + (c & 0xFF00FF) + (d & 0xFF00FF);
+        u32 g = (a & 0xFF00) + (b & 0xFF00) + (c & 0xFF00) + (d & 0xFF00);
+        return 0xFF000000u | (((rb + 0x20002) >> 2) & 0xFF00FF) | (((g + 0x200) >> 2) & 0xFF00);
+    }
+    u32 wa = a >> 24, wb = b >> 24, wc = c >> 24, wd = d >> 24;
+    u32 sum = wa + wb + wc + wd;
+    if (sum < 4) return 0;
+    u32 out = ((sum + 2) >> 2) << 24;
+    for (int s = 0; s < 24; s += 8) {
+        u32 n = wa*((a >> s)&255) + wb*((b >> s)&255) + wc*((c >> s)&255) + wd*((d >> s)&255);
+        out |= ((n + sum/2) / sum) << s;
+    }
+    return out;
+}
+static inline const u32 *cell4(const Ref *r, int x, int y, int *stride) {
+    const Img *m = &g_img[r->img];
+    *stride = m->w * 32;
+    return m->px + (size_t)(r->cy*8 + y)*4*(*stride) + (r->cx*8 + x)*4;
+}
+static inline void half_cell(const Ref *r, int x, int y, u32 out[4]) {
+    int stride;
+    const u32 *p = cell4(r, x, y, &stride);
+    out[0] = half_sample(p, stride); out[1] = half_sample(p+2, stride);
+    out[2] = half_sample(p+2*stride, stride); out[3] = half_sample(p+2*stride+2, stride);
+}
+typedef struct { u32 *dst; int k; const u16 *own; u8 *done; int aligned; } Job;
 static void band(void *ctx, int n, int of) {
     const Job *J = ctx; const int k = J->k, W = g_cw * k; const Lay *L = g_s->l[g_e]; const Fx2d *F = &g_s->fx[g_e];
     int sub[8]; for (int i = 0; i < k; i++) sub[i] = (i * 2 + 1) * 512 / k;   /* a subpixel's middle, 1/1024ths of a pixel */
     for (int Y = g_ch * n / of; Y < g_ch * (n + 1) / of; Y++) for (int X = 0; X < g_cw; X++) {
         int c = ds_col(g_cx + X); if (c < 0) continue;
-        At A; look_at(&A, c, g_cy + Y); const Ref *const *r = A.r; const int *px = A.px, *py = A.py, top = A.top, below = A.below, fringe = A.fringe;
+        At A; look_at(&A, c, g_cy + Y, 0, 1); const Ref *const *r = A.r; const int *px = A.px, *py = A.py, top = A.top, below = A.below, fringe = A.fringe;
         u32 p = g_src[(g_cy + Y) * g_sw + g_cx + X]; int at = Y * g_cw + X, hd = 0, fx = A.fx;
         if (top >= 0) {
             u16 q = to15(p); int seen = (p >> 24) == 255;
@@ -354,16 +399,110 @@ static void band(void *ctx, int n, int of) {
         #define C8(q) ({ u16 q_ = (q); 0xFF000000u | (u32)((q_ & 31) * 255 / 31) << 16 | (u32)(((q_ >> 5) & 31) * 255 / 31) << 8 | (u32)(((q_ >> 10) & 31) * 255 / 31); })
         u32 flat = below >= 0 ? C8(at_col(&A, below)) : !g_clear || fx == 1 ? C8(g_s->back[g_e]) : 0;   /* under the first layer, where it has no picture */
         int bhd = below >= 0 && ready(r[below]);
-        if (hd && !bhd && !fringe && !fx && !F->mm && k == 4 && !L[top].b.kind) {
+        /* The train chart alternates between a track over the map
+         * and the transparent fringe of a track over the same map. */
+        if (J->aligned && hd && !F->mm && F->effect <= 1 && (!fringe || !(fringe & (fringe-1))) && (fringe || fx || bhd || L[top].b.kind)) {
+            if (k == 4) {
+                /* Identity transforms address exact texel centres at 4x.
+                 * The fringe has no effect wherever its alpha is zero. */
+                int fi = fringe ? __builtin_ctz((unsigned)fringe) : -1;
+                int blend = fringe && F->effect == 1 && (F->t1 >> L[fi].bg & 1);
+                int sa = 0, sb = 0, se = 0;
+                const u32 *a = cell4(r[top], px[top], py[top], &sa);
+                const u32 *b = bhd ? cell4(r[below], px[below], py[below], &sb) : NULL;
+                const u32 *edge = fringe ? cell4(r[fi], px[fi], py[fi], &se) : NULL;
+                if (!b && !fx && g_img[r[top]->img].solid) {
+                    for (int y = 0; y < 4; y++) {
+                        u32 *d = d0 + y*W;
+                        memcpy(d, a + y*sa, 4*sizeof *d);
+                        if (!edge) continue;
+                        const u32 *e = edge + y*se;
+                        if (!((e[0] | e[1] | e[2] | e[3]) >> 24)) continue;
+                        for (int x = 0; x < 4; x++) if (e[x] >> 24)
+                            d[x] = over(blend ? fx_blend8(e[x], d[x], F->eva, F->evb) : e[x], d[x]);
+                    }
+                } else {
+                    for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) {
+                        u32 u = b ? over(b[y*sb+x], flat) : flat;
+                        u32 o = over(a[y*sa+x], u);
+                        if (fx) o = fx_blend8(o, u, F->eva, F->evb);
+                        if (edge) {
+                            u32 q = edge[y*se+x];
+                            if (q >> 24) o = over(blend ? fx_blend8(q, o, F->eva, F->evb) : q, o);
+                        }
+                        d0[y*W+x] = o;
+                    }
+                }
+                continue;
+            }
+            u32 a[4], b[4], edge[4];
+            half_cell(r[top], px[top], py[top], a);
+            if (bhd) half_cell(r[below], px[below], py[below], b);
+            int blend = 0;
+            if (fringe) {
+                int i = __builtin_ctz((unsigned)fringe);
+                half_cell(r[i], px[i], py[i], edge);
+                blend = F->effect == 1 && (F->t1 >> L[i].bg & 1);
+            }
+            for (int j = 0; j < 4; j++) {
+                u32 u = bhd ? over(b[j], flat) : flat;
+                u32 o = over(a[j], u);
+                if (fx) o = fx_blend8(o, u, F->eva, F->evb);
+                if (fringe && edge[j] >> 24) {
+                    u32 q = blend ? fx_blend8(edge[j], o, F->eva, F->evb) : edge[j];
+                    o = over(q, o);
+                }
+                d0[(j >> 1)*W + (j & 1)] = o;
+            }
+            continue;
+        }
+        if (hd && !bhd && !fringe && !fx && !F->mm && !L[top].b.kind) {
             const Img *m = &g_img[r[top]->img];
-            int mw = m->w * 32, sx0 = (r[top]->cx * 8 + px[top]) * 4, sy0 = (r[top]->cy * 8 + py[top]) * 4;
-            if (m->solid) {
-                for (int yy = 0; yy < 4; yy++) memcpy(&d0[yy * W], &m->px[(size_t)(sy0 + yy) * mw + sx0], 16);
+            if (k == 4) {
+                int mw = m->w * 32, sx0 = (r[top]->cx * 8 + px[top]) * 4, sy0 = (r[top]->cy * 8 + py[top]) * 4;
+                if (m->solid) {
+                    for (int yy = 0; yy < 4; yy++) memcpy(&d0[yy * W], &m->px[(size_t)(sy0 + yy) * mw + sx0], 16);
+                } else {
+                    for (int yy = 0; yy < 4; yy++) {
+                        const u32 *sp = &m->px[(size_t)(sy0 + yy) * mw + sx0];
+                        u32 *dp = &d0[yy * W];
+                        for (int xx = 0; xx < 4; xx++) dp[xx] = over(sp[xx], flat);
+                    }
+                }
             } else {
-                for (int yy = 0; yy < 4; yy++) {
-                    const u32 *sp = &m->px[(size_t)(sy0 + yy) * mw + sx0];
-                    u32 *dp = &d0[yy * W];
-                    for (int xx = 0; xx < 4; xx++) dp[xx] = over(sp[xx], flat);
+                int mw = m->w * 32, mh = m->h * 32;
+                int u0 = (r[top]->cx * 8 + px[top]) * 1024 - 128, v0 = (r[top]->cy * 8 + py[top]) * 1024 - 128;
+                int ux[8], ux1[8], ufx[8];
+                for (int xx = 0; xx < k; xx++) {
+                    int u = u0 + sub[xx], x = u >> 8;
+                    ufx[xx] = u & 255;
+                    int x1 = x + 1 < mw ? x + 1 : mw - 1;
+                    if (x < 0) x = 0; else if (x >= mw) x = mw - 1;
+                    ux[xx] = x; ux1[xx] = x1;
+                }
+                if (m->solid) {
+                    for (int yy = 0; yy < k; yy++) {
+                        int v = v0 + sub[yy], y = v >> 8, fy = v & 255;
+                        int y1 = y + 1 < mh ? y + 1 : mh - 1;
+                        if (y < 0) y = 0; else if (y >= mh) y = mh - 1;
+                        const u32 *r0 = &m->px[(size_t)y * mw], *r1 = &m->px[(size_t)y1 * mw];
+                        u32 *dp = &d0[yy * W];
+                        int ify = 256 - fy;
+                        for (int xx = 0; xx < k; xx++) {
+                            int fx = ufx[xx], ifx = 256 - fx, x0 = ux[xx], x1 = ux1[xx];
+                            u32 p0 = r0[x0], p1 = r0[x1], p2 = r1[x0], p3 = r1[x1];
+                            u32 w0 = (u32)(ifx * ify), w1 = (u32)(fx * ify), w2 = (u32)(ifx * fy), w3 = (u32)(fx * fy);
+                            u32 rr = 32768 + w0 * ((p0 >> 16) & 255) + w1 * ((p1 >> 16) & 255) + w2 * ((p2 >> 16) & 255) + w3 * ((p3 >> 16) & 255);
+                            u32 gg = 32768 + w0 * ((p0 >> 8) & 255) + w1 * ((p1 >> 8) & 255) + w2 * ((p2 >> 8) & 255) + w3 * ((p3 >> 8) & 255);
+                            u32 bb = 32768 + w0 * (p0 & 255) + w1 * (p1 & 255) + w2 * (p2 & 255) + w3 * (p3 & 255);
+                            dp[xx] = 0xFF000000u | (rr >> 16) << 16 | (gg >> 16) << 8 | (bb >> 16);
+                        }
+                    }
+                } else {
+                    for (int yy = 0; yy < k; yy++) {
+                        u32 *dp = &d0[yy * W]; int vv = v0 + sub[yy];
+                        for (int xx = 0; xx < k; xx++) dp[xx] = over(mix4(m, u0 + sub[xx], vv), flat);
+                    }
                 }
             }
             continue;
@@ -395,7 +534,12 @@ static void band(void *ctx, int n, int of) {
 }
 void bg2d_draw(u32 *dst, int k, const u16 *own, u8 *done) {
     if (!g_s) return;
-    Job J = {dst, k, own, done};
+    int aligned = k == 2 || k == 4;
+    for (int i = 0; aligned && i < g_s->n[g_e]; i++) {
+        const BgInfo *b = &g_s->l[g_e][i].b;
+        if (b->kind && (b->pa != 256 || b->pd != 256 || b->pb || b->pc || ((b->rx | b->ry) & 255))) aligned = 0;
+    }
+    Job J = {dst, k, own, done, aligned};
     if (g_cw * g_ch * k * k > 60000) pool_run_n(band, &J, 16); else band(&J, 0, 1);
 }
 void bg2d_list(FILE *o) {

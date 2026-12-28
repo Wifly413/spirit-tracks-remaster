@@ -226,9 +226,12 @@ void single_pre(void) {
     g_s3d_seen[scr] = g_frames;
     int w = 256 + 2 * g_3d_wide_ext;
     if (w > S3W) w = S3W;
-    for (int y = 0; y < 192; y++) {
-        u32 *o = &g_s3d[scr][y * w];
-        for (int x = 0; x < w; x++) { u16 c = g_3d_wide[y][x]; o[x] = (c & 0x8000) ? rgb555(c) : 0xFF000000u; }
+    int gpu3d_skipped_1x(void);
+    if (g_ledger_on || !gpu3d_skipped_1x()) {
+        for (int y = 0; y < 192; y++) {
+            u32 *o = &g_s3d[scr][y * w];
+            for (int x = 0; x < w; x++) { u16 c = g_3d_wide[y][x]; o[x] = (c & 0x8000) ? rgb555(c) : 0xFF000000u; }
+        }
     }
     g_s3d_w[scr] = w; g_s3d_frame[scr] = g_frames;
     if (g_ledger_on) sc_ledger_grab(scr);
@@ -297,13 +300,15 @@ int sc_cp_on(void) { static int on = -1; if (on < 0) on = getenv("PH_COMPPROF") 
  * the port draws over it (premultiplied). Whoever needs the whole picture
  * (screenshots, thumbnails, the lid, the harness) gets it from flat(). */
 int g_split_ok;
-static struct { const u32 *px; int w, h; float x, y, dw, dh; int on, gl, soft; } g_mainl;   /* soft: always scaled smoothly (a blurred backdrop) */   /* gl: the picture is on the card (glshow_hd_*) */
+static struct { const u32 *px; int w, h; float x, y, dw, dh; int on, gl, soft; u32 ver; } g_mainl;   /* soft: always scaled smoothly (a blurred backdrop) */   /* gl: the picture is on the card (glshow_hd_*) */
 int sc_main_layer_active(void) { return g_mainl.on; }
 static u32 *g_flat; static size_t g_flatn;
 void sc_main_layer(const u32 *px, int w, int h, float x, float y, float dw, float dh) {
-    if (g_split_ok && !g_mainl.on) { g_mainl.px = px; g_mainl.w = w; g_mainl.h = h; g_mainl.x = x; g_mainl.y = y; g_mainl.dw = dw; g_mainl.dh = dh; g_mainl.on = 1; g_mainl.gl = 0; g_mainl.soft = 0; }
+    if (g_split_ok && !g_mainl.on) { g_mainl.px = px; g_mainl.w = w; g_mainl.h = h; g_mainl.x = x; g_mainl.y = y; g_mainl.dw = dw; g_mainl.dh = dh; g_mainl.on = 1; g_mainl.gl = 0; g_mainl.soft = 0; g_mainl.ver = 0; }
     else sc_blit(px, w, h, 0, 0, w, h, x, y, dw, dh, 256, 0, 0, 0);
 }
+void sc_main_layer_ver(u32 ver) { if (g_mainl.on) g_mainl.ver = ver; }
+u32 single_main_ver(void) { return g_mainl.on ? g_mainl.ver : 0; }
 int sc_g_mainl_soft_ok(const u32 *px) { if (g_mainl.on && g_mainl.px == px) { g_mainl.soft = 1; return 1; } return 0; }
 /* the canvas over the main layer, in g_flat (or the canvas itself when there is none) */
 const u32 *sc_flat(void) {
@@ -319,6 +324,7 @@ const u32 *sc_flat(void) {
     int trk = g_dtrack; g_dtrack = 0;
     for (size_t i = 0; i < n; i++) g_flat[i] = 0xFF000000u;
     sc_blit(g_mainl.px, g_mainl.w, g_mainl.h, 0, 0, g_mainl.w, g_mainl.h, g_mainl.x, g_mainl.y, g_mainl.dw, g_mainl.dh, 256, 0, 0, 0);
+    sc_mini_flatten();
     g_canvas = sc; g_dtrack = trk;
     for (size_t i = 0; i < n; i++) {
         u32 o = g_canvas[i], a = o >> 24;
@@ -512,6 +518,7 @@ static void edge_cover(void) {
     int y0 = wv >> 8, y1 = wv & 0xFF;
     int cine = (dc & 0x2000) && y0 > 8 && y1 > y0 + 40 && y1 <= 192;
     if (ext < 6 || !img || single_env.noedgecover) { on = run_on = 0; return; }
+    { int gpu3d_skipped_1x(void); if (!cine && !on && gpu3d_skipped_1x()) { run_on = 0; run_off++; return; } }
     if (!cine) { y0 = 0; y1 = 192; }
     int kl = edge_break(img, w, ext, 0, y0 + 2, y1 - 2), kr = edge_break(img, w, ext, 1, y0 + 2, y1 - 2);
     /* letterboxed: a break on either side; otherwise (a house's closing iris is a black
@@ -743,7 +750,7 @@ void single_hud_map(void) { g_hud_press = 8; }   /* as a click on the Map button
  * frame's render is the whole view now), at high resolution when there is one; the
  * game's text boxes from either screen at reading size, and the HUD as in play */
 int g_one_camera = 1;   /* 0 two halves, 1 one camera, 2 seam camera; the frontend sets it from settings (PH 1, ST 2) */
-static int g_seam_cam;   /* this frame: the seam camera */
+int g_seam_cam;   /* this frame: the seam camera */
 static int g_seam_k = 0;   /* the screen whose list it draws (0 upper: view moved down; 1 lower: moved up). The upper:
                             * Spirit Tracks poses a big boss per screen (Stagnox), and the upper screen's pose is the one
                             * that reads right from further away */
@@ -786,6 +793,7 @@ const u32 *sc_text_box_of(const u32 *img, int *w, int *h) {
  * pipes in 2D), shown as the field is, at the canvas's height and as wide as the 3D was drawn (widescreen), the 3D at the
  * high resolution chosen. The single-screen pass doesn't draw a wide picture of the upper screen, so it is put together
  * here: the 3D engine's latest picture, then engine A's 2D layers (a layer job at the wide width) over it. */
+enum { POV_LIVE = -1 };
 static int pov_card(int k, int pov, float ox, float oy, float dw, float dh);
 static void place_flute(int touch) {
     extern u16 g_3d_hd[2][192 * HD_SMAX][448 * HD_SMAX]; extern u16 g_3d_wide[192][WIDE_WMAX];
@@ -848,9 +856,13 @@ static int pov_card(int k, int pov, float ox, float oy, float dw, float dh) {
     extern int g_3d_hd_card[2], g_3d_hd_w[2], g_3d_hd_s[2], g_hd_back, g_hd_front; extern u64 g_hd_used;
     if (!g_split_ok || g_mainl.on || !glshow_active()) return 0;
     g_hd_used = g_frames;   /* (keep it rendered) */
-    int w = g_s3d_w[k], other = k ^ 1;
+    /* A negative screen selects the live engine A view on the map. Unlike
+     * the two-camera scenes this one never alternates between screens. */
+    int live = k == POV_LIVE;
+    if (live) k = 0;
+    int w = live ? 256 + 2 * g_3d_wide_ext : g_s3d_w[k], other = k ^ 1;
     if (w < 256 || w > 448) return 0;
-    int latest = g_s3d_frame[other] == ~0ull || g_s3d_frame[k] >= g_s3d_frame[other];
+    int latest = live || g_s3d_frame[other] == ~0ull || g_s3d_frame[k] >= g_s3d_frame[other];
     /* pov == 1: latest in g_hd_front, prev in g_hd_back (Crayk, Malladus, one-camera, flute).
      * pov == 0: latest in g_hd_back (fallback front), prev in g_hd_front (salvage, fishing, title). */
     int prev_slot = pov ? g_hd_back : g_hd_front;
@@ -866,6 +878,36 @@ static int pov_card(int k, int pov, float ox, float oy, float dw, float dh) {
     g_mainl.px = NULL; g_mainl.w = pw; g_mainl.h = ph; g_mainl.x = ox; g_mainl.y = oy; g_mainl.dw = dw; g_mainl.dh = dh;
     g_mainl.on = 1; g_mainl.gl = 1; g_mainl.soft = 0;
     return 1;
+}
+/* The map pauses movement but the game still submits the upper camera.
+ * Centre its HD image behind the rounded aperture of the side panel. */
+static void map_panel(const u32 *top, float mw) {
+    float col = g_cw - mw, pw = col - g_ch * 0.05f;
+    float ph = fminf(pw * 0.85f, g_ch * 0.54f);
+    float x = mw + (col - pw) * 0.5f, y = g_ch * 0.04f;
+    int panel = col > g_ch * 0.2f;
+    int hd = 0;
+    if (panel && !g_game_ph && !g_compare_ds && game_ui_mode() == 2) {
+        float s = fmaxf(pw / 212.0f, ph / 160.0f);
+        float w = (256 + 2 * g_3d_wide_ext) * s;
+        hd = pov_card(POV_LIVE, 1, x + (pw - w) * 0.5f, y + ph * 0.5f - 96 * s, w, 192 * s);
+    }
+    if (hd) {
+        /* Only the right column is uncovered. Avoid an opaque full-screen
+         * backdrop over the live view, including on ultrawide canvases. */
+        float b = g_ch * 0.006f, r = g_ch * 0.02f;
+        sc_fill(mw, 0, col, (float)g_ch, 0xFF28261Du, 256, 0);
+        sc_fill(x-b, y-b, pw+2*b, ph+2*b, 0xFFAA9156u, 256, r+b);
+        for (int j = (int)ceilf(y); j < (int)(y+ph); j++) {
+            float dy = fmaxf(0, r - fminf(j+0.5f-y, y+ph-j-0.5f));
+            float inset = r - sqrtf(fmaxf(0, r*r - dy*dy));
+            int l = (int)ceilf(x+inset), right = (int)(x+pw-inset);
+            if (right > l) memset(g_canvas + j*g_cw + l, 0, (size_t)(right-l)*4);
+        }
+    } else {
+        sc_backdrop_blur(top, 256, 192, 150);
+        if (panel) sc_framed(top, 256, 192, 0, 0, 256, 192, x, y, pw, pw * 0.75f, 256);
+    }
 }
 static void place_view_at(int k, int pov, float ox, float oy, float dw, float dh);
 static void place_view(int k, float ox, float oy, float dw, float dh) { place_view_at(k, 0, ox, oy, dw, dh); }
@@ -1517,6 +1559,7 @@ void single_compose(void) {
     int a_top = gpu_a_on_top();
     int touch = a_top ? 1 : 0, other = 1 - touch;
     const u32 *top = g_job_top;
+    int field_top = -1;   /* the top layer job stays unchanged until the next frame */
     u32 dc_a; memcpy(&dc_a, &g_io9[0], 4);
     int a_has_3d = (dc_a & 8) && (dc_a & 0x100);
     int capture = g_last_capture_frame != ~0ull && g_frames - g_last_capture_frame < 8;
@@ -1529,10 +1572,11 @@ void single_compose(void) {
     double cpt0 = sc_cp_on() ? host_seconds() : 0;
     g_caption_bottom = 0;
     g_mainl.on = 0;
+    sc_mini_reset();
     { static int env = -1; if (env < 0) { env = getenv("PH_SPLIT") != NULL; if (env) g_split_ok = 1; } }   /* (harness: test the layered path) */
     /* this frame's 2D layers belong to the screens the engines are on now */
-    memcpy(g_s2d[0][a_top ? 0 : 1], g_job_a2d, sizeof g_s2d[0][0]);
-    memcpy(g_s2d[1][a_top ? 1 : 0], g_job_b2d, sizeof g_s2d[0][0]);
+    if ((g_need & NEED_A2D) || capture) memcpy(g_s2d[0][a_top ? 0 : 1], g_job_a2d, sizeof g_s2d[0][0]);
+    if ((g_need & NEED_B2D) || capture) memcpy(g_s2d[1][a_top ? 1 : 0], g_job_b2d, sizeof g_s2d[0][0]);
     /* a shop (assist.c knows its wares): the ledger; kept from frame to frame while nothing on it changes */
     ShopView shop;
     /* (Spirit Tracks: also while the game's camera is coming down onto the counter, before its shop screen is up and
@@ -1776,19 +1820,22 @@ void single_compose(void) {
         { static int once; const char *d = single_env.fsbgdump; if (d && !once) { once = 1; int write_png(const char *, const u32 *, int, int); write_png(d, g_job_fs_bg, fs_bgw, 192); fprintf(stderr, "[fs] board %d wide\n", fs_bgw); } }
         /* the board scaled to cover the canvas (a widened tiled BG would repeat its grain) */
         float bs = (float)g_ch / 192.0f;
+        int file_role = R2D_UI;
         if (g_game_ph) {
             if ((float)g_cw / fs_bgw > bs) bs = (float)g_cw / fs_bgw;
             ROLE(R2D_UI, sc_blit(g_job_fs_bg, fs_bgw, 192, 0, 0, fs_bgw, 192, (g_cw - fs_bgw * bs) * 0.5f, (g_ch - 192 * bs) * 0.5f, fs_bgw * bs, 192 * bs, 256, 0, 0, 0));
         } else {   /* Spirit Tracks' triangles and zigzag edges repeat within 256 px: tiled across at full height,
                     * so the zigzags stay the board's top and bottom edges */
-            sc_st_file_board(fs_bgw, bs);
+            u16 mb; memcpy(&mb, &g_io9[(touch ? 0x400 : 0) + 0x6C], 2);
+            if ((mb & 31) && ((mb >> 14) == 1 || (mb >> 14) == 2)) file_role = R2D_FILE_FADE;
+            sc_st_file_board(fs_bgw, bs, mb);
         }
         int side = g_cw >= g_ch * 1.6f;
         float m = g_ch * 0.04f;
         float ts = side ? g_ch * 0.80f / 192 : g_ch * 0.66f / 192;
         float tw = 256 * ts, th = 192 * ts;
         float tx = side ? g_cw - m - tw : (g_cw - tw) * 0.5f, ty = side ? (g_ch - th) * 0.5f : g_ch - m - th;
-        ROLE(R2D_UI, sc_blit(g_job_fs_touch, 256, 192, 0, 0, 256, 192, tx, ty, tw, th, 256, 0, 0, 1));
+        ROLE(file_role, sc_blit(g_job_fs_touch, 256, 192, 0, 0, 256, 192, tx, ty, tw, th, 256, 0, 0, 1));
         g_touch_place = (Placed){tx, ty, ts, 256, 192, touch, 0};
         g_touch_ok = 1;
         int x0, y0, x1, y1;
@@ -1798,15 +1845,17 @@ void single_compose(void) {
             float ls = aw / w; if (ah / h < ls) ls = ah / h; if (ls > ts * 1.15f) ls = ts * 1.15f;
             float lx = side ? m + (aw - w * ls) * 0.5f : (g_cw - w * ls) * 0.5f;
             float ly = side ? (g_ch - h * ls) * 0.46f : m + (ah - h * ls) * 0.5f;
-            if (!g_game_ph) {   /* the frieze's window: a dark wooden frame with a shadow, like the file panels */
-                float f = ls * 4.0f, r = ls * 3.0f;
-                sc_fill(lx - f + ls * 3, ly - f + ls * 4, w * ls + 2 * f, h * ls + 2 * f, 0xFF0A1A08u, 90, r);
-                sc_fill(lx - f, ly - f, w * ls + 2 * f, h * ls + 2 * f, 0xFF4A2A12u, 256, r);
-            }
             int opaque = !g_game_ph && g_hd2d && !g_compare_ds;
             for (int y = y0; opaque && y < y1; y++)
                 for (int x = x0; x < x1; x++) if (g_job_fs_top[y * 256 + x] >> 24 != 255) { opaque = 0; break; }
-            ROLE(R2D_UI, sc_blit(g_job_fs_top, 256, 192, x0, y0, w, h, lx, ly, w * ls, h * ls, 256, 0, 0, !opaque));
+            if (!(!g_game_ph && opaque && sc_frieze_gpu(g_job_fs_top, x0, y0, w, h, lx, ly, w * ls, h * ls, ls))) {
+                if (!g_game_ph) {   /* the frieze's window: a dark wooden frame with a shadow, like the file panels */
+                    float f = ls * 4.0f, r = ls * 3.0f;
+                    sc_fill(lx - f + ls * 3, ly - f + ls * 4, w * ls + 2 * f, h * ls + 2 * f, 0xFF0A1A08u, 90, r);
+                    sc_fill(lx - f, ly - f, w * ls + 2 * f, h * ls + 2 * f, 0xFF4A2A12u, 256, r);
+                }
+                ROLE(R2D_UI, sc_blit(g_job_fs_top, 256, 192, x0, y0, w, h, lx, ly, w * ls, h * ls, 256, 0, 0, !opaque));
+            }
         }
         {   /* the port's settings, from the file screen too: a button in the corner
              * with the key / buttons that open them anywhere */
@@ -1829,6 +1878,7 @@ void single_compose(void) {
         /* FIELD: the 3D view with the HUD; the top screen is the map (or a text box, or nothing) */
         int bx0, by0, bx1, by1;
         int kind = sc_classify_top(top, &bx0, &by0, &bx1, &by1);
+        field_top = kind;
         int halted = gs_msg_halted();
         int made = 0, marking = 0, mark = kind == TOP_PICTURE && assist_mark_scene(&made, &marking);
         static int story_was;
@@ -2042,7 +2092,6 @@ void single_compose(void) {
          * live game view in the column that leaves on the right. */
         g_ctx_name = "map";
         float s = (float)g_ch / 192.0f, mw = 256 * s;
-        float colx = mw, colw = g_cw - mw;
         if (!g_game_ph && game_ui_mode() == 9) {
             /* THE SPIRIT FLUTE: Link playing (the upper screen, with its row of pipes) is the picture; the
              * buttons are the notes (the legend over the picture, single_draw_flute; assist_st.c plays them) */
@@ -2050,17 +2099,14 @@ void single_compose(void) {
              * the pipes at its foot. The upper screen here is engine A's picture, 3D and all, so it is placed as the field
              * is: high resolution and wide. It was the DS's 256 x 192 picture, 4:3 and blocky: playtest) */
             g_ctx_name = "flute";
-            (void)colx; (void)colw; (void)s;
             place_flute(touch);
         } else {
-        sc_backdrop_blur(top, 256, 192, 150);   /* the game, blurred, behind everything */
-        ROLE(R2D_UI, sc_blit(g_job_touch, 256, 192, 0, 0, 256, 192, 0, 0, mw, (float)g_ch, 256, 0, 0, 0));
-        g_touch_place = (Placed){0, 0, s, 256, 192, 1, 0};
-        g_touch_ok = 1;
-        if (colw > g_ch * 0.2f) {
-            float pw = colw - g_ch * 0.05f, ph = pw * 192 / 256;
-            sc_framed(top, 256, 192, 0, 0, 256, 192, colx + (colw - pw) * 0.5f, g_ch * 0.04f, pw, ph, 256);
-        }
+            map_panel(top, mw);
+            int mrole = !g_game_ph && game_ui_mode() == 2 ? R2D_MAP : R2D_UI;
+            if (!sc_map_gpu(g_job_touch, mw, (float)g_ch, mrole))
+                ROLE(mrole, sc_blit(g_job_touch, 256, 192, 0, 0, 256, 192, 0, 0, mw, (float)g_ch, 256, 0, 0, 0));
+            g_touch_place = (Placed){0, 0, s, 256, 192, 1, 0};
+            g_touch_ok = 1;
         }
     } else if (ledger) {
         sc_place_ledger(&shop, ledger_kept);
@@ -2344,16 +2390,21 @@ void single_compose(void) {
     sc_draw_toast();
     g_want_fs = !capture && game_mode() == 3;
     if (!g_want_fs && g_fs_board) { free(g_fs_board); g_fs_board = NULL; }
-    g_want_menu = !capture && (touch == 1 || coll_sw) && game_mode() == 2;
+    int in_map_view = !capture && touch == 1 && !coll_sw && a_has_3d && !g_game_ph && (game_ui_mode() == 2 || game_ui_mode() == 3) && a_2d_coverage() <= 70;
+    g_want_menu = !capture && (touch == 1 || coll_sw) && game_mode() == 2 && !in_map_view;
     {   /* the next frame's needs, from what this one showed */
-        int kind = sc_classify_top(top, &(int){0}, &(int){0}, &(int){0}, &(int){0});
         g_need = 0;
         if (capture) {
             /* stitched / bubble: engine A changes screens every frame, so next frame it
              * is on the other one: its 2D layers there, or the HUD if that is the bottom */
             g_need |= NEED_B2D | (a_top ? NEED_HUD : NEED_A2D);
             g_wide_touch_off = strcmp(g_ctx_name, "dual-3d") != 0;
+        } else if (g_want_fs && !strcmp(g_ctx_name, "fileselect")) {
+            u16 mb; memcpy(&mb, &g_io9[(touch ? 0x400 : 0) + 0x6C], 2);
+            if (mb & 31) g_need |= NEED_TOP | NEED_TOUCH;
+            g_wide_touch_off = 0;
         } else {
+            int kind = field_top >= 0 ? field_top : sc_classify_top(top, &(int){0}, &(int){0}, &(int){0}, &(int){0});
             g_need |= NEED_TOP;
             if (touch == 1) g_need |= NEED_TOUCH | NEED_A2D;             /* menus, map */
             if (!a_has_3d) g_need |= NEED_TOUCH;                         /* 2D-only screens */
