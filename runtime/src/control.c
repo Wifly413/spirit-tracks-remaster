@@ -482,7 +482,7 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
         } else if (!strcmp(cmd, "ui2d")) {   /* ui2d PATH: the HD sprites drawn in the last picture */
             void ui2d_list(FILE *o); void ui2d_dump(FILE *o);
             FILE *f = fopen(a1, "wb");
-            if (f) { ui2d_list(f); fclose(f); }
+            if (f) ui2d_list(f);   /* ui2d_list owns the stream through the following frames */
             char b_[600]; snprintf(b_, sizeof b_, "%s.bin", a1);
             f = fopen(b_, "wb");
             if (f) { ui2d_dump(f); fclose(f); }

@@ -136,27 +136,67 @@ static inline void tt_code_box(u32 code, int *ix0, int *ix1) {
     g_boxc[h].code = code; g_boxc[h].ix0 = a; g_boxc[h].ix1 = c; g_boxc[h].ok = 1;
     *ix0 = a; *ix1 = c;
 }
-static const TtGlyph *tt_glyph(u32 code, float em, int sub) {
+/* The system face is local to the PC. Dialogue keeps the embedded face.
+ * Cache advances in em units so measuring a menu never rasterizes a glyph. */
+static stbtt_fontinfo ui_face;
+static float ui_scale;
+static int ui_init(void) {
+    static int tried;
+    if (tried) return ui_scale > 0;
+    tried = 1;
+#ifdef _WIN32
+    const char *root = getenv("SystemRoot");
+    char path[512];
+    if (!root || snprintf(path, sizeof path, "%s\\Fonts\\seguisb.ttf", root) >= (int)sizeof path) return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    rewind(f);
+    u8 *bytes = n > 1024 && n < 16*1024*1024 ? malloc((size_t)n) : NULL;
+    int ok = bytes && fread(bytes, 1, n, f) == (size_t)n && stbtt_InitFont(&ui_face, bytes, 0);
+    fclose(f);
+    if (!ok) { free(bytes); return 0; }
+    ui_scale = stbtt_ScaleForMappingEmToPixels(&ui_face, 1);
+#endif
+    return ui_scale > 0;
+}
+float tf_ui_advance(u32 c) {
+    static float widths[256];
+    if (!g_text_font || g_game_ph || !ui_init() || c < 32 || c > 0xffff) return 0;
+    if (c < 256 && widths[c]) return widths[c];
+    int glyph = stbtt_FindGlyphIndex(&ui_face, c), adv;
+    if (!glyph) return 0;
+    stbtt_GetGlyphHMetrics(&ui_face, glyph, &adv, NULL);
+    float w = adv * ui_scale * 13.6f;
+    if (c < 256) widths[c] = w;
+    return w;
+}
+static const TtGlyph *tt_glyph(u32 code, float em, int sub, int ui) {
+    u32 key = code | (ui ? 0x80000000u : 0);
+    const stbtt_fontinfo *face = ui ? &ui_face : &g_tt;
     int em4 = (int)lroundf(em * 4);
     u32 h0 = ((code * 2654435761u) ^ ((u32)em4 * 40503u) ^ ((u32)sub * 101u)) & (TT_CACHE - 1);
     /* 8-way set-associative probe in g_ttc[512]: O(1) hit instead of 384-entry linear scan per letter. */
     TtGlyph *old = &g_ttc[h0];
     for (int p = 0; p < 8; p++) {
         TtGlyph *t = &g_ttc[(h0 + p) & (TT_CACHE - 1)];
-        if (t->cov && t->code == code && t->em4 == em4 && t->sub == sub) { t->used = g_frames; return t; }
+        if (t->cov && t->code == key && t->em4 == em4 && t->sub == sub) { t->used = g_frames; return t; }
         if (!t->cov || (old->cov && t->used < old->used)) old = t;
     }
     free(old->cov); memset(old, 0, sizeof *old);
-    float s = g_tt_scale1 * em4 * 0.25f;
+    float s = (ui ? ui_scale : g_tt_scale1) * em4 * 0.25f;
     int x0, y0, x1, y1;
-    stbtt_GetCodepointBitmapBoxSubpixel(&g_tt, (int)code, s, s, sub * 0.25f, 0, &x0, &y0, &x1, &y1);
+    stbtt_GetCodepointBitmapBoxSubpixel(face, (int)code, s, s, sub * 0.25f, 0, &x0, &y0, &x1, &y1);
     int w = x1 - x0, h = y1 - y0;
     if (w <= 0 || h <= 0) { w = h = 0; }
     old->cov = malloc(w * h > 0 ? (size_t)w * h : 1);
-    if (w * h > 0) stbtt_MakeCodepointBitmapSubpixel(&g_tt, old->cov, w, h, w, s, s, sub * 0.25f, 0, (int)code);
-    int ix0, ix1;   /* the letter's outline box, unshifted (centring) */
-    tt_code_box(code, &ix0, &ix1);
-    old->code = code; old->em4 = em4; old->sub = sub; old->w = w; old->h = h; old->x0 = x0; old->y0 = y0;
+    if (old->cov && w * h > 0) stbtt_MakeCodepointBitmapSubpixel(face, old->cov, w, h, w, s, s, sub * 0.25f, 0, (int)code);
+    if (!old->cov) w = h = 0;
+    int ix0 = 0, ix1 = 0;   /* the letter's outline box, unshifted (centring) */
+    if (ui) stbtt_GetCodepointBox(face, code, &ix0, NULL, &ix1, NULL);
+    else tt_code_box(code, &ix0, &ix1);
+    old->code = key; old->em4 = em4; old->sub = sub; old->w = w; old->h = h; old->x0 = x0; old->y0 = y0;
     old->ix0 = ix0 * s; old->ix1 = ix1 * s; old->used = g_frames;
     return old;
 }
@@ -208,16 +248,28 @@ static int match_glyph(const u32 *s, int sw, int cx, int cy, int cw, int ch, con
 int g_tf_fit;
 /* the credits write each line over an older one's canvas: what is left of that isn't in the picture any more */
 static u64 stale_before(u32 canvas) {
-    u64 nw = 0; if (!g_tf_fit) return 0;
+    u64 nw = 0; if (g_tf_fit != 1) return 0;
     for (int i = 0; i < g_ngl; i++) if (g_gl[i].canvas == canvas && g_gl[i].frame > nw) nw = g_gl[i].frame;
     return nw > 30 ? nw - 30 : 0;
+}
+/* The file selector overwrites the placeholder with the save name in
+ * the same frame. Ignore surviving letters on either side of the name. */
+static int line_start(u32 canvas) {
+    if (g_tf_fit != 2) return 0;
+    int first = -1;
+    for (int i = g_ngl - 1; i >= 0; --i) {
+        if (g_gl[i].canvas != canvas) continue;
+        if (first >= 0 && g_gl[i].y == g_gl[first].y && g_gl[i].x >= g_gl[first].x) break;
+        first = i;
+    }
+    return first < 0 ? 0 : first;
 }
 /* where the canvas's letters are in this picture (crop): its offset, or 0 */
 static int locate(const u32 *s, int sw, int cx, int cy, int cw, int ch, u32 canvas, u32 hash, int *ox, int *oy) {
     /* the letters of this canvas, newest first, at most 24 */
-    int idx[24], n = 0;
+    int idx[24], n = 0, start = line_start(canvas);
     u64 nw = stale_before(canvas);
-    for (int i = g_ngl - 1; i >= 0 && n < 24; i--) if (g_gl[i].canvas == canvas && g_gl[i].frame >= nw) idx[n++] = i;
+    for (int i = g_ngl - 1; i >= start && n < 24; i--) if (g_gl[i].canvas == canvas && g_gl[i].frame >= nw) idx[n++] = i;
     if (!n) return 0;
     /* (only this run of letters: an earlier page of a message stays in the list, but it was cleared, so its letters are in no
      * picture; a pause of more than 40 frames before a letter, the player reading, starts a new run) */
@@ -246,7 +298,7 @@ static int locate(const u32 *s, int sw, int cx, int cy, int cw, int ch, u32 canv
             int r = match_glyph(s, sw, cx, cy, cw, ch, &g_gl[idx[k]], &g[k], w->ox, w->oy, &col);
             if (r > 0) good++; else if (r == 0 && !FRESH(k)) bad++;
         }
-        if ((good && good >= bad * (g_tf_fit ? 4 : 2)) || (w->found && !good && !bad)) { w->found = 1; w->frame = g_frames; *ox = w->ox; *oy = w->oy; return 1; }
+        if ((good && good >= bad * (g_tf_fit == 1 ? 4 : 2)) || (w->found && !good && !bad)) { w->found = 1; w->frame = g_frames; *ox = w->ox; *oy = w->oy; return 1; }
     }
     if (w && !w->found && g_frames < w->retry && w->change == chg) return 0;   /* (not here a moment ago, nothing new) */
     /* searched for: the newest letter with ink that the picture must show by now (else the newest), its first full pixel against every pixel of the picture */
@@ -295,7 +347,7 @@ static int locate(const u32 *s, int sw, int cx, int cy, int cw, int ch, u32 canv
                 if (r > 0) good++; else if (r < 0) out++; else if (!FRESH(k)) bad++;
             }
             if (out > good) continue;
-            if (bad * (g_tf_fit ? 4 : 3) > good || good < (ng < 3 ? ng : big && big < 3 ? big : 3)) continue;
+            if (bad * (g_tf_fit == 1 ? 4 : 3) > good || good < (ng < 3 ? ng : big && big < 3 ? big : 3)) continue;
             if (!w) { w = old; }
             *w = (Where){s, canvas, tx, ty, 1, g_frames, 0, chg, 1, g_frames, hash, 0, 0};
             *ox = tx; *oy = ty;
@@ -357,7 +409,7 @@ int tf_prepare(const u32 *s, int sw, int cx, int cy, int cw, int ch, const u32 *
         if (!lok) continue;
         u32 line = 0; int first = np;   /* (its colour) */
         u64 nw = stale_before(cvs[c]);
-        for (int i = 0; i < g_ngl && np < TF_MAX; i++) {
+        for (int i = line_start(cvs[c]); i < g_ngl && np < TF_MAX; i++) {
             const TfGlyph *t = &g_gl[i];
             if (t->canvas != cvs[c] || t->frame < nw || !tf_has_char(t->ch)) continue;
             DsGlyph g; u32 col;
@@ -435,11 +487,15 @@ void tf_draw(u32 *dst, int dw, int dh, int pitch, float k, const TfPlaced *p, in
         /* the DS letter's middle and baseline */
         float mx = (q->pen + q->left + q->gw * 0.5f) * k;
         float by = (q->y + q->base + g_tf_base) * k;
-        float s = g_tt_scale1 * em;
-        int ix0, ix1; tt_code_box(q->ch, &ix0, &ix1);
+        int ui = g_tf_fit && tf_ui_advance(q->ch) > 0;
+        if (ui) em *= 1.05f;
+        float s = (ui ? ui_scale : g_tt_scale1) * em;
+        int ix0 = 0, ix1 = 0;
+        if (ui) stbtt_GetCodepointBox(&ui_face, q->ch, &ix0, NULL, &ix1, NULL);
+        else tt_code_box(q->ch, &ix0, &ix1);
         float gx = mx - (ix0 + ix1) * 0.5f * s;   /* the pen position that centres the letter */
         int px = (int)floorf(gx); int sub = (int)((gx - px) * 4) & 3;
-        const TtGlyph *t = tt_glyph(q->ch, em, sub);
+        const TtGlyph *t = tt_glyph(q->ch, em, sub, ui);
         if (!t->w) continue;
         int x0 = px + t->x0, y0 = (int)lroundf(by) + t->y0;
         u32 c = q->col, crgb = c & 0x00FFFFFFu, cfull = 0xFF000000u | crgb;
@@ -482,7 +538,7 @@ int tf_letter(u32 code, float em, float mx, float by, int *x0, int *y0, int *w, 
     int ix0, ix1; tt_code_box(code, &ix0, &ix1);
     float gx = mx - (ix0 + ix1) * 0.5f * s;
     int px = (int)floorf(gx); int sub = (int)((gx - px) * 4) & 3;
-    const TtGlyph *t = tt_glyph(code, em, sub);
+    const TtGlyph *t = tt_glyph(code, em, sub, 0);
     *x0 = px + t->x0; *y0 = (int)lroundf(by) + t->y0; *w = t->w; *h = t->h; *cov = t->cov;
     return 1;
 }
@@ -491,3 +547,11 @@ void tf_reset(void) { g_ngl = 0; memset(g_where, 0, sizeof g_where); g_tf_change
 /* (after a state load: the place cache's frames are from a later time than the clock now, so "not found, don't look again
  * until frame N" held for minutes and old entries were never evicted; review 2026-12-21. The letters noted stay) */
 void tf_state_loaded(void) { memset(g_where, 0, sizeof g_where); g_tf_change++; }
+
+int tf_ui_letter(u32 c, float px, float x, float y, int *x0, int *y0, int *w, int *h, const u8 **cov) {
+    int left = (int)floorf(x);
+    const TtGlyph *t = tt_glyph(c, px * 13.6f, (int)((x-left)*4) & 3, 1);
+    *x0 = left + t->x0; *y0 = (int)lroundf(y + 12.2f*px) + t->y0;
+    *w = t->w; *h = t->h; *cov = t->cov;
+    return t->cov != NULL;
+}

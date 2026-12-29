@@ -388,7 +388,7 @@ static void art_tile(const MenuPic *p, float x, float y, float w, float h, int k
 }
 /* text with a dark rim, as the game's own labels */
 float sc_text_rim(float x, float y, float px, const char *t, u32 fg, u32 rim, int a) {
-    float o = px * 1.4f; if (o < 1) o = 1;
+    float o = px * 0.82f; if (o < 1) o = 1;
     static const signed char d[8][2] = {{-1,0},{1,0},{0,-1},{0,1},{-1,-1},{1,-1},{-1,1},{1,1}};
     for (int k = 0; k < 8; k++) sc_draw_text(x + d[k][0] * o, y + d[k][1] * o, px, t, rim, a);
     return sc_draw_text(x, y, px, t, fg, a);
@@ -399,7 +399,7 @@ void sc_text_in(float x, float y, float maxw, float h, float px, const char *t, 
     if (tw > maxw && tw > 0) { px *= maxw / tw; tw = sc_text_width(t, px); }
     float tx = centre ? x + (maxw - tw) * 0.5f : x, ty = y + (h - 14 * px) * 0.5f - px * 0.5f;
     if (rim >> 24) {   /* (a thinner rim than text_rim's: these are on the game's own plain pieces) */
-        float o = px * 0.85f; if (o < 1) o = 1;
+        float o = px * 0.55f; if (o < 1) o = 1;
         static const signed char d[8][2] = {{-1,0},{1,0},{0,-1},{0,1},{-1,-1},{1,-1},{-1,1},{1,1}};
         for (int k = 0; k < 8; k++) sc_draw_text(tx + d[k][0] * o, ty + d[k][1] * o, px, t, rim, a);
     }
@@ -450,6 +450,7 @@ static int skin_draw(int w, int h_full, const u32 *backdrop, int bw, int bh, con
     for (int i = 0; i < MA_N; i++) if (!(pc[i] = menuart(i))) return 0;
     const MenuStyle *st = menuart_style();
     float ap = v->appear < 0 ? 0 : v->appear > 1 ? 1 : v->appear;
+    ap = 1 - (1-ap)*(1-ap)*(1-ap);
     int A = (int)(256 * ap);
     /* the design is 640 x 360 units (one unit = one pixel of the game's art at 1280 x 720 / 2); fitted and centred */
     float u = h_full / 360.0f; if (640 * u > w) u = w / 640.0f;
@@ -617,14 +618,14 @@ void single_menu_draw(u32 *buf, int w, int h_full, const u32 *backdrop, int bw, 
     memset(g_menu_larrow, 0, sizeof g_menu_larrow);
     {   static int env = -2; if (env == -2) { const char *e = getenv("PH_MENULOOK"); env = e ? atoi(e) : -1; }   /* (tests: 0 game, 1 plain) */
         if (env >= 0) g_menu_look = env;
-        if (!g_menu_look && !v->peek && menuart_load() && skin_draw(w, h_full, backdrop, bw, bh, v, tab_boxes, row_boxes, close_box)) {
+        if (!g_menu_look && !v->peek && v->preview_mix == 0 && menuart_load() && skin_draw(w, h_full, backdrop, bw, bh, v, tab_boxes, row_boxes, close_box)) {
             g_canvas = sc; g_cw = sw; g_ch = sh; return; } }
     float ap = v->appear < 0 ? 0 : v->appear > 1 ? 1 : v->appear;
+    ap = 1 - (1-ap)*(1-ap)*(1-ap);
     /* PREVIEW (v->peek: the corner map's size is being chosen): the board shrinks to the left
      * and the picture behind it is shown sharp, with the corner map where and as big as it
      * will be (the frontend redraws that picture at each size) */
-    static float pk;
-    { float want = v->peek && backdrop ? 1.0f : 0.0f; pk += (want - pk) * 0.3f; if (fabsf(want - pk) < 0.01f) pk = want; }
+    float pk = backdrop ? v->preview_mix : 0;
     float mh = sc_mini_h(), mw = mh * 244 / 170, mx = sc_mini_x(mw), my = sc_mini_top(), t = h_full * 0.004f;
     /* the board's scale while previewing: 85%, smaller (to 70%) when the map leaves less room; it goes to
      * the side away from the map (the right on Spirit Tracks' train, where the map sits on the left) */

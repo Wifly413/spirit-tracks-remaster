@@ -39,7 +39,7 @@ static const char *k_quad_fs =
      * different phases of horizontal and vertical edges without history. */
     "  if (u_mode == 4) {\n"
     "    vec2 x = dFdx(v_uv), y = dFdy(v_uv);\n"
-    "    vec2 a = (3.0*x+y)*0.125, b = (3.0*y-x)*0.125;\n"
+    "    vec2 a = (3.0*x+y)*0.165, b = (3.0*y-x)*0.165;\n"
     "    vec4 s = texture(u_tex,v_uv+a) + texture(u_tex,v_uv-a) + texture(u_tex,v_uv+b) + texture(u_tex,v_uv-b);\n"
     "    o = vec4(s.rgb*0.25, 1.0); return;\n"
     "  }\n"
@@ -350,7 +350,7 @@ static void quad(GLuint tex, int tw, int th, float sx, float sy, float sw, float
     qBindTexture(GL_TEXTURE_2D, tex);
     int camera = !g_game_ph && !g_compare_ds && tex == g_ctex && !blend && dw > 0 && dh > 0;
     int reduce = (smooth || camera) && tex == g_ctex && dw > 0 && dh > 0 && sw >= 1.8f * dw && sh >= 1.8f * dh;
-    int resolve = camera && !reduce && sw >= 0.75f * dw && sh >= 0.75f * dh;
+    int resolve = camera && !reduce;
     if (resolve) smooth = 1;
     if (reduce) {
         /* A high-resolution camera in a small panel needs a footprint

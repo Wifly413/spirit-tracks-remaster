@@ -112,7 +112,7 @@ int interp3d_draw_slot(int slot);
 typedef struct {
     GLint propia, junta, lado, borde, rect2, corta, size, pass, mode, alpha, polyid, fmt, wrap, disp,
            aref, wbuf, zbias, nofog, S, nedge, tsize, rsize, toon, edge, yr, smooth, hard, strect, raya, lm, sun,
-           smap, sdark, stex, sbias, sreach, glowlo, glowon, filt, mat, mar, maru, marv, marc, fx, out,
+           smap, sdark, stex, sbias, sreach, glowlo, glowon, filt, mat, mar, sealevel, maru, marv, marc, fx, out,
            time, wm, eye, sunw, agua, brotes, suelo, ms, tint, tm;
 } PolyUniforms;
 extern PolyUniforms g_poly_uniforms;

@@ -571,7 +571,12 @@ static void exec_cmd(u8 cmd, const u32 *p) {
         g_render_param = g_swap_param;
         g_cur ^= 1;
         g_npolys[g_cur] = 0; g_nverts[g_cur] = 0;
-        { void gl3d_offview_begin(int list); gl3d_offview_begin(g_cur); }
+        {
+            void gl3d_offview_begin(int list, float sx, float sy, float cy);
+            float cy = g_3d_union && g_list_half[g_cur ^ 1] == 0 ? -g_3d_view_cy : g_3d_view_cy;
+            float zoom = (s32)(4096.0f / g_3d_zoom) / 4096.0f;
+            gl3d_offview_begin(g_cur, zoom / g_3d_view_sx, zoom / g_3d_view_sy, cy / g_3d_view_sy);
+        }
         if (g_3d_union) g_clip_dirty = 1;   /* (the next list may be the other half) */
         g_list_ext[g_cur] = wide3d_ext();
         break;
@@ -1502,6 +1507,8 @@ static void union_add_top(const Poly *B, int nb, const Poly *T, int nt, const Po
         while (keys[j] && keys[j] != T[i].key) j = (j + 1) & (HS - 1);
         if (keys[j]) continue;
         Poly *q = &g_mapped[nm++]; *q = T[i];
+        /* The shadow pass and interpolation use the unclipped corners. */
+        for (int k = 0; k < q->nin; k++) map_vtx(&T[i].in[k], &T[i], &q->in[k]);
         q->ymin = 1e9f; q->ymax = -1e9f;
         for (int k = 0; k < q->nv; k++) {
             map_vtx(&T[i].v[k], &T[i], &q->v[k]);

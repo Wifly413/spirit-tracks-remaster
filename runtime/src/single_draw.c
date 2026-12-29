@@ -150,6 +150,12 @@ typedef struct {
     float dx, dy, dw, dh, sy, radius; int alpha, circle, srcalpha, nearest, x0, x1, y0, y1;
     const int *ca, *cb, *ct;
 } BlitJob;
+/* Composite before filtering so a clear pixel never bleeds black into
+ * the outline of a moving panel or letter. */
+static inline u32 over_panel(u32 bg, u32 fg) {
+    unsigned a = fg >> 24;
+    return a == 255 ? fg : a ? mix(bg, fg | 0xff000000u, a + 1) : bg;
+}
 static void blit_rows(const BlitJob *J, int ya, int yb) {
     const u32 *src = J->src; int sw = J->sw, cx = J->cx, cy = J->cy, cw = J->cw, ch = J->ch;
     float dx = J->dx, dy = J->dy, dw = J->dw, dh = J->dh, sy = J->sy, radius = J->radius;
@@ -185,8 +191,23 @@ static void blit_rows(const BlitJob *J, int ya, int yb) {
             ay = iy < 0 ? 0 : iy >= ch ? ch - 1 : iy;
             by = iy + 1 >= ch ? ch - 1 : iy + 1 < 0 ? 0 : iy + 1;
         }
-        if (srcalpha) { if (ty >= 128) ay = by; ty = 0; }
+        if (srcalpha == 1) { if (ty >= 128) ay = by; ty = 0; }
         const u32 *r0 = &src[(cy + ay) * sw + cx], *r1 = &src[(cy + by) * sw + cx];
+        if (srcalpha == 2) {
+            u32 *row = &g_canvas[y * g_cw];
+            for (int x = x0; x < x1; x++) {
+                int l = ca[x], r = cb[x], t = ct[x];
+                u32 a = r0[l], b = r0[r], c = r1[l], d = r1[r];
+                if (!((a | b | c | d) >> 24)) continue;
+                if ((a & b & c & d) >> 24 != 255) {
+                    u32 bg = row[x];
+                    a = over_panel(bg,a); b = over_panel(bg,b);
+                    c = over_panel(bg,c); d = over_panel(bg,d);
+                }
+                row[x] = lerp_px(lerp_px(a,b,t), lerp_px(c,d,t), ty);
+            }
+            continue;
+        }
         if (srcalpha) {   /* rows with nothing to draw are common (HUD, logos) */
             if (r0 != last_row) {
                 last_row = r0; last_any = 0;
@@ -696,6 +717,9 @@ void sc_blit(const u32 *src, int sw, int sh, int cx, int cy, int cw, int ch,
     sc_touched(x0, y0, x1, y1);
     float sx = cw / dw, sy = ch / dh;
     int nearest = fabsf(dw / cw - roundf(dw / cw)) < 0.01f && dw >= cw;
+    if (srcalpha && !nearest && !circle && radius == 0 && alpha == 256 &&
+        g_hd2d && !g_compare_ds && !g_game_ph && (g_blit_role == R2D_UI || g_blit_role == R2D_FILE_FADE))
+        srcalpha = 2;
     /* source columns (and bilinear weights) per canvas column, computed once */
     static int ca[4096], cb[4096], ct[4096];
     for (int x = x0; x < x1; x++) {
@@ -709,7 +733,7 @@ void sc_blit(const u32 *src, int sw, int sh, int cx, int cy, int cw, int ch,
             ca[x] = ix < 0 ? 0 : ix >= cw ? cw - 1 : ix;
             cb[x] = ix + 1 >= cw ? cw - 1 : ix + 1 < 0 ? 0 : ix + 1;
         }
-        if (srcalpha) { if (ct[x] >= 128) ca[x] = cb[x]; ct[x] = 0; }   /* transparent texels: nearest, no colour bleeding */
+        if (srcalpha == 1) { if (ct[x] >= 128) ca[x] = cb[x]; ct[x] = 0; }   /* transparent texels: nearest, no colour bleeding */
     }
     BlitJob J = {src, sw, cx, cy, cw, ch, dx, dy, dw, dh, sy, radius, alpha, circle, srcalpha, nearest, x0, x1, y0, y1, ca, cb, ct};
     /* Bilinear HUD panels with rounded corners (notably the moving
@@ -965,11 +989,13 @@ float sc_draw_text(float x, float y, float px, const char *s, u32 color, int alp
     float pen = x;
     while (*s) {
         u32 c = font_next(&s);
-        if (!font_glyph(c, &g)) { pen += 6 * px; continue; }
-        float gx = pen + g.left * px;
+        float adv = !g_compare_ds ? tf_ui_advance(c) : 0;
+        if (adv && c == 32) { pen += adv * px; continue; }
+        if (!adv && !font_glyph(c, &g)) { pen += 6 * px; continue; }
+        float gx = adv ? pen : pen + g.left * px;
         if (g_text_font && c > 0x20) {   /* the text font: the new font's letter in the game font's place */
             int X0, Y0, w, h; const u8 *cv;
-            if (tf_letter(c, g_tf_em * px, gx + g.width * px * 0.5f, y + (12.8f + g_tf_base) * px, &X0, &Y0, &w, &h, &cv)) {
+            if (adv ? tf_ui_letter(c, px, pen, y, &X0, &Y0, &w, &h, &cv) : tf_letter(c, g_tf_em * px, gx + g.width * px * 0.5f, y + (12.8f + g_tf_base) * px, &X0, &Y0, &w, &h, &cv)) {
                 if (w > 0) sc_touched(X0, Y0, X0 + w, Y0 + h);
                 for (int j = 0; j < h; j++) {
                     int yy = Y0 + j; if (yy < 0 || yy >= g_ch) continue;
@@ -980,10 +1006,11 @@ float sc_draw_text(float x, float y, float px, const char *s, u32 color, int alp
                         if (a > 0) row[xx] = mix(row[xx], color | 0xFF000000u, a > 256 ? 256 : a);
                     }
                 }
-                pen += g.adv * px;
+                pen += (adv ? adv : g.adv) * px;
                 continue;
             }
         }
+        if (adv && !font_glyph(c, &g)) { pen += adv * px; continue; }
         const GMask *m = sc_glyph_mask(c, &g, px, gx, y);
         if (m) {
             int X0 = (int)floorf(gx), Y0 = (int)floorf(y);
@@ -1002,7 +1029,17 @@ float sc_draw_text(float x, float y, float px, const char *s, u32 color, int alp
     }
     return pen - x;
 }
-float sc_text_width(const char *s, float px) { return font_text_width(tr(s)) * sc_snap_px(px); }
+float sc_text_width(const char *s, float px) {
+    s = tr(s); px = sc_snap_px(px);
+    if (g_compare_ds || !tf_ui_advance(32)) return font_text_width(s) * px;
+    float w = 0;
+    while (*s) {
+        u32 c = font_next(&s); float adv = tf_ui_advance(c);
+        FontGlyph g;
+        w += adv ? adv : font_glyph(c, &g) ? g.adv : 6;
+    }
+    return w * px;
+}
 
 /* a controller button as bound (padbind.c): a face button is a coloured circle, any
  * other a dark rounded cap with its name; returns the width (drawn when draw) */

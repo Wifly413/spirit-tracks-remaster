@@ -173,7 +173,9 @@ static const char *k_poly_fs =
     "  if (any(lessThan(l, vec3(0.0))) || any(greaterThan(l, vec3(1.0)))) return 1.0;\n"
     "  float s = 0.0, lz = l.z - u_sbias;\n"
     "  for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) s += texture(u_smap, vec3(l.xy + vec2(i, j) * u_stex, lz));\n"
-    "  float fade = u_sun == 2 ? smoothstep(0.75 * u_sreach, u_sreach, v_pp.z) : 0.0;\n"
+    "  float fade = u_sun == 2 ? smoothstep(0.62 * u_sreach, u_sreach, v_pp.z) : 0.0;\n"
+    "  vec2 edgeDist = min(l.xy, 1.0 - l.xy);\n"
+    "  if (u_sun == 2) fade = max(fade, 1.0 - smoothstep(2.5*u_stex, 0.025, min(edgeDist.x, edgeDist.y)));\n"
     "  return mix(s / 25.0, 1.0, fade);\n"
     "}\n"
     "int wrap(int c, int n, bool rep, bool mir) {\n"
@@ -183,7 +185,7 @@ static const char *k_poly_fs =
     "  if (mir && c >= n) c = 2 * n - 1 - c;\n"
     "  return c;\n"
     "}\n"
-    "uniform int u_mat, u_fx, u_out; uniform float u_time; uniform vec4 u_wm[3]; uniform vec3 u_eye, u_sunw; uniform sampler2D u_agua, u_brotes, u_suelo, u_mar; uniform vec3 u_maru, u_marv; uniform vec4 u_marc;\n"
+    "uniform int u_mat, u_fx, u_out; uniform float u_time; uniform vec4 u_wm[3]; uniform vec3 u_eye, u_sunw; uniform sampler2D u_agua, u_brotes, u_suelo, u_mar; uniform vec3 u_maru, u_marv; uniform vec4 u_marc; uniform float u_sealevel;\n"
     "uint hash2(ivec2 p) { uint h = uint(p.x) * 374761393u + uint(p.y) * 668265263u; h = (h ^ (h >> 13)) * 1274126177u; return h ^ (h >> 16); }\n"
     "float rnd(ivec2 p) { return float(hash2(p) & 0xFFFFu) / 65535.0; }\n"
     "float vn(vec2 p) { ivec2 i = ivec2(floor(p)); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(rnd(i), rnd(i + ivec2(1, 0)), f.x), mix(rnd(i + ivec2(0, 1)), rnd(i + ivec2(1, 1)), f.x), f.y); }\n"
@@ -244,6 +246,12 @@ static const char *k_poly_fs =
     "  return min(col, vec3(1.0));\n"
     "}\n"
     /* the sea under the rails keeps the game's own picture (its cells are some seven units wide there, a dozen times the net used on foot): only the swell, the glints and the sky's reflection are added */
+    /* Integrate moving water lines over a small screen-space footprint.
+     * Sample both the deep tile and its projection beneath the surf alike. */
+    "vec4 sea_sample(sampler2D tex, vec2 uv, vec2 dx, vec2 dy) {\n"
+    "  vec2 a = 2.0 * dx + 0.85 * dy, b = 2.0 * dy - 0.85 * dx;\n"
+    "  return 0.2 * (textureGrad(tex, uv, dx, dy) + textureGrad(tex, uv+a, dx, dy) + textureGrad(tex, uv-a, dx, dy) + textureGrad(tex, uv+b, dx, dy) + textureGrad(tex, uv-b, dx, dy));\n"
+    "}\n"
     "vec3 mar_tren(vec3 c, vec3 w, float dist, vec2 gx, vec2 gy) {\n"
     "  float k = esc() / 3.4, t = u_time; w *= k; gx *= k; gy *= k; dist *= k; vec2 f = w.xz * 1.06, fx = gx * 1.06, fy = gy * 1.06; float cerca = 1.0 - smoothstep(6.0, 30.0, dist), linea = u_out == 2 ? smoothstep(0.30, 0.65, c.r) : smoothstep(0.55, 0.72, c.r);\n"
     "  vec2 n = textureGrad(u_agua, f * 0.6 + vec2(0.021, 0.013) * t, fx * 0.6, fy * 0.6).ba + textureGrad(u_agua, f.yx * 1.3 - vec2(0.031, 0.017) * t, fx.yx * 1.3, fy.yx * 1.3).ba - 1.0;\n"
@@ -313,7 +321,11 @@ static const char *k_poly_fs =
     "        vec2 c = mix(clamp(uv, lo, max(lo, hi)), (a + b) * 0.5, lessThan(hi, lo));\n"
     "        entera = any(whole); dentro = c; if (u_corta == 0) uv = mix(c, uv, whole); else uv = c;\n"
     "      }\n"
-    "      tx = textureGrad(u_tex, uv, dx, dy);\n"
+    "      if (u_mat == 2 && rx && ry && (u_fx & 1) != 0) {\n"
+    "        float footprint = max(length(dx * vec2(R)), length(dy * vec2(R)));\n"
+    "        float bias = 1.0 + 0.65 * smoothstep(2.0, 12.0, footprint); dx *= bias; dy *= bias;\n"
+    "      }\n"
+    "      tx = u_mat == 2 && rx && ry && u_out != 2 && (u_fx & 1) != 0 ? sea_sample(u_tex, uv, dx, dy) : textureGrad(u_tex, uv, dx, dy);\n"
     "      if (need_col && u_mat == 1 && (u_fx & 1) != 0 && rx && ry) {\n"   /* (a meadow's tile: patches of it moved aside, so its repeating isn't seen) */
     "        wp = world(); has_wp = true;\n"
     "        vec2 w = wp.xz * esc(); float q = smoothstep(0.38, 0.62, vn(w * 0.83 + 3.0) * 0.75 + vn(w * 2.7) * 0.25);\n"
@@ -383,15 +395,31 @@ static const char *k_poly_fs =
     "      if ((u_fx & 4) != 0 && (u_mat == 4 || u_mat == 8 || u_mat >= 10)) col = relieve(col, wp, wn, wd, gx.xz, gy.xz, u_mat == 8 || u_mat == 11, (u_mat == 10 ? 1.0 - smoothstep(-0.01, 0.07, col.g - col.r) : u_mat == 11 ? smoothstep(0.50, 0.72, min(col.r, min(col.g, col.b))) : 1.0) * (u_out == 2 ? 1.0 : 0.55));\n"
     "      if (u_mat == 1 || u_mat == 3 || u_mat == 10) col = pradera(col, wp, wn, wd, gx.xz, gy.xz);\n"
     "      else if (u_mat == 2 || u_mat == 7) {\n"
-    "        if (u_mat == 7 && u_marc.a > 0.0) { mat2 m = mat2(u_maru.x, u_marv.x, u_maru.y, u_marv.y);\n"   /* (the surf: the net of the sea it borders goes on under its foam, same picture, same place) */
-    "          vec3 r = textureGrad(u_mar, m * wp.xz + vec2(u_maru.z, u_marv.z), m * gx.xz, m * gy.xz).rgb * u_marc.rgb;\n"
-    "          col = mix(col, r, u_marc.a * (1.0 + 0.4 * smoothstep(0.30, 0.70, r.r)) * (1.0 - smoothstep(0.45, 0.80, col.r))); }\n"
-    "        else if (u_mat == 2 && u_out != 2 && u_alpha < 31) fa *= 1.0 + 0.4 * smoothstep(0.30, 0.70, col.r);\n"   /* (the net drawn over the villages' sea: its lines a little clearer than its cells) */
-    "        vec3 espuma = col; vec2 wuv = v_st / 16.0 / vec2(u_tsize); if (abs(wn.y) > 0.6) wuv = wp.xz * esc() / 3.2;\n"   /* (level water: one sheet, whatever pieces it is made of) */
-    "        col = abs(wn.y) > 0.6 ? mar_tren(espuma, wp, wd, gx.xz, gy.xz) : mar(clamp(v_col / 31.0, 0.0, 1.0), wp, wd, wuv, abs(wn.y) > 0.6 ? gx.xz * esc() / 3.2 : dFdx(wuv), abs(wn.y) > 0.6 ? gy.xz * esc() / 3.2 : dFdy(wuv));\n"
+    /* The foam and the shallow gradient sit above the sea. Project the
+     * view ray to the actual water plane before sampling the moving net.
+     * Composite once per surface instead of clipping the net at the sand. */
+    "        if (u_marc.a > 0.0 && u_out != 2 && u_alpha == 31 && abs(wn.y) > 0.6) {\n"
+    "          mat2 m = mat2(u_maru.x, u_marv.x, u_maru.y, u_marv.y);\n"
+    "          vec3 ray = wp - u_eye; float h = min(ray.y, -0.001), k = (u_sealevel - u_eye.y) / h;\n"
+    "          vec2 uv = m * (u_eye.xz + ray.xz * k) + vec2(u_maru.z, u_marv.z);\n"
+    "          vec2 dx = m * (gx.xz - ray.xz * (gx.y / h)) * k, dy = m * (gy.xz - ray.xz * (gy.y / h)) * k;\n"
+    "          vec3 r = sea_sample(u_mar, uv, dx, dy).rgb * u_marc.rgb;\n"
+    "          float foam = u_mat == 7 ? smoothstep(0.45, 0.80, col.r) : 0.0;\n"
+    "          col = mix(col, r, u_marc.a * (1.0 + 0.4 * smoothstep(0.30, 0.70, r.r)) * (1.0 - foam)); }\n"
+    "        else if (u_mat == 2 && u_out != 2 && u_alpha < 31) fa *= 1.0 + 0.4 * smoothstep(0.30, 0.70, col.r);\n"
+    "        vec3 espuma = col; vec2 wuv = v_st / 16.0 / vec2(u_tsize);\n"
+    "        vec2 wx = dFdx(wuv), wy = dFdy(wuv); float level = smoothstep(0.45, 0.75, abs(wn.y));\n"
+    "        if (level > 0.0) col = mar_tren(espuma, wp, wd, gx.xz, gy.xz);\n"
+    "        if (level < 1.0) col = mix(mar(clamp(v_col / 31.0, 0.0, 1.0), wp, wd, wuv, wx, wy), col, level);\n"
     "        if (u_mat == 7) col = mix(col, espuma, smoothstep(0.42, 0.72, espuma.r)); }\n"   /* (the surf: its blue is this same water) */
     "    }\n"
     "  }\n"
+    "  if (u_mat == 2 && (u_wrap & 3) == 3 && u_alpha < 31 && u_zbias != 0 && (u_fx & 1) != 0 && u_out != 2 && u_marc.a > 0.0) discard;\n"
+    /* The shallow strip slopes through the sand. Keep a continuous blue
+     * body beneath the foam while preserving the dry and deep ends. */
+    "  if (u_mat == 7 && u_alpha == 31 && u_marc.a > 0.0 && (u_fx & 1) != 0 && u_out != 2) {\n"
+    "    float blue = smoothstep(0.10, 0.38, v_st.y / (16.0 * float(u_tsize.y)));\n"
+    "    fa = mix(fa, 30.0, blue * smoothstep(3.0, 23.0, fa)); }\n"
     "  if (ca == 0) discard;\n"
     "  if ((u_disp & 4) != 0 && ca <= u_aref) discard;\n"
     "  if (u_pass == 0 || u_pass == 8 ? ca < 31 : ca == 31) discard;\n"
@@ -405,13 +433,13 @@ static const char *k_poly_fs =
     "  int iz = clamp(int(max(dz, 0.0)) + u_zbias, 0, 0xFFFFFF);\n"
     "  gl_FragDepth = float(iz) / 16777216.0;\n"
     "  vec3 c = col;\n"
-    "  if (u_sun == 2 && (u_pass == 0 || u_pass == 8)) {\n"
+    "  if (u_sun == 2 && u_mat != 6 && (u_pass == 0 || u_pass == 8)) {\n"
     "    float luz = u_mat == 9 ? 1.0 : sunlit();\n"   /* (9: the glow of a doorway, light itself: only its solid middle would take the shadow, with a ragged edge) */
     "    if ((u_fx & 2) != 0 && u_mat != 6 && u_mat != 9) {\n"
     "      if (u_out > 0) { float nb = vn(wp.xz * 0.045 + vec2(0.035, 0.018) * u_time) * 0.62 + vn(wp.xz * 0.12 + vec2(0.06, 0.02) * u_time + 9.0) * 0.38;\n"
     "        luz = min(luz, 1.0 - 0.48 * smoothstep(0.56, 0.76, nb) * (1.0 - smoothstep(90.0, 160.0, wd))); }\n"
     "      float ns = dot(wn, u_sunw), pared = u_mat == 5 ? 0.0 : 1.0 - smoothstep(0.35, 0.7, abs(wn.y));\n"
-    "      if (u_mat == 1 || u_mat == 3 || u_mat == 4 || u_mat == 10) luz = mix(1.0, luz, smoothstep(0.05, 0.35, ns));\n"   /* (a bank turned away from the sun: its own shadow's edge is ragged, and the game's picture is already darker there) */
+    "      if (u_mat == 1 || u_mat == 3 || u_mat == 4 || u_mat == 8 || u_mat == 10 || u_mat == 11) luz = mix(1.0, luz, smoothstep(0.05, 0.35, ns));\n"   /* (a bank turned away from the sun: its own shadow's edge is ragged, and the game's picture is already darker there) */
     "      float cara = u_mat == 5 || u_mat == 2 || u_mat == 7 ? 1.0 : mix(0.84, 1.0, smoothstep(-0.35, 0.55, ns));\n"
     "      c *= mix(mix(u_mat == 5 ? vec3(0.78, 0.73, 0.76) : vec3(0.60, 0.69, 0.82), vec3(0.83, 0.82, 0.81), pared), vec3(1.045, 1.015, 0.965) * cara, luz);\n"
     "    } else {\n"
@@ -621,7 +649,7 @@ have_context:
 #define L(f) g_poly_uniforms.f = qGetUniformLocation(g_prog, "u_" #f);
     L(size) L(pass) L(mode) L(alpha) L(polyid) L(fmt) L(wrap) L(disp) L(aref) L(wbuf) L(zbias) L(nofog) L(S) L(nedge)
     L(tsize) L(rsize) L(toon) L(edge) L(yr) L(smooth) L(hard) L(strect) L(raya) L(lm) L(sun) L(smap) L(sdark) L(stex) L(sbias) L(sreach) L(glowlo) L(glowon) L(filt)
-    L(mat) L(mar) L(maru) L(marv) L(marc) L(fx) L(out) L(time) L(wm) L(eye) L(sunw) L(agua) L(brotes) L(suelo) L(ms) L(tint) L(tm) L(propia) L(junta) L(lado) L(borde) L(rect2) L(corta)
+    L(mat) L(mar) L(sealevel) L(maru) L(marv) L(marc) L(fx) L(out) L(time) L(wm) L(eye) L(sunw) L(agua) L(brotes) L(suelo) L(ms) L(tint) L(tm) L(propia) L(junta) L(lado) L(borde) L(rect2) L(corta)
 #undef L
 #define L(f) SH.f = qGetUniformLocation(g_sprog, "u_" #f);
     L(lm) L(mode) L(fmt) L(wrap) L(light) L(tsize) L(rsize)
@@ -1162,6 +1190,10 @@ static CTex *texture(const Poly *p, const GlFrame *f) {
             int ds_w = 8 << ((p->tex >> 20) & 7), ds_h = 8 << ((p->tex >> 23) & 7);
             for (int k = 8; w >= ds_w*k && hh >= ds_h*k; k *= 2) last_mip++;
         }
+        /* Ocean tiles repeat all the way to the horizon. Keep the full
+         * mip chain there, without mixing neighbouring atlas regions. */
+        if (c->big && repl && repl->mat == MAT_WATER && ((p->tex >> 16) & 3) == 3)
+            for (int dim = w > hh ? w : hh; (dim >> last_mip) > 1; ) last_mip++;
         tex_send(c, d, w, hh, last_mip, repl ? (int)(repl->base ? repl->base->opaque : repl->opaque) : -1);
         if (repl) { g_up_hd_count++; g_up_hd_bytes += c->bytes; }
         c->hash = h;
@@ -1472,6 +1504,9 @@ static inline void calc_strect_raya(const Poly *p, const CTex *t, int can_drop_w
     int one = FDIV(s0, TW) == FDIV(s1 - 1, TW) && FDIV(t0, TH) == FDIV(t1 - 1, TH) && s1 > s0 && t1 > t0;
     int row = !one && t->big && p->repl && p->repl->mat == MAT_SKY && (p->tex >> 16 & 1) && t1 > t0 && FDIV(t0, TH) == FDIV(t1 - 1, TH);
     #undef FDIV
+    /* Scrolling ocean UVs move through tile boundaries. Never switch
+     * between atlas clamping and repeat based on the animation phase. */
+    if (whole && p->repl && p->repl->mat == MAT_WATER && ((p->tex >> 16) & 3) == 3) one = 0;
     if (row) { s0 = 0; s1 = TW; }
     if (can_drop_whole && one && t->big && t->opaque && (p->tex & (1u << 16)) && (p->tex & (1u << 17))
         && (s0 % TW) == 0 && (s1 % TW) == 0 && (t0 % TH) == 0 && (t1 % TH) == 0) {
@@ -1775,6 +1810,13 @@ static void pack_worker(void *ctx, int k, int nw) {
         }
     }
 }
+/* A room in the dark: the game covers it all in a black fog, and each light is one of the DS's shadow
+ * volumes, which takes the fog away inside it. With the sun's shadows those volumes are left out, and the lights went with them. */
+static int dark_room(const Poly *const *order, int n, const GlFrame *f) {
+    if (!(f->disp3d & 0x80)) return 0;
+    for (int i = 0; i < n; i++) { u32 a = order[i]->attr; if (((a >> 4) & 3) == 3 && ((a >> 24) & 63) && !(a & 0x8000)) return 1; }
+    return 0;
+}
 static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
     static int env = -1; if (env < 0) { const char *e = getenv("PH_GL3D"); env = e ? atoi(e) : 1; }   /* PH_GL3D=0: software */
     { static int tfe = -1; if (tfe < 0) { const char *e = getenv("PH_TEXFILTER"); tfe = e ? atoi(e) : 0; if (e) g_tex_filter = tfe; } }   /* (tests: a texture filter without the menu) */
@@ -1790,7 +1832,6 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
     int S = f->S, W = 256 + 2 * f->ext, PW = W * S, PH = 192 * S;
     u32 disp = f->disp3d;
     if (!targets(PW, PH, S)) goto out_fail;
-    if (f->slot < 2) gl3d_list_camera(&g_scene_cam[f->slot]);
     g_pictures++;
     g_up_hd_count = 0; g_up_hd_bytes = 0; g_up_budget_end = t_start + 0.004;
     prepare_hashes(order, n, f);
@@ -2026,7 +2067,9 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
     qBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nvtx * 12 * 4, g_evtx, GL_STREAM_DRAW);
     g_evbo_cap = nvtx;
     qBindBuffer(GL_ARRAY_BUFFER, g_vbo);
-    int sun = !g_compare_ds && f->ext <= 96 && g_sun_shadows && gl3d_sun(order, n, f, nvtx);
+    int dark = !g_game_ph && !g_compare_ds && dark_room(order, n, f);
+    int sun = !dark && !g_compare_ds && g_sun_shadows &&
+              (f->ext <= 96 || (!g_game_ph && g_scene_cam[f->slot].ok)) && gl3d_sun(order, n, f, nvtx);
     /* A successful shadow pass already uploaded the shared vertices. */
     if (!sun) qBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nvtx * VTXF * 4, g_vtx, GL_STREAM_DRAW);
     qBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_ibo);
@@ -2188,7 +2231,7 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
             for (int k = 1; k < k_tr; k++) draw_cnt += g_count[g_draw_ord[oi + k]];
         }
         int perspective = g_opcache[i].persp;
-        int see = alpha != 31 || fmt == 1 || fmt == 6;
+        int see = g_game_ph ? (alpha != 31 || fmt == 1 || fmt == 6) : can_trans;
         int sun_v = sun && perspective && (sun_all || !see) ? (g_game_ph ? 1 : 2) : 0;
         int mat = g_opcache[i].mat;
         int fx_v = perspective && mat != MAT_SKY ? fx : 0;
@@ -2204,7 +2247,7 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
             picture_vtx(p, t, fmt);
             { int cut = g_opcache[i].cut; if (cut != g_corta) { g_corta = cut; qUniform1i(g_poly_uniforms.corta, cut); } }
         }
-        /* the polygon's edges (edge marking), inside positive, in DS pixels — only read in D_OPAQUE (alpha == 31, not shadow mask) */
+        /* the polygon's edges (edge marking), inside positive, in DS pixels â€” only read in D_OPAQUE (alpha == 31, not shadow mask) */
         if (need_edge && alpha == 31 && !is_mask) {
             if (g_is_tri[i]) {
                 u1(K_NEDGE, g_poly_uniforms.nedge, -1);
@@ -2352,7 +2395,9 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
         qActiveTexture(GL_TEXTURE3); qBindTexture(GL_TEXTURE_2D, ao); qActiveTexture(GL_TEXTURE0);
         qUniform1i(P.wb, wbuf); qUniform4f(P.lens, g_scene_cam[f->slot].p[0], g_scene_cam[f->slot].p[5], g_scene_cam[f->slot].p[10], g_scene_cam[f->slot].p[14]); qUniform2f(P.ldir, rim[0], rim[1]);
     }
-    qUniform1i(P.ns, g_ns); qUniform1i(P.fino, !g_compare_ds); qUniform1i(P.S, S); qUniform1i(P.disp, (int)disp); qUniform1i(P.cid, cid);
+    /* In pitch-black fog the soft outline disappears with the surface.
+     * Keep the original edge resolve, which blends the neighbour after fog. */
+    qUniform1i(P.ns, g_ns); qUniform1i(P.fino, !g_compare_ds && !dark); qUniform1i(P.S, S); qUniform1i(P.disp, (int)disp); qUniform1i(P.cid, cid);
     qUniform2i(P.dim, PW, PH);
     {
         static u8 last_ec[16]; static int ec_init;
@@ -2605,6 +2650,8 @@ int gl3d_render_now(const Poly *const *order, int n, const GlFrame *f) {
     return 2;
 }
 int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
+    /* Capture at submission. Deferred draws restore their own camera in interp3d_draw_slot. */
+    if (f->slot < 2) gl3d_list_camera(&g_scene_cam[f->slot]);
     /* When 60+ fps interpolation is active, slot 2 is rendered and displayed on
      * every frame; eagerly drawing slot 0/1 to GPU wastes ~33% of all 3D work.
      * Defer slot 0/1 until an actual consumer (scene cut, pause, readback) asks
@@ -2613,7 +2660,6 @@ int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
     if (f->slot < 2 && !f->readback && g_frame_rate && !g_compare_ds && glshow_active() &&
         g_state == 1 && !g_3d_union && g_3d_skip_parity < 0 && f->ext <= 96 && n > 0) {
         int slot = f->slot & 1;
-        gl3d_list_camera(&g_scene_cam[slot]);
         int S = f->S, W = 256 + 2 * f->ext;
         g_opic[slot] = (GlPicture){ W * S, 192 * S, S, f->ext, g_frames };
         g_deferred[slot] = 1;

@@ -29,9 +29,9 @@ SS = 4  # oversampling factor over 4x HD (total 16x DS resolution)
 SCALE = 4 * SS  # 16 subpixels per DS pixel
 
 _FONT_CANDIDATES = [
+    "C:/Windows/Fonts/segoeuib.ttf",
     "C:/Windows/Fonts/arialbd.ttf",
     "C:/Windows/Fonts/trebucbd.ttf",
-    "C:/Windows/Fonts/segoeuib.ttf",
     "C:/Windows/Fonts/tahomabd.ttf",
 ]
 
@@ -206,7 +206,12 @@ def render_text_sdf(
     bbox = tmp.getbbox()
     if bbox is None:
         return np.full((h * ss, w * ss), 100.0, dtype=np.float32)
-    crop = tmp.crop(bbox).resize((bw, bh), Image.Resampling.LANCZOS)
+    # Keep counters open. Fit long words to the width without pulling
+    # their strokes vertically to fill the entire sprite.
+    original = tmp.crop(bbox)
+    height = min(bh, round(bw * original.height / original.width * 1.12))
+    y0 += (bh - height) / (2 * ss)
+    crop = original.resize((bw, height), Image.Resampling.LANCZOS)
     full = Image.new("L", (w * ss, h * ss), 0)
     full.paste(crop, (int(round(x0 * ss)), int(round(y0 * ss))))
     mask = np.asarray(full) > 115
@@ -230,6 +235,8 @@ def paint_outlined_label(
     ss: int = SCALE,
 ):
     d = render_text_sdf(text, w, h, box, ss=ss)
+    outline_px *= 0.67
+    shadow_dy *= 0.55
     if shadow_col is not None:
         d_sh = np.roll(d, int(round(shadow_dy * ss)), axis=0)
         paint(buf, shadow_col, aa(d_sh - outline_px, 0.24))
@@ -1422,7 +1429,7 @@ def build_opened_menu() -> dict[int, np.ndarray]:
         paint(gbuf, (123, 148, 140) if active else (92, 154, 48), aa(np.minimum(d_rim_l, d_rim_r) - 0.28, 0.16) * 0.75)
 
         paint_outlined_label(
-            gbuf, "Guardar", 40, 32, (6.0, 16.5, 32.0, 24.4),
+            gbuf, "Guardar", 40, 32, (4.5, 16.5, 33.5, 24.4),
             outline_px=1.08,
             fill_top=(255, 255, 255) if active else (228, 255, 152),
             fill_bot=(232, 244, 240) if active else (182, 238, 86),
@@ -1544,7 +1551,7 @@ def build_opened_menu() -> dict[int, np.ndarray]:
         paint(ibuf, sc_knot, aa(sd_knot, 0.16))
 
         paint_outlined_label(
-            ibuf, "Inventario", 40, 32, (1.6, 19.6, 35.6, 26.8),
+            ibuf, "Inventario", 40, 32, (1.0, 19.6, 36.0, 26.8),
             outline_px=1.05,
             fill_top=(255, 255, 255) if active else (218, 252, 132),
             fill_bot=(232, 238, 242) if active else (168, 228, 72),
@@ -1645,7 +1652,7 @@ def build_opened_menu() -> dict[int, np.ndarray]:
         paint(mbuf, (115, 49, 24) if active else (49, 90, 0), aa(d_crease - 0.42, 0.16))
 
         paint_outlined_label(
-            mbuf, "Mapa", 32, 32, (2.4, 15.8, 29.6, 25.0),
+            mbuf, "Mapa", 32, 32, (4.5, 16.9, 27.5, 25.7),
             outline_px=1.10,
             fill_top=(255, 255, 255) if active else (218, 252, 132),
             fill_bot=(236, 242, 246) if active else (168, 228, 72),

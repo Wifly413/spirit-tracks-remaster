@@ -1400,7 +1400,7 @@ static void place_credits(const u32 *names) {
 /* Spirit Tracks scenes shown as the DS's two halves even with the seam camera chosen: the upper screen's list alone
  * holds what matters and the two screens are one tall view, so the halves read as one picture (measured, twin-notes
  * 71): Malladus's beast (b_last2) is staged on the upper screen only; the lower list has Link and the floor, and a
- * few green flecks of the beast. Stagnox (b_forest, build 24): the two screens are one tall view and his upper half
+ * few green flecks of the beast. Stagnox (b_forest and its tekiya05 rematch): the two screens are one tall view and his upper half
  * (head and antlers) is in the upper list only, so the seam camera lost his head through the entrance and the fight;
  * the halves show him whole, with no crease where the screens meet. Malladus's last fight (b_last23, build 24): the
  * same in his entrance (he is in the upper list only), and in the fight the seam view left its top black. */
@@ -1425,7 +1425,7 @@ static int st_last_bubble(void) {
     return seen && g_frames - seen < 240;
 }
 static int st_halves_scene(void) {
-    return sc_course_is("b_last2") || sc_course_is("b_forest") || sc_course_is("b_last23");
+    return sc_course_is("b_last2") || sc_course_is("b_forest") || sc_course_is("tekiya05") || sc_course_is("b_last23");
 }
 static int g_oc_pause;   /* (place_one_camera under the pause screen: no HUD, no text boxes) */
 static void place_one_camera(int touch) {
@@ -1835,7 +1835,10 @@ void single_compose(void) {
         float ts = side ? g_ch * 0.80f / 192 : g_ch * 0.66f / 192;
         float tw = 256 * ts, th = 192 * ts;
         float tx = side ? g_cw - m - tw : (g_cw - tw) * 0.5f, ty = side ? (g_ch - th) * 0.5f : g_ch - m - th;
+        extern int g_tf_fit;
+        g_tf_fit = g_game_ph ? 0 : 2;
         ROLE(file_role, sc_blit(g_job_fs_touch, 256, 192, 0, 0, 256, 192, tx, ty, tw, th, 256, 0, 0, 1));
+        g_tf_fit = 0;
         g_touch_place = (Placed){tx, ty, ts, 256, 192, touch, 0};
         g_touch_ok = 1;
         int x0, y0, x1, y1;

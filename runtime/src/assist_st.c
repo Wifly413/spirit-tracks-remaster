@@ -158,6 +158,21 @@ static void locate_link(void) {
     }
 }
 
+static float st_shadow_distance(const float *c) {
+    float reach;
+    /* A train scene also contains the horizon and sky. Keep the shadow
+     * map local to the tracks. On foot the lens can zoom in for dialogue. */
+    reach = 44.0f;
+    if (!gs_is_train()) {
+        float x, y, z;
+        if (link_world(&x, &y, &z, NULL)) {
+            float depth = -(x * c[2] + y * c[5] + z * c[8] + c[11]);
+            if (depth > 1 && depth < 200) reach = fmaxf(22.0f, depth * 1.95f);
+        }
+    }
+    return reach;
+}
+
 /* A fixed light in world space. Apply the camera rotation and the lens, but
  * no translation: the shadow map uses the pre-divide coordinates (x,y,w).
  * In particular, turning a corner should not turn the sun with the train. */
@@ -174,16 +189,7 @@ static void st_sun_frame(int mode) {
     g_sun_clip[0] = v[0] * p[0];
     g_sun_clip[1] = v[1] * p[5];
     g_sun_clip[2] = -v[2];
-    /* A train scene also contains the horizon and sky. Keep the shadow
-     * map local to the tracks. On foot the lens can zoom in for dialogue. */
-    g_sun_reach = 32.0f;
-    if (!gs_is_train()) {
-        float x, y, z;
-        if (link_world(&x, &y, &z, NULL)) {
-            float depth = -(x * c[2] + y * c[5] + z * c[8] + c[11]);
-            if (depth > 1 && depth < 200) g_sun_reach = fmaxf(18.0f, depth * 1.65f);
-        }
-    }
+    g_sun_reach = st_shadow_distance(c);
     g_sun_game = 1;
 }
 
@@ -210,9 +216,12 @@ static int under_roof(const char *n) {
 int scene_cam_read(SceneCam *k) {
     const char *gs_course(void);
     k->ok = gs_mode() == GS_ADVENTURE && st_camera(k->c, k->p) && k->p[0] > 0 && k->p[5] > 0 && fabsf(k->p[11] + 1) < 0.01f;
+    k->room_key = gs_scene_key();
+    k->sun_reach = k->ok ? st_shadow_distance(k->c) : 0;
     k->t = (double)g_frames / 60.0;
     const char *n = gs_course(); /* (f_: fields and villages, t_: the train's realms; the rest are rooms and dungeons) */
-    k->outdoors = n[1] != '_' ? 0 : n[0] == 'f' ? !under_roof(n) : n[0] == 't' ? 2 : 0;
+    /* The open staircase wraps around the outside of the tower. */
+    k->outdoors = !strcmp(n, "d_main_s") ? 1 : n[1] != '_' ? 0 : n[0] == 'f' ? !under_roof(n) : n[0] == 't' ? 2 : 0;
     return k->ok;
 }
 

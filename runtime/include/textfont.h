@@ -13,3 +13,6 @@ void tf_reset(void);
 void tf_state_loaded(void);   /* (the place cache forgotten after a state load) */
 int tf_letter(u32 code, float em, float mx, float by, int *x0, int *y0, int *w, int *h, const u8 **cov);
 extern float g_tf_em, g_tf_base;
+
+float tf_ui_advance(u32 code);
+int tf_ui_letter(u32 c, float px, float x, float y, int *x0, int *y0, int *w, int *h, const u8 **cov);

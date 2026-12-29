@@ -821,11 +821,35 @@ static Poly *g_off[2]; static int g_noff[2], g_off_use = -1;
 static float g_list_dir[2][3], g_list_anchor[2][3]; static int g_list_has[2];
 static SceneCam list_cam[2];
 static u32 list_loads[2];
-void gl3d_offview_begin(int list) {
+static Poly *saved_off;
+static int saved_noff;
+static const SceneCam *saved_cam;
+void gl3d_shadow_source(Poly *off, int n, const SceneCam *cam) {
+    saved_off = off; saved_noff = n; saved_cam = cam;
+}
+int gl3d_copy_offview(Poly **out, int *cap) {
+    int n = g_off_use >= 0 ? g_noff[g_off_use] : 0;
+    if (n > *cap) {
+        Poly *p = realloc(*out, sizeof(Poly) * (size_t)n);
+        if (!p) return 0;
+        *out = p; *cap = n;
+    }
+    if (n) memcpy(*out, g_off[g_off_use], sizeof(Poly) * (size_t)n);
+    return n;
+}
+void gl3d_offview_begin(int list, float sx, float sy, float cy) {
     list &= 1; g_noff[list] = 0;
     int prev = list ^ 1; g_list_has[prev] = 0;   /* (the list just finished: its camera now) */
     if (!g_game_ph) {
-        scene_cam_read(&list_cam[prev]);
+        if (scene_cam_read(&list_cam[prev])) {
+            /* Match update_clip, including the vertical offset of a
+             * two-screen view. The camera carries this with its list. */
+            float *p = list_cam[prev].p;
+            for (int j = 0; j < 16; j += 4) {
+                p[j] *= sx;
+                p[j+1] = p[j+1] * sy - cy * p[j+3];
+            }
+        }
         list_loads[prev] = g_state_loads;
     }
     static int late = -1;
@@ -854,13 +878,21 @@ void gl3d_offview(const Vtx *in, int n, u32 attr, u32 tex, u32 pltt, int list) {
     if (alpha != 31 || mode == 3) return;   /* (only what would cast: solid, not the DS's own shadows) */
     int flat = 1; for (int k = 0; k < n; k++) if (in[k].w != 4096) flat = 0;
     if (flat) return;
-    /* (only what lies beside the view, in front of the camera and before the far plane, within three times the view's
-     * width: never what is behind the camera (a room's wall behind it would shade the whole room) nor far away) */
+    /* Reject a large face only when all corners lie outside the same
+     * guard plane. A roof or embankment often spans the side boundary.
+     * Keep the near-plane exclusion: geometry behind the eye can cover
+     * the entire room. Use wide products even for extreme clip values. */
+    unsigned outside = 31;
     for (int k = 0; k < n; k++) {
-        s32 w = in[k].w;
-        if (w <= 0 || in[k].z < -w || in[k].z > w) return;
-        if (in[k].x > 3 * w || in[k].x < -3 * w || in[k].y > 3 * w || in[k].y < -3 * w) return;
+        s64 w = in[k].w;
+        if (w <= 0 || in[k].z < -w) return;
+        unsigned mask = (in[k].x > 3*w) | ((in[k].x < -3*w) << 1) |
+                        ((in[k].y > 3*w) << 2) | ((in[k].y < -3*w) << 3) |
+                        ((in[k].z > w) << 4);
+        if (g_game_ph && mask) return;
+        outside &= mask;
     }
+    if (outside) return;
     if (!g_off[list] && !(g_off[list] = calloc(OFFMAX, sizeof(Poly)))) return;
     Poly *p = &g_off[list][g_noff[list]++];
     p->nv = 0; p->nin = (u8)n; memcpy(p->in, in, sizeof(Vtx) * (size_t)n);
@@ -873,17 +905,19 @@ void gl3d_offview(const Vtx *in, int n, u32 attr, u32 tex, u32 pltt, int list) {
 #endif
 /* The see-through net over the sea beside a beach: the widest level piece of it in the picture, how its picture lies
  * on the world (u and v from x, z) and its colour, so that the surf carries it on under its foam. */
-static const Poly *sea_find(const Poly *const *order, int n, const float m[12], float uv[2][3], float col[4]) {
-    const Poly *best = NULL; float top = 1.0f; int surf = 0;
-    for (int i = 0; i < n && !surf; i++) surf = order[i]->repl && order[i]->repl->mat == 7;
-    for (int i = 0; i < n && surf; i++) {
+static const Poly *sea_find(const Poly *const *order, int n, const float m[12], float uv[2][3], float col[4], float *level) {
+    /* Select the scrolling depth-equal sea layer even when the last
+     * foam polygon leaves the view. A shore gradient is not a sea tile. */
+    const Poly *best = NULL; float top = 1.0f;
+    for (int i = 0; i < n; i++) {
         const Poly *p = order[i];
-        if (!p->repl || p->repl->mat != 2 || ((p->attr >> 16) & 31) == 31 || !persp(p)) continue;
+        if (!p->repl || p->repl->mat != MAT_WATER || !(p->attr & (1u << 14)) ||
+            ((p->tex >> 16) & 3) != 3 || ((p->attr >> 16) & 31) == 31 || !persp(p)) continue;
         const Vtx *v = p->nin >= 3 ? p->in : p->v; float w[3][3];
         for (int k = 0; k < 3; k++) for (int j = 0; j < 3; j++) w[k][j] = (m[j * 4] * v[k].x + m[j * 4 + 1] * v[k].y + m[j * 4 + 2] * v[k].w) / 4096.0f + m[j * 4 + 3];
         float ax = w[1][0] - w[0][0], az = w[1][2] - w[0][2], bx = w[2][0] - w[0][0], bz = w[2][2] - w[0][2], d = ax * bz - az * bx;
         if (fabsf(d) <= top || fabsf(w[1][1] - w[0][1]) + fabsf(w[2][1] - w[0][1]) > 0.05f) continue;
-        top = fabsf(d); best = p;
+        top = fabsf(d); best = p; *level = w[0][1];
         for (int c = 0; c < 2; c++) {
             float z = 16.0f * (float)(8 << ((p->tex >> (c ? 23 : 20)) & 7)), t[3];
             for (int k = 0; k < 3; k++) t[k] = (float)(c ? v[k].t : v[k].s) / z;
@@ -894,13 +928,6 @@ static const Poly *sea_find(const Poly *const *order, int n, const float m[12], 
     }
     return best;
 }
-/* A room in the dark: the game covers it all in a black fog, and each light is one of the DS's shadow
- * volumes, which takes the fog away inside it. With the sun's shadows those volumes are left out, and the lights went with them. */
-static int dark_room(const Poly *const *order, int n, const GlFrame *f) {
-    if (!(f->disp3d & 0x80)) return 0;
-    for (int i = 0; i < n; i++) { u32 a = order[i]->attr; if (((a >> 4) & 3) == 3 && ((a >> 24) & 63) && !(a & 0x8000)) return 1; }
-    return 0;
-}
 /* Change in clip x,y,w from the submitted list to the interpolated view.
  * Apply the delta to the original, so a stationary camera stays exact even
  * with the game's fixed-point rounding of its rotation matrix. */
@@ -909,9 +936,10 @@ static void caster_delta(const SceneCam *from, const SceneCam *to, float d[3][4]
     gl3d_cam_world(from, inv, eye);
     for (int j = 0; j < 3; j++) {
         float a = j == 2 ? -1 : from->p[j*5], b = j == 2 ? -1 : to->p[j*5];
-        d[j][3] = b*to->c[9+j] - a*from->c[9+j];
+        float za = j == 2 ? 0 : from->p[8+j], zb = j == 2 ? 0 : to->p[8+j];
+        d[j][3] = b*to->c[9+j] - a*from->c[9+j] + zb*to->c[11] - za*from->c[11];
         for (int i = 0; i < 3; i++) {
-            float diff = b*to->c[3*i+j] - a*from->c[3*i+j];
+            float diff = b*to->c[3*i+j] - a*from->c[3*i+j] + zb*to->c[3*i+2] - za*from->c[3*i+2];
             for (int l = 0; l < 4; l++) d[j][l] += diff*inv[4*i+l];
         }
     }
@@ -920,6 +948,52 @@ static inline void move_caster(float *p, const float d[3][4]) {
     float x = p[0], y = p[1], w = p[2];
     for (int j = 0; j < 3; j++)
         p[j] += d[j][0]*x + d[j][1]*y + d[j][2]*w + d[j][3];
+}
+/* Identical depth limits for fitting the map and for drawing it. */
+static int caster_near(const Poly *p, s32 limit) {
+    if (limit <= 0) return 1;
+    const Vtx *v = p->nin >= 3 ? p->in : p->v;
+    int n = p->nin >= 3 ? p->nin : p->nv;
+    for (int k = 0; k < n; k++) if (v[k].w <= limit) return 1;
+    return 0;
+}
+static int sun_background(const Poly *p) {
+    int mat = p->repl ? p->repl->mat : MAT_NONE;
+    return mat == MAT_SKY || mat == MAT_WATER || mat == MAT_SURF || mat == 9; /* door glow */
+}
+/* The shadow map's axes, fixed in the world and written for clip x,y,w. Axes
+ * made in clip space turn with the camera, and so did the texel grid: every
+ * edge crawled while the view turned. The inverse is exact because an
+ * interpolated camera is not quite a rotation. */
+static int sun_axes(const SceneCam *cam, float r[3], float u[3], float d[3]) {
+    const float *c = cam->c, *p = cam->p;
+    float k[3][3];   /* k[i]: cross product of the other two columns */
+    for (int i = 0; i < 3; i++) {
+        int a = (i + 1) % 3, b = (i + 2) % 3;
+        k[i][0] = c[3+a]*c[6+b] - c[6+a]*c[3+b];
+        k[i][1] = c[6+a]*c[b] - c[a]*c[6+b];
+        k[i][2] = c[a]*c[3+b] - c[3+a]*c[b];
+    }
+    float det = c[0]*k[0][0] + c[3]*k[0][1] + c[6]*k[0][2];
+    if (fabsf(det) < 1e-3f || fabsf(p[0]) < 1e-6f || fabsf(p[5]) < 1e-6f) return 0;
+    float D[3] = { 0.66f, -1.0f, -0.38f }, l = sqrtf(D[0]*D[0] + D[1]*D[1] + D[2]*D[2]);
+    for (int i = 0; i < 3; i++) D[i] /= l;
+    l = sqrtf(D[0]*D[0] + D[2]*D[2]);
+    float right[3] = { -D[2]/l, 0, D[0]/l };
+    float U[3] = { right[1]*D[2] - right[2]*D[1], right[2]*D[0] - right[0]*D[2], right[0]*D[1] - right[1]*D[0] };
+    const float *in[3] = { right, U, D }; float *out[3] = { r, u, d };
+    for (int j = 0; j < 3; j++)
+        for (int i = 0; i < 3; i++)
+            out[j][i] = (in[j][0]*k[i][0] + in[j][1]*k[i][1] + in[j][2]*k[i][2]) / (det * (i == 2 ? -1.0f : p[i*5]));
+    /* x = p0 X - p8 w, y = p5 Y - p9 w. */
+    for (int j = 0; j < 3; j++) out[j][2] += out[j][0]*p[8] + out[j][1]*p[9];
+    return 1;
+}
+/* Use one distance for the caster fit and the receiver fade, including
+ * deferred pictures and the two independently submitted halves of a boss. */
+static float shadow_distance(const SceneCam *cam) {
+    if (!g_sun_game) return g_sun_reach_own;
+    return !g_game_ph && cam->ok && cam->sun_reach > 0 ? cam->sun_reach : g_sun_reach;
 }
 static int sun_pass(const Poly *const *order, int n, const GlFrame *f, int nvtx) {
     static float L[3] = { 0.85f, -0.65f, 0.45f }; static int got;   /* the way the light goes (PH_SUNDIR=x,y,z for tests) */
@@ -931,8 +1005,11 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f, int nvtx)
     const SceneCam *cam = &g_scene_cam[f->slot];
     int st = !g_game_ph && g_sun_game && cam->ok;
     float origin[3] = {0}, delta[3][4] = {{0}};
-    int move = st && f->slot == 2 && lu >= 0 && list_cam[lu].ok;
-    if (move) caster_delta(&list_cam[lu], cam, delta);
+    /* A deferred front or back picture also keeps an older camera. */
+    const SceneCam *source = saved_cam ? saved_cam : lu >= 0 ? &list_cam[lu] : NULL;
+    int move = st && source && source->ok &&
+        (memcmp(cam->c, source->c, sizeof cam->c) || memcmp(cam->p, source->p, sizeof cam->p));
+    if (move) caster_delta(source, cam, delta);
     if (st) {
         const float *c = cam->c, *p = cam->p;
         for (int j = 0; j < 3; j++) {
@@ -943,13 +1020,15 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f, int nvtx)
         }
         Ls = Lw;
     }
-    float reach = g_sun_game && g_sun_reach > 0 ? g_sun_reach * 1.3f : !g_sun_game && g_sun_reach_own > 0 ? g_sun_reach_own * 1.3f : 0;
+    float distance = shadow_distance(cam);
+    float reach = distance > 0 ? distance * 1.3f : 0;
     float ln = sqrtf(Ls[0] * Ls[0] + Ls[1] * Ls[1] + Ls[2] * Ls[2]); if (ln < 1e-6f) return 0;
     float d[3] = { Ls[0] / ln, Ls[1] / ln, Ls[2] / ln };
     float up0[3] = { 0, 1, 0 }; if (fabsf(d[1]) > 0.95f) { up0[0] = 1; up0[1] = 0; }
     float r[3] = { d[1] * up0[2] - d[2] * up0[1], d[2] * up0[0] - d[0] * up0[2], d[0] * up0[1] - d[1] * up0[0] };
     float rn = sqrtf(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]); r[0] /= rn; r[1] /= rn; r[2] /= rn;
     float u[3] = { r[1] * d[2] - r[2] * d[1], r[2] * d[0] - r[0] * d[2], r[0] * d[1] - r[1] * d[0] };
+    if (st) sun_axes(cam, r, u, d);   /* (else the clip axes above) */
     const float inv4096 = 1.0f / 4096.0f;
     float r4[3] = { r[0] * inv4096, r[1] * inv4096, r[2] * inv4096 };
     float u4[3] = { u[0] * inv4096, u[1] * inv4096, u[2] * inv4096 };
@@ -957,13 +1036,32 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f, int nvtx)
     float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
     int any = 0;
     s32 reach_i = reach > 0 ? (s32)(reach * 4096.0f) : 0;
+    /* (casters go a guard band further, but nothing past g_sun_reach shows a shadow: no texels spent there) */
+    s32 fit_i = st && reach > 0 ? (s32)(distance * 4096.0f) : reach_i;
     for (int i = 0; i < n; i++) {
         const Poly *p = order[i];
-        if (!persp(p)) continue;
+        if (!persp(p) || (st && p->repl && p->repl->mat == MAT_SKY)) continue;
         for (int k = 0; k < p->nv; k++) {
             const Vtx *v = &p->v[k];
-            if (reach > 0 && v->w > reach_i) continue;   /* (beyond the shadows' reach) */
             float px = (float)v->x, py = (float)v->y, pw = (float)v->w;
+            if (st && reach > 0) {
+                /* Fit the part of a face within reach, cut where its side
+                 * crosses the limit: by corners alone the fit jumped as each
+                 * corner of a large floor crossed it. */
+                const Vtx *q = &p->v[k + 1 == p->nv ? 0 : k + 1];
+                if ((v->w > fit_i) != (q->w > fit_i)) {
+                    float e = ((float)fit_i - pw) / ((float)q->w - pw);
+                    float ex = px + ((float)q->x - px) * e, ey = py + ((float)q->y - py) * e, ew = (float)fit_i;
+                    for (int j = 0; j < 3; j++) {
+                        const float *a4 = j == 0 ? r4 : j == 1 ? u4 : d4;
+                        float a = ex * a4[0] + ey * a4[1] + ew * a4[2];
+                        if (a < lo[j]) lo[j] = a;
+                        if (a > hi[j]) hi[j] = a;
+                    }
+                    any = 1;
+                }
+            }
+            if (reach > 0 && v->w > fit_i) continue;   /* (beyond the shadows' reach) */
             float a0 = px * r4[0] + py * r4[1] + pw * r4[2];
             float a1 = px * u4[0] + py * u4[1] + pw * u4[2];
             float a2 = px * d4[0] + py * d4[1] + pw * d4[2];
@@ -992,7 +1090,7 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f, int nvtx)
     if (whole)
         for (int i = 0; i < n; i++) {
             const Poly *p = order[i];
-            if (p->nin < 3 || !p->clipped || !persp(p)) continue;
+            if (p->nin < 3 || !p->clipped || !persp(p) || (st && (sun_background(p) || !caster_near(p, reach_i)))) continue;
             for (int k = 0; k < p->nin; k++) {
                 float P[3] = { p->in[k].x / 4096.0f, p->in[k].y / 4096.0f, p->in[k].w / 4096.0f };
                 float a[3] = { P[0] * r[0] + P[1] * r[1] + P[2] * r[2], P[0] * u[0] + P[1] * u[1] + P[2] * u[2], P[0] * d[0] + P[1] * d[1] + P[2] * d[2] };
@@ -1002,8 +1100,20 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f, int nvtx)
             }
         }
     int noff = g_off_use >= 0 && g_off[g_off_use] && !s_nooff ? g_noff[g_off_use] : 0;
-    const Poly *off = noff ? g_off[g_off_use] : NULL;
-    for (int i = 0; i < noff; i++)   /* (the casters outside the view: the same for the depth) */
+    Poly *off = noff ? g_off[g_off_use] : NULL;
+    if (saved_cam && !s_nooff) { noff = saved_noff; off = saved_off; }
+    /* Indoor maps intentionally exclude the offscreen architecture.
+     * Do not let it enlarge the depth range or displace contact shadows. */
+    /* A tall boss view can have a caster in the opposite half. */
+    if (st && !cam->outdoors && f->ext <= 96) noff = 0;
+    /* Offscreen faces bypass attach_replacements. Resolve their materials
+     * from this frame's texture pages before fitting and drawing shadows. */
+    for (int i = 0; i < noff; i++) {
+        Poly *p = &off[i];
+        p->repl = st && g_tex_packs && (f->disp3d & 1) && ((p->tex >> 26) & 7)
+            ? texpack_find(gl3d_picture_hash(p, f)) : NULL;
+    }
+    for (int i = 0; i < noff; i++) if (!st || (!sun_background(&off[i]) && caster_near(&off[i], reach_i)))   /* (the casters outside the view: the same for the depth) */
         for (int k = 0; k < off[i].nin; k++) {
             float P[3] = { off[i].in[k].x / 4096.0f, off[i].in[k].y / 4096.0f, off[i].in[k].w / 4096.0f };
             if (move) move_caster(P, delta);
@@ -1024,12 +1134,27 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f, int nvtx)
      * of the picture's edges, so the size stepped up and down every few seconds. Now it grows at once when what is drawn
      * needs it, and shrinks only after 4 seconds of needing less than half: once a place has been walked about a little
      * the size stays) */
-    static float s_half[2]; static int s_small[2]; float exd[2];
+    static float s_half[2]; static u64 s_small[2]; float exd[2];
+    static float s_dh, s_dc; static u64 s_dsmall;
+    /* Another place or a loaded state: fit afresh now, not in 4 seconds. */
+    static u32 s_loads, s_room; static int s_outdoors = -1;
+    if (st && (s_loads != g_state_loads || s_outdoors != cam->outdoors || s_room != cam->room_key)) {
+        s_room = cam->room_key;
+        s_loads = g_state_loads; s_outdoors = cam->outdoors;
+        s_half[0] = s_half[1] = s_dh = 0; s_small[0] = s_small[1] = s_dsmall = 0;
+    }
     float A[3], an[3] = {0, 0, 0}, texel[2];
     for (int j = 0; j < 2; j++) {
-        float ex = (hi[j] - lo[j]) * 0.5f * 1.02f + 1e-3f; exd[j] = ex;
-        s_small[j] = s_half[j] > 0 && ex < s_half[j] * 0.5f ? s_small[j] + 1 : 0;
-        if (s_half[j] <= 0 || ex > s_half[j] || s_small[j] > 240) {   /* (the next of the steps 1.15^n at or above it; no new maths
+        /* (Spirit Tracks: room for the receiver's fade at the map's border, 5% of the half, outside what is seen) */
+        float ex = (hi[j] - lo[j]) * 0.5f * (st ? 1.06f : 1.02f) + 1e-3f; exd[j] = ex;
+        /* Leave room for a train camera turn before quantizing the extent.
+         * Otherwise the sea and snow routes change texel pitch mid-turn.
+         * Keep the tighter fit on foot, especially during dialogue. */
+        if (st && cam->outdoors == 2) ex = fmaxf(ex, distance * (j ? 0.65f : 0.8f));
+        /* (since which game frame it is too large: counting pictures, 4 seconds were 1 at 240 Hz) */
+        if (s_half[j] <= 0 || ex >= s_half[j] * 0.5f) s_small[j] = 0;
+        else if (!s_small[j]) s_small[j] = g_frames + 1;
+        if (s_half[j] <= 0 || ex > s_half[j] || (s_small[j] && g_frames + 1 - s_small[j] > 240)) {   /* (the next of the steps 1.15^n at or above it; no new maths
                                                                             * imports: they would move the save states' memory, twin-notes 111) */
             s_small[j] = 0;
             float q = 1.0f;
@@ -1049,9 +1174,9 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f, int nvtx)
         if (j < 2 && !s_sunfree) { h = s_half[j]; c = an[j] + (float)lrintf((c - an[j]) / texel[j]) * texel[j]; }
         if (j == 2 && !s_sunfree) {   /* (the depth range held the same way: every change of it moved where each surface's
                                                   * depth fell between the map's steps, and the self-shadowing pattern swam) */
-            static float s_dh, s_dc; static int s_dsmall;
-            s_dsmall = s_dh > 0 && h < s_dh * 0.5f ? s_dsmall + 1 : 0;
-            if (s_dh <= 0 || h > s_dh || s_dsmall > 240) {
+            if (s_dh <= 0 || h >= s_dh * 0.5f) s_dsmall = 0;
+            else if (!s_dsmall) s_dsmall = g_frames + 1;
+            if (s_dh <= 0 || h > s_dh || (s_dsmall && g_frames + 1 - s_dsmall > 240)) {
                 s_dsmall = 0;
                 float q = 1.0f; while (q < h * 1.1f) q *= 1.15f; while (q / 1.15f >= h * 1.1f) q /= 1.15f;
                 s_dh = q; s_dc = c;
@@ -1084,6 +1209,9 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f, int nvtx)
     qClear(GL_DEPTH_BUFFER_BIT);
     /* (depths pushed back by the polygon's slope: surfaces facing away from the sun no longer shadow themselves in a dotted,
      * crawling pattern) */
+    /* A caster's far corner may lie before the depth range: flatten it there
+     * instead of cutting a hole in its shadow. */
+    if (st) qEnable(0x864F /* GL_DEPTH_CLAMP */);
     if (qPolygonOffset) { qEnable(0x8037 /* GL_POLYGON_OFFSET_FILL */); qPolygonOffset(2.0f, 4.0f); }
     gl3d_shadow_begin(g_lm);
     u32 disp = f->disp3d;
@@ -1111,11 +1239,17 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f, int nvtx)
         const Poly *p = i < n ? order[i] : &off[i - n];
         int alpha = (p->attr >> 16) & 31, mode = (p->attr >> 4) & 3;
         if (alpha != 31 || mode == 3 || (i < n && !persp(p))) continue;
-        if (i >= n && !g_scene_cam[f->slot].outdoors) continue;
+        if (i >= n && !cam->outdoors && !(st && f->ext > 96)) continue;
         if (p->repl && p->repl->mat == MAT_INSIDE && !g_scene_cam[f->slot].outdoors) continue;
-        if (reach > 0) { int far_ = 0; const Vtx *rv = i < n ? p->v : p->in; int rn = i < n ? p->nv : p->nin;
-                         for (int k = 0; k < rn; k++) if (rv[k].w / 4096.0f > reach) { far_ = 1; break; }
-                         if (far_) continue; }
+        if (st && (sun_background(p) || !caster_near(p, reach_i))) continue;
+        if (!st && reach > 0) {
+            /* Keep a straddling face until its nearest corner leaves the
+             * guard band. The receiver fades inside that band. */
+            const Vtx *rv = i < n ? p->v : p->in;
+            int rn = i < n ? p->nv : p->nin, near_count = 0;
+            for (int k = 0; k < rn; k++) near_count += rv[k].w <= reach_i;
+            if (near_count != rn) continue;
+        }
         int fmt = (disp & 1) ? (p->tex >> 26) & 7 : 0;
         if (!sunall && (fmt == 1 || fmt == 6)) continue;
         int ntri;
@@ -1219,6 +1353,7 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f, int nvtx)
     }
     qBindVertexArray(g_vao); qBindBuffer(GL_ARRAY_BUFFER, g_vbo);   /* (the picture's own corners again) */
     if (qPolygonOffset) qDisable(0x8037);
+    if (st) qDisable(0x864F);
     qEnable(GL_MULTISAMPLE);
     { static int dbg = -1; if (dbg < 0) { const char *e = getenv("PH_SUNDBG"); dbg = e ? (atoi(e) > 1 ? 2 : 1) : 0; }
       if (dbg && (dbg > 1 || g_frames % 60 == 0)) {
@@ -1232,12 +1367,13 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f, int nvtx)
 shadow_fail:
     qBindVertexArray(g_vao); qBindBuffer(GL_ARRAY_BUFFER, g_vbo);
     if (qPolygonOffset) qDisable(0x8037);
+    if (st) qDisable(0x864F);
     qEnable(GL_MULTISAMPLE);
     return 0;
 }
 
 int gl3d_sun(const Poly *const *order, int n, const GlFrame *f, int nvtx) {
-    return (g_game_ph || (g_sun_game && !dark_room(order, n, f))) && sun_pass(order, n, f, nvtx);
+    return (g_game_ph || g_sun_game) && sun_pass(order, n, f, nvtx);
 }
 
 static const char *k_ao_fs =
@@ -1345,7 +1481,7 @@ void gl3d_cam_world(const SceneCam *k, float m[12], float eye[3]) {
     const float *c = k->c, *p = k->p;
     for (int i = 0; i < 3; i++) {
         const float *r = c + i * 3;
-        m[i * 4] = r[0] / p[0]; m[i * 4 + 1] = r[1] / p[5]; m[i * 4 + 2] = -r[2];
+        m[i * 4] = r[0] / p[0]; m[i * 4 + 1] = r[1] / p[5]; m[i * 4 + 2] = -r[2] + m[i * 4]*p[8] + m[i * 4 + 1]*p[9];
         eye[i] = m[i * 4 + 3] = -(c[9] * r[0] + c[10] * r[1] + c[11] * r[2]);
     }
 }
@@ -1361,8 +1497,9 @@ int gl3d_world(const Poly *const *order, int n, const GlFrame *f, int sun, int *
         qUniform4fv(g_poly_uniforms.wm, 3, m); qUniform3fv(g_poly_uniforms.eye, 1, eye); qUniform3fv(g_poly_uniforms.sunw, 1, L); qUniform1f(g_poly_uniforms.time, (float)fmod(g_scene_cam[f->slot].t, 4096.0)); qUniform1i(g_poly_uniforms.out, g_scene_cam[f->slot].outdoors);
         const float *c = g_scene_cam[f->slot].c; float vx = L[0] * c[0] + L[1] * c[3] + L[2] * c[6], vy = L[0] * c[1] + L[1] * c[4] + L[2] * c[7], vl = sqrtf(vx * vx + vy * vy);
         if (vl > 0.05f) { rim[0] = vx / vl; rim[1] = -vy / vl; }
-        {   float uv[2][3] = {{0}}, mc[4] = {0}; const Poly *sea = fx & 1 ? sea_find(order, n, m, uv, mc) : NULL;
+        {   float uv[2][3] = {{0}}, mc[4] = {0}, level = 0; const Poly *sea = (fx & 1) && g_scene_cam[f->slot].outdoors != 2 ? sea_find(order, n, m, uv, mc, &level) : NULL;
             if (!gl3d_sea(sea, f)) mc[3] = 0;
+            qUniform1f(g_poly_uniforms.sealevel, level);
             qUniform3fv(g_poly_uniforms.maru, 1, uv[0]); qUniform3fv(g_poly_uniforms.marv, 1, uv[1]); qUniform4fv(g_poly_uniforms.marc, 1, mc); }
         if (fx & 1) { qActiveTexture(GL_TEXTURE6); qBindTexture(GL_TEXTURE_2D, g_fxtex[0]); qActiveTexture(GL_TEXTURE7); qBindTexture(GL_TEXTURE_2D, g_fxtex[1]); qActiveTexture(GL_TEXTURE0 + 8); qBindTexture(GL_TEXTURE_2D, g_fxtex[2]); }
     }
@@ -1372,7 +1509,7 @@ int gl3d_world(const Poly *const *order, int n, const GlFrame *f, int sun, int *
         static float dark = -1, bias = -1;
         if (dark < 0) { const char *e = getenv("PH_SUNDARK"); dark = e ? (float)atof(e) : g_game_ph ? 0.55f : 0.64f; e = getenv("PH_SUNBIAS"); bias = e ? (float)atof(e) : g_game_ph ? 0.002f : 0.00025f; }
         qUniform4fv(g_poly_uniforms.lm, 3, g_lm); qUniform1f(g_poly_uniforms.sdark, dark); qUniform1f(g_poly_uniforms.stex, 1.0f / SMAP); qUniform1f(g_poly_uniforms.sbias, bias);
-        qUniform1f(g_poly_uniforms.sreach, g_sun_game ? g_sun_reach : g_sun_reach_own);
+        qUniform1f(g_poly_uniforms.sreach, shadow_distance(&g_scene_cam[f->slot]));
     }
     *lighting = lit;
     return fx;

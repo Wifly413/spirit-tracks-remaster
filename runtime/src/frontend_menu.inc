@@ -941,7 +941,9 @@ static void menu_run(void) {
     int done = 0, act = ACT_NONE;
     MenuBox tabs[6], rows[MENU_MAX_ITEMS], closeb;
     int drag_row = -1;   /* a slider held with the mouse */
-    int dirty = 1, last_ow = 0, last_oh = 0, last_cur = -1, last_tab_d = -1, last_said = 0, last_upd = -1, last_peek = 0, peek_frames = 0;
+    int dirty = 1, last_ow = 0, last_oh = 0, last_cur = -1, last_tab_d = -1, last_said = 0, last_upd = -1, last_peek = 0, previewing = 0, opening = 1;
+    u32 preview_start = opened;
+    float preview_from = 0;
     memset(tabs, 0, sizeof tabs); memset(rows, 0, sizeof rows); memset(&closeb, 0, sizeof closeb);
     if (g_audio) SDL_ClearQueuedAudio(g_audio);
     while (!done) {
@@ -974,8 +976,8 @@ static void menu_run(void) {
                 if (steam_ghost_key(ev.key.keysym.sym)) break;
                 scheme_from_kbm();
                 switch (ev.key.keysym.sym) {
-                case SDLK_UP: move = -1; break;
-                case SDLK_DOWN: move = 1; break;
+                case SDLK_UP: move--; break;
+                case SDLK_DOWN: move++; break;
                 case SDLK_LEFT: change = -1; break;
                 case SDLK_RIGHT: change = 1; break;
                 case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: select = 1; break;
@@ -999,8 +1001,8 @@ static void menu_run(void) {
                 }
                 if (g_prompt_mode == 0) scheme_from_pad(SDL_GameControllerFromInstanceID(ev.cbutton.which));
                 switch (ev.cbutton.button) {
-                case SDL_CONTROLLER_BUTTON_DPAD_UP: move = -1; break;
-                case SDL_CONTROLLER_BUTTON_DPAD_DOWN: move = 1; break;
+                case SDL_CONTROLLER_BUTTON_DPAD_UP: move--; break;
+                case SDL_CONTROLLER_BUTTON_DPAD_DOWN: move++; break;
                 case SDL_CONTROLLER_BUTTON_DPAD_LEFT: change = -1; break;
                 case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: change = 1; break;
                 case SDL_CONTROLLER_BUTTON_A: select = 1; break;
@@ -1050,7 +1052,7 @@ static void menu_run(void) {
 #undef MENU_IN
                 break;
             }
-            case SDL_MOUSEWHEEL: move = ev.wheel.y > 0 ? -1 : ev.wheel.y < 0 ? 1 : 0; break;
+            case SDL_MOUSEWHEEL: move -= ev.wheel.y; break;
             default: break;
             }
         }
@@ -1073,7 +1075,7 @@ static void menu_run(void) {
         if (move || change || select || tabd || back) dirty = 1;
         if (tabd) { v.tab = (v.tab + tabd + NTABS) % NTABS; v.cursor = 0; g_keys_page = 0; }
         if (back && g_keys_page) { back = 0; g_cursor_to = g_keys_page == 8 ? R_TRAINPADS : g_keys_page == 7 ? R_TRAINKEYS : g_keys_page >= 4 ? R_PADS : R_KEYS; g_keys_page = 0; }   /* Esc / B on a key page: back to Controls */
-        if (move) v.cursor = (v.cursor + move + v.nrows) % (v.nrows ? v.nrows : 1);
+        if (move && v.nrows) v.cursor = (v.cursor + move % v.nrows + v.nrows) % v.nrows;
         if (change) menu_change(&v, change);
         if (select) act = menu_change(&v, 0);
         if (back || act == ACT_RESUME) done = 1;
@@ -1087,23 +1089,37 @@ static void menu_run(void) {
         int update_state(void);
         int upd = update_state();
         if (ow != last_ow || oh != last_oh || v.cursor != last_cur || v.tab != last_tab_d ||
-            said_on != last_said || upd != last_upd || v.appear < 1.05f || g_menu_test ||
+            said_on != last_said || upd != last_upd || opening || g_menu_test ||
             g_capture >= 0 || g_pcapture >= 0) dirty = 1;
-        if (dirty || peek_frames > 0) {
-            int bh = oh > 1080 ? 1080 : oh < 360 ? 360 : oh, bw = bh * 16 / 9;
+        if (dirty || previewing) {
+            int bh = oh > 1440 ? 1440 : oh < 360 ? 360 : oh, bw = bh * 16 / 9;
             if (ow * 9 < oh * 16) bw = bh * ow / (oh ? oh : 1);   /* narrow window: use its shape */
             if (bw != g_menu_bw || bh != g_menu_bh) {
                 free(g_menu_buf); g_menu_buf = malloc((size_t)bw * bh * 4); g_menu_bw = bw; g_menu_bh = bh;
             }
             tex_size(T_MENU, bw, bh);
             menu_rows(&v);
-            if (v.peek != last_peek) { last_peek = v.peek; peek_frames = 25; }
+            u32 now = SDL_GetTicks();
+            if (v.peek != last_peek) {
+                preview_from = v.preview_mix;
+                preview_start = now;
+                last_peek = v.peek;
+                previewing = 1;
+            }
+            if (previewing) {
+                float t = (now - preview_start) / 180.0f;
+                if (t >= 1) { t = 1; previewing = 0; }
+                v.preview_mix = v.peek + (preview_from - v.peek) * (1-t)*(1-t)*(1-t);
+            }
+            u64 menu_start = g_menu_test ? SDL_GetPerformanceCounter() : 0;
             if (said_on && v.cursor < v.nrows) v.rows[v.cursor].help = g_menu_said;
             single_menu_draw(g_menu_buf, bw, bh, g_menu_back, g_menu_backw, g_menu_backh, &v, tabs, rows, &closeb);
             tex_put(T_MENU, 0, 0, bw, bh, g_menu_buf, bw);
             frame_clear(ow, oh);
             SDL_Rect dst = fit(0, 0, ow, oh, bw, bh);
             tex_draw(T_MENU, 0, 0, (float)bw, (float)bh, (float)dst.x, (float)dst.y, (float)dst.w, (float)dst.h, 0, 255, 1);
+            if (g_menu_test && getenv("PH_MENU_TIMING"))
+                fprintf(stderr, "[menu] %.3f ms\n", 1000.0 * (SDL_GetPerformanceCounter() - menu_start) / SDL_GetPerformanceFrequency());
             if (g_menu_test && ++test_n >= 3 && v.appear >= 1.5f) {   /* the harness: this picture (opened fully), as the window has it, and out */
                 u32 *buf = malloc((size_t)ow * oh * 4);
                 int write_png(const char *p, const u32 *argb, int w, int h);
@@ -1113,10 +1129,13 @@ static void menu_run(void) {
             }
             frame_show();
             last_ow = ow; last_oh = oh; last_cur = v.cursor; last_tab_d = v.tab; last_said = said_on; last_upd = upd;
-            if (peek_frames > 0) peek_frames--;
+            opening = v.appear < 1.0f;
             dirty = 0;
         }
-        SDL_Delay(14);
+        /* Present already waits for V-sync. Sleep only on an idle menu,
+         * waking on input or the next controller repeat poll. */
+        if (!done && !opening && !previewing && !g_menu_test)
+            SDL_WaitEventTimeout(NULL, 14);
     }
     if (g_menu_test) { g_next_tick = SDL_GetPerformanceCounter(); return; }
     last_tab = v.tab;

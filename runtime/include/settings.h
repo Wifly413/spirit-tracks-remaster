@@ -30,6 +30,7 @@ typedef struct {
     int nrows, cursor;
     MenuRow rows[MENU_MAX_ITEMS];
     int scheme;          /* button names for the hints: DLG_KBM / DLG_XBOX / DLG_PS */
+    float preview_mix;   /* minimap preview transition, 0..1 */
     float appear;        /* 0..1 opening animation */
     const u32 *pic; int pw, ph;   /* a picture beside the rows (a save state's), or NULL */
     const char *pic_caption;

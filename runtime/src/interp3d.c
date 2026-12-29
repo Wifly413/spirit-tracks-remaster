@@ -37,6 +37,7 @@ const char *const k_frame_rate_names[FR_COUNT] = {"Off (as the game)", "60", "12
 
 typedef struct {
     Poly *p; int n, cap, scale;
+    Poly *off; int noff, offcap;
     int *sub, *pos;   /* the polygons in the order the game sent them (p is in drawing order): sub[k] = index in p, pos[i] = k */
     GlFrame gf;
     u8 regs[0x100];   /* snapshot of 0x300..0x3FF regs for deferred slot rendering & interpolation */
@@ -145,6 +146,21 @@ static int clip_scale(const Poly *p, int n) {
     for (u32 limit = 1u << 24; scale > 1 && bits >= limit; limit <<= 1) scale >>= 1;
     return scale;
 }
+/* Offscreen casters belong to the same submission as the visible polygons.
+ * The GPU list is already being reused when an older frame is displayed. */
+#ifdef PH_SDL
+int gl3d_copy_offview(Poly **out, int *cap);
+void gl3d_shadow_source(Poly *off, int n, const SceneCam *cam);
+#else
+#define gl3d_copy_offview(out, cap) 0
+#define gl3d_shadow_source(off, n, cam) ((void)0)
+#endif
+static int draw_saved(const Rec *r, const Poly *const *order, int n, const GlFrame *gf) {
+    if (!g_game_ph) gl3d_shadow_source(r->off, r->noff, &r->cam);
+    int ok = gf->slot == 2 ? gl3d_render(order, n, gf) : gl3d_render_now(order, n, gf);
+    if (!g_game_ph) gl3d_shadow_source(NULL, 0, NULL);
+    return ok;
+}
 void interp3d_keep(int slot, const Poly *const *order, int n, const GlFrame *gf) {
     Rec *r = &g_rec[slot & 1];
     r->ok = 0;
@@ -165,6 +181,7 @@ void interp3d_keep(int slot, const Poly *const *order, int n, const GlFrame *gf)
     r->n = n; r->gf = *gf; r->gf.readback = 0; r->gf.out = NULL; r->gf.out_alpha = NULL;
     if (gf->regs) memcpy(r->regs, gf->regs, sizeof r->regs);
     r->cam = g_scene_cam[slot & 1];
+    r->noff = g_game_ph ? 0 : gl3d_copy_offview(&r->off, &r->offcap);
     r->frame = g_frames; r->serial = g_3d_serial + 1;   /* (gpu3d_vblank counts the render after drawing it) */
     r->loads = g_state_loads; r->ok = 1;
     hist_add(r->serial, r->frame);
@@ -183,7 +200,7 @@ int interp3d_draw_slot(int slot) {
     for (int i = 0; i < r->n; i++) ord[i] = &r->p[i];
     GlFrame gf = r->gf; gf.slot = slot & 1; gf.readback = 0; gf.regs = r->regs;
     g_scene_cam[slot & 1] = r->cam;
-    return gl3d_render_now(ord, r->n, &gf);
+    return draw_saved(r, ord, r->n, &gf);
 }
 
 /* ---- the match: newer polygon i -> older polygon g_match[i] (or -1) ----
@@ -273,7 +290,7 @@ static int cam_world(const SceneCam *k, float m[12], float eye[3]) {
     float inv0 = inv / p[0], inv5 = inv / p[5];
     for (int i = 0; i < 3; i++) {
         const float *r = c + i * 3;
-        m[i * 4] = r[0] * inv0; m[i * 4 + 1] = r[1] * inv5; m[i * 4 + 2] = -r[2] * inv;
+        m[i * 4] = r[0] * inv0; m[i * 4 + 1] = r[1] * inv5; m[i * 4 + 2] = -r[2] * inv + m[i * 4]*p[8] + m[i * 4 + 1]*p[9];
         eye[i] = m[i * 4 + 3] = -(c[9] * r[0] + c[10] * r[1] + c[11] * r[2]);
     }
     return 1;
@@ -953,6 +970,41 @@ static int project_k(Poly *p, const Vtx *in, int k) {
 static inline s32 iround_d(double v) { return (s32)(v >= 0.0 ? v + 0.5 : v - 0.5); }
 static inline s32 iround_f(float v) { return (s32)(v >= 0.0f ? v + 0.5f : v - 0.5f); }
 static inline s32 between(s32 a, s32 b, double t, int k) { return iround_d(((double)a + ((double)b - a) * t) * k); }
+/* A tile entering or leaving the view must scroll with the other tiles of
+ * the same sheet. Only propagate a uniform translation across a shared edge. */
+static int uv_step(int d, u32 tex, int axis) {
+    if (!(tex & (1u << (16 + axis)))) return d;
+    int period = 128 << ((tex >> (20 + 3 * axis)) & 7);
+    if (tex & (1u << (18 + axis))) period *= 2;
+    d %= period;
+    return d > period / 2 ? d - period : d < -period / 2 ? d + period : d;
+}
+static void scroll_edge(Poly *m, const Rec *A, const Rec *B, int older, float t) {
+    if (!m->repl || m->repl->mat != MAT_WATER || !g_link_ok) return;
+    for (int i = 0; i < B->n; i++) {
+        int j = g_match[i];
+        const Poly *b = &B->p[i];
+        if (j < 0 || b->tex != m->tex || b->pltt != m->pltt || g_ob[i].linked != 1) continue;
+        const Poly *a = &A->p[j];
+        int ds = 0, dt = 0, shared = 0;
+        for (int v = 0; v < b->nin; v++) {
+            const Vtx *va = &a->in[g_ob[i].map[v]], *vb = &b->in[v], *q = older ? va : vb;
+            int x = uv_step(vb->s - va->s, m->tex, 0), y = uv_step(vb->t - va->t, m->tex, 1);
+            if (v && (x != ds || y != dt)) { shared = 0; break; }
+            ds = x; dt = y;
+            for (int k = 0; k < m->nin; k++) {
+                const Vtx *r = &m->in[k];
+                if (q->x == r->x && q->y == r->y && q->w == r->w) { shared++; break; }
+            }
+        }
+        if (shared < 2) continue;
+        for (int k = 0; k < m->nin; k++) {
+            m->in[k].s = iround_f(m->in[k].s + (older ? ds : 0) - ds * (1.0f - t));
+            m->in[k].t = iround_f(m->in[k].t + (older ? dt : 0) - dt * (1.0f - t));
+        }
+        return;
+    }
+}
 /* one only one picture has, t of the way from `from` to `to` (each its own corners or where they are in the other) */
 static int put_followed(Poly *m, const s32 at[4][4], int older, double t, int k) {
     Vtx in[4];
@@ -985,7 +1037,10 @@ static void mix_worker(void *ctx, int wi, int nw) {
             m->nv = 0;
         } else *m = B->p[i];
         int keep = 1;
-        if (j < 0 && g_link_ok && g_ob[i].linked) keep = put_followed(m, g_ob[i].at, 0, t, kpic);
+        if (j < 0 && g_link_ok && g_ob[i].linked) {
+            scroll_edge(m, A, B, 0, ft);
+            keep = put_followed(m, g_ob[i].at, 0, t, kpic);
+        }
         else if (j < 0 && t < 0.5) keep = 0;
         if (j >= 0) {
             const Poly *a = &A->p[j];
@@ -1008,10 +1063,8 @@ static void mix_worker(void *ctx, int wi, int nw) {
                 in[v].z = between(g_link_ok ? g_ob[i].at[v][2] : va->z, vb->z, dt, k);
                 in[v].w = between(g_link_ok ? g_ob[i].at[v][3] : va->w, vb->w, dt, k);
                 if (va->s != vb->s || va->t != vb->t) {
-                    int ps = 16 * (8 << ((m->tex >> 20) & 7)), pt = 16 * (8 << ((m->tex >> 23) & 7));
-                    int ds = vb->s - va->s, dtt = vb->t - va->t;
-                    if (m->tex & (1u << 16)) { ds %= ps; if (ds > ps / 2) ds -= ps; if (ds < -ps / 2) ds += ps; }
-                    if (m->tex & (1u << 17)) { dtt %= pt; if (dtt > pt / 2) dtt -= pt; if (dtt < -pt / 2) dtt += pt; }
+                    int ds = uv_step(vb->s - va->s, m->tex, 0);
+                    int dtt = uv_step(vb->t - va->t, m->tex, 1);
                     if (abs(ds) * 2 <= span_s && abs(dtt) * 2 <= span_t) {
                         in[v].s = iround_f((float)vb->s - (float)ds * (1.0f - ft));
                         in[v].t = iround_f((float)vb->t - (float)dtt * (1.0f - ft));
@@ -1035,7 +1088,20 @@ static void mix_worker(void *ctx, int wi, int nw) {
         J->keep[i] = (u8)keep;
     }
 }
-static int render_pair(const Rec *A, const Rec *B, double t) {
+/* Only restore edge faces dropped by this interpolation. A visible
+ * face already casts from its full corners, including its own motion. */
+static void shadow_missing(Rec *src, const Poly *p) {
+    if (!p->clipped || p->nin < 3 || ((p->attr >> 16) & 31) != 31 ||
+        ((p->attr >> 4) & 3) == 3 || !is_persp(p)) return;
+    if (src->noff == src->offcap) {
+        Poly *q = realloc(src->off, sizeof(Poly) * (size_t)(src->noff + 64));
+        if (!q) return;
+        src->off = q; src->offcap += 64;
+    }
+    src->off[src->noff++] = *p;
+}
+
+static int render_pair(Rec *A, Rec *B, double t) {
     if (A->gf.S != B->gf.S || A->gf.ext != B->gf.ext) return 0;
     { static double f = -2; if (f == -2) { const char *e = getenv("PH_INTERPFORCE"); f = e ? atof(e) : -1; } if (f >= 0) t = f; }   /* (debug: every picture in between at this t) */
     if (t > 1) t = 1;
@@ -1056,6 +1122,10 @@ static int render_pair(const Rec *A, const Rec *B, double t) {
         g_mix_keep = kp; g_mix_keepcap = B->n + 256;
     }
     float ft = (float)t;
+    Rec *src = ft < 0.5f ? A : B;
+    int original_noff = src->noff;
+    extern int g_sun_shadows;
+    int guard = !g_game_ph && g_sun_shadows && src->cam.ok && src->cam.outdoors;
     int nm = 0;
     link_pair(A, B);
     int kpic = A->scale < B->scale ? A->scale : B->scale;
@@ -1071,6 +1141,8 @@ static int render_pair(const Rec *A, const Rec *B, double t) {
         int dbg = log_misses();
         for (int i = 0; i < nb; i++) {
             Poly *m = &g_mix[i]; int j = g_match[i];
+            if (guard && !g_mix_keep[i] && (src == B || j >= 0))
+                shadow_missing(src, &src->p[src == B ? i : j]);
             if (g_mix_keep[i]) {
                 if (tr_on && j >= 0) {
                     float ax, ay, bx, by, mx, my; centre(&A->p[j], &ax, &ay); centre(&B->p[i], &bx, &by); centre(m, &mx, &my);
@@ -1110,7 +1182,11 @@ static int render_pair(const Rec *A, const Rec *B, double t) {
                 if (!with && t >= 0.5) continue;
                 Poly *m = &g_mix[nb++];
                 *m = A->p[j];
-                if (with && !put_followed(m, g_oa[j].at, 1, t, kpic)) continue;
+                if (with) scroll_edge(m, A, B, 1, ft);
+                if (with && !put_followed(m, g_oa[j].at, 1, t, kpic)) {
+                    if (guard && src == A) shadow_missing(src, &A->p[j]);
+                    continue;
+                }
                 if (aligned(m)) {   /* beside the one sent before it, with that one's ID: elsewhere it would be drawn over the rest of its shape */
                     int at = -1; u64 key = loose_key(m, 1);
                     for (int k = A->pos[j] - 1; k >= 0 && k > A->pos[j] - 200 && at < 0; k--) {
@@ -1132,9 +1208,12 @@ static int render_pair(const Rec *A, const Rec *B, double t) {
         *m = *cb; m->ok = ca->ok && cb->ok;
         for (int i = 0; i < 12; i++) m->c[i] = ca->c[i] + (cb->c[i] - ca->c[i]) * ft;
         for (int i = 0; i < 16; i++) m->p[i] = ca->p[i] + (cb->p[i] - ca->p[i]) * ft;
+        m->sun_reach = ca->sun_reach + (cb->sun_reach - ca->sun_reach) * ft;
         m->t = ca->t + (cb->t - ca->t) * ft;
     }
-    return gl3d_render(g_mixp, nm, &gf) ? 1 : 0;
+    int drawn = draw_saved(src, g_mixp, nm, &gf);
+    src->noff = original_noff;
+    return drawn ? 1 : 0;
 }
 
 /* how far the next 3D picture is from the shown one, in frames (1 to 4; 0: not known) */
@@ -1163,11 +1242,11 @@ static int interp3d_redraw(void) {
     for (int i = 0; i < Rr->n; i++) ord[i] = &Rr->p[i];
     GlFrame gf = Rr->gf; gf.slot = 2; gf.readback = 0; gf.regs = Rr->regs;
     g_scene_cam[2] = Rr->cam;
-    return gl3d_render(ord, Rr->n, &gf) ? 1 : 0;
+    return draw_saved(Rr, ord, Rr->n, &gf) ? 1 : 0;
 }
 int interp3d_show(double frac) {
     { int clips_paused(void); if (clips_paused()) return interp3d_redraw() ? 2 : 1; }
-    const Rec *Z = &g_z, *A = &g_rec[g_hd_front & 1], *B = &g_rec[g_hd_back & 1];
+    Rec *Z = &g_z, *A = &g_rec[g_hd_front & 1], *B = &g_rec[g_hd_back & 1];
     if (!pair_ok(A, B) || B->serial != g_3d_serial) return 0;   /* (the newest is the last made) */
     { extern int g_3d_union, g_3d_skip_parity; if (g_3d_union || g_3d_skip_parity >= 0) return 0; }   /* (two-screen scenes) */
     double x = (double)g_frames + frac, a, rate, need, c;   /* x: the moment shown, in frames */

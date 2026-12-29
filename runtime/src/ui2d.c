@@ -438,6 +438,10 @@ static int look(const Snap *S, u32 *sig) {
             best = p->best; bx = p->bx; total = p->total; blit = p->blit;
         } else {
             int off[3] = {s->dx, (g_sw - 256) / 2, 0};
+            /* The ribbon is centred as a unit. The map covers its middle,
+             * so matching each repeated tile separately can shift one to
+             * a more exposed, identical patch under the inventory icon. */
+            if (s->p->e->hash == 0x5b3db81e73c4bf27ULL) off[0] = off[2] = off[1];
             for (int o = g_sw == 256 ? 2 : 0; o < (dark ? 6 : 3); o++) {   /* (then without the engine's effect: a window may turn it off) */
                 int q = o % 3; if (g_sw == 256 && q != 2) continue;
                 if ((q == 1 && off[1] == off[0]) || (q == 2 && g_sw != 256 && (off[2] == off[0] || off[2] == off[1]))) continue;
@@ -461,7 +465,7 @@ static int look(const Snap *S, u32 *sig) {
         int ok = seen[i] > 0; Found *a = &g_found[i];
         for (int j = 0; j < g_nf && !ok; j++) {
             const Found *b = &g_found[j];
-            if (seen[j] <= 0 || b->s->p != a->s->p || b->s->e != a->s->e || b->y != a->y || b->s->flip == a->s->flip) continue;
+            if (seen[j] <= 0 || b->s->p != a->s->p || b->s->e != a->s->e || b->y != a->y || (b->s->flip == a->s->flip && a->s->p->e->hash != 0x5b3db81e73c4bf27ULL)) continue;
             Found t = *a; t.x = a->s->x + b->x - b->s->x; t.lit = b->lit;   /* (where the other one is, the picture was moved as much) */
             int all, eq = t.x + a->s->w > 0 && t.x < g_cw ? same(&t, &all) : 0;
             if (eq >= 6) { *a = t; seen[i] = -eq; ok = 1; }
@@ -673,6 +677,17 @@ void ui2d_draw(u32 *dst, int k, const u32 *box) {   /* box: the picture, when a 
         int pw = s->w * k, ph = s->h * k;
         int bw = s->bw, bh = s->bh;
         const u8 *opaque = !s->affine && !f->fx ? (const u8 *)(hd + (size_t)pw*ph) : NULL;
+        /* Only the outside ends of the green action bar have a rounded cap.
+         * Its overlapping middle tiles reuse the same image as both ends. */
+        int middle = 0;
+        if (!s->affine && s->p->e->hash == 0x5b3db81e73c4bf27ULL) {
+            for (int j = 0; j < g_nf; ++j) {
+                const Found *b = &g_found[j];
+                if (b->s->p != s->p || b->y != f->y) continue;
+                int dx = (b->x - f->x) * ((s->flip & 1) ? -1 : 1);
+                if (dx > 0 && dx <= bw) { middle = 1; opaque = NULL; break; }
+            }
+        }
         static s8 vis[128 * 128];
         if (bw <= 128 && bh <= 128) {
             for (int ly = 0; ly < bh; ly++) {
@@ -764,7 +779,7 @@ void ui2d_draw(u32 *dst, int k, const u32 *box) {   /* box: the picture, when a 
                         const u32 *hrow = &hd[(size_t)(flipy ? ph - 1 - hy : hy) * pw];
                         u32 *d = &dst[(size_t)(Y * k + yy) * W + X * k];
                         if (plain && !flipx) {
-                            const u32 *hr = hrow + lx * k;
+                            const u32 *hr = hrow + (middle ? bw / 2 : lx) * k;
                             for (int xx = 0; xx < k; xx++, d++) {
                                 u32 c = hr[xx], ca = c >> 24;
                                 if (ca == 255) *d = c;
@@ -772,7 +787,7 @@ void ui2d_draw(u32 *dst, int k, const u32 *box) {   /* box: the picture, when a 
                             }
                         } else {
                             for (int xx = 0; xx < k; xx++, d++) {
-                                int hx = lx * k + xx;
+                                int hx = (middle ? bw / 2 : lx) * k + xx;
                                 u32 c = hrow[flipx ? pw - 1 - hx : hx];
                                 if ((nx || ny) && (c >> 24) < 255)
                                     *d = dst[(size_t)((Y + ny) * k + (ny < 0 ? 0 : ny > 0 ? k - 1 : yy)) * W + (X + nx) * k + (nx < 0 ? 0 : nx > 0 ? k - 1 : xx)];
