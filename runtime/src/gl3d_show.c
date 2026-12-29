@@ -39,7 +39,7 @@ static const char *k_quad_fs =
      * different phases of horizontal and vertical edges without history. */
     "  if (u_mode == 4) {\n"
     "    vec2 x = dFdx(v_uv), y = dFdy(v_uv);\n"
-    "    vec2 a = (3.0*x+y)*0.165, b = (3.0*y-x)*0.165;\n"
+    "    vec2 a = (3.0*x+y)*0.125, b = (3.0*y-x)*0.125;\n"
     "    vec4 s = texture(u_tex,v_uv+a) + texture(u_tex,v_uv-a) + texture(u_tex,v_uv+b) + texture(u_tex,v_uv-b);\n"
     "    o = vec4(s.rgb*0.25, 1.0); return;\n"
     "  }\n"
@@ -350,7 +350,7 @@ static void quad(GLuint tex, int tw, int th, float sx, float sy, float sw, float
     qBindTexture(GL_TEXTURE_2D, tex);
     int camera = !g_game_ph && !g_compare_ds && tex == g_ctex && !blend && dw > 0 && dh > 0;
     int reduce = (smooth || camera) && tex == g_ctex && dw > 0 && dh > 0 && sw >= 1.8f * dw && sh >= 1.8f * dh;
-    int resolve = camera && !reduce;
+    int resolve = camera && !reduce && sw >= 0.90f * dw && sh >= 0.90f * dh;
     if (resolve) smooth = 1;
     if (reduce) {
         /* A high-resolution camera in a small panel needs a footprint
@@ -386,6 +386,36 @@ void glshow_fill(float x, float y, float w, float h, u32 argb) {
     qUniform4f(Q.color, (float)((argb >> 16) & 255) / 255.0f, (float)((argb >> 8) & 255) / 255.0f, (float)(argb & 255) / 255.0f, a);
     qUniform4f(Q.dst, x, y, w, h);
     qDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+/* THE LAST PICTURE KEPT: a copy of what the window shows (without the pointer or the filters), for one screen to melt into
+ * the next or stay behind it while it slides in (single.c's veil). In parts: x, y, w, h in window pixels, k how strong. */
+static GLuint g_ktex, g_kfbo; static int g_ktw, g_kth, g_kok;
+void glshow_keep(void) {
+    if (!g_show) return;
+    qActiveTexture(GL_TEXTURE0);
+    if (!g_ktex || g_ktw != g_ow || g_kth != g_oh) {
+        if (!g_ktex) { qGenTextures(1, &g_ktex); qGenFramebuffers(1, &g_kfbo); }
+        qBindTexture(GL_TEXTURE_2D, g_ktex);
+        qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_ow, g_oh, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+        tex_params_post();
+        qBindFramebuffer(GL_FRAMEBUFFER, g_kfbo);
+        qFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_ktex, 0);
+        g_kok = qCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        g_ktw = g_ow; g_kth = g_oh;
+    }
+    g_show_dirty = 1;
+    if (g_kok) {
+        qDisable(GL_SCISSOR_TEST);
+        qColorMask(1, 1, 1, 1);
+        qBindFramebuffer(GL_READ_FRAMEBUFFER, g_pon ? g_pfbo : 0);
+        qBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_kfbo);
+        qBlitFramebuffer(0, 0, g_ow, g_oh, 0, 0, g_ow, g_oh, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+    show_state();
+}
+void glshow_kept(float x, float y, float w, float h, float k) {
+    if (!g_show || !g_kok || g_ktw != g_ow || g_kth != g_oh || w < 0.5f || h < 0.5f || k <= 0.002f) return;
+    quad(g_ktex, g_ktw, g_kth, x, g_kth - y, w, -h, x, y, w, h, k < 0.998f ? 1 : 0, (int)(k * 255 + 0.5f), 1);
 }
 void glshow_present(void) { post_finish(); SDL_GL_SwapWindow(g_swin); }
 int glshow_read(u32 *argb, int w, int h) {
@@ -625,6 +655,7 @@ static u32 g_mrim = 0x2A2018u, g_mshc = 0x000000u; static int g_msha = -1; stati
 void glshow_mini_style(u32 rim_rgb, u32 sh_rgb, int sh_alpha, float outer_rad) {
     g_mrim = rim_rgb; g_mshc = sh_rgb; g_msha = sh_alpha; g_morad = outer_rad;
 }
+float g_mini_cut = 1.0f;   /* how much of it shows, from its top (the map on its way up or down) */
 void glshow_mini_draw(float dx, float dy, float dw, float dh, float r, float b, float shx, float shy, int alpha, int smooth) {
     if (!g_show || !g_mprog || !g_mtex || !g_mtw || alpha <= 0) return;
     show_state();
@@ -651,7 +682,9 @@ void glshow_mini_draw(float dx, float dy, float dw, float dh, float r, float b, 
     qUniform2f(M.alpha, (float)alpha / 256.0f, sha);
     qUniform3fv(M.rim, 1, rim3);
     qUniform3fv(M.shc, 1, shc3);
+    if (g_mini_cut < 1.0f) { qEnable(GL_SCISSOR_TEST); int ch = (int)(dh * g_mini_cut + 0.5f); qScissor(0, g_oh - (int)(dy + 0.5f) - ch, g_ow, ch); }
     qDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (g_mini_cut < 1.0f) qDisable(GL_SCISSOR_TEST);
     g_mrim = 0x2A2018u; g_mshc = 0x000000u; g_msha = -1; g_morad = -1.0f;
     qUseProgram(g_qprog);
 }

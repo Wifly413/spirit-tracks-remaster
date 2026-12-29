@@ -173,22 +173,22 @@ static void split_by_colour(const u32 *img, Rect q) {
             }
         }
     /* A wide standalone button (Start, etc.) has one main coloured face occupying most of the component:
-     * keep the whole tight sprite bounds instead of slicing off its frame, bevel, badge, or icon. */
+     * keep the whole tight sprite bounds only when it doesn't include large transparent/shadow padding. */
+    int fs = gs_mode() == GS_FILESELECT;
     int qw = q.x1 - q.x0, qh = q.y1 - q.y0;
     if (nfaces == 1 && qw <= 242 && qh <= 76 && !(gs_mode() == GS_ADVENTURE && gs_ui_mode() == 6)) {
         int fa = (faces[0].x1 - faces[0].x0) * (faces[0].y1 - faces[0].y0);
-        if (fa * 10 >= qw * qh * 3) {
+        if (fa * 10 >= qw * qh * (fs ? 6 : 3)) {
             add_target(q);
             return;
         }
     }
     if (!nfaces) return;
-    /* Expand each coloured face into its own surrounding bevel/frame/left-badge via bounded multi-source BFS
-     * over the component's opaque cells. Vertical and right margins stay tight (+6/+8 DS px) so stacked buttons
-     * (Slot 1/Slot 2, Story/Battle) never bleed into their neighbour's badge or sword, while the left margin
-     * reaches up to 20 DS px to claim each button's own 1/2 diamond badge or sword icon. */
-    int fs = gs_mode() == GS_FILESELECT;
-    int maxd = fs ? 11 : 3;
+    /* Expand each coloured face into its own tight neutral bevel/outline via bounded multi-source BFS
+     * over the component's opaque cells. Staying within neutral bevel pixels (!hc) and tight margins
+     * keeps File Select cards (Slot 1/2, Start, Story/Battle) cleanly framed without slicing through
+     * protruding 1/2 diamond badges or bleeding into neighbouring buttons' icons. */
+    int maxd = fs ? 4 : 3;
     int head = 0, tail = 0;
     int fx0[16], fy0[16], fx1[16], fy1[16];
     for (int f = 0; f < nfaces; f++) {
@@ -221,10 +221,17 @@ static void split_by_colour(const u32 *img, Rect q) {
         for (int k = 0; k < 4; k++) {
             int X = x + d4[k][0], Y = y + d4[k][1];
             if (X < cx0 || X >= cx1 || Y < cy0 || Y >= cy1 || owner[Y][X] || !g_cell[Y][X]) continue;
-            if (!fs && hc[Y][X]) continue; /* outside file select: only neutral outlines/bevels */
+            if (hc[Y][X]) {
+                if (!fs) continue;
+                /* On File Select, include a card's tan/brown wooden bevel (r~168..190, g~123..152, b~71..94)
+                 * without crossing into bright green/orange 1/2 diamond badges, white digits, or swords. */
+                u32 c = img[(Y * 2) * 256 + X * 2];
+                int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+                if (!(r >= 40 && r <= 198 && g >= 30 && g <= 158 && b <= 105 && r > g + 15 && g > b + 15)) continue;
+            }
             if (fs) {
-                if (Y < face_y0[f] - 4 || Y > face_y1[f] + 3) continue;
-                if (X < face_x0[f] - 10 || X > face_x1[f] + 4) continue;
+                if (Y < face_y0[f] - 2 || Y > face_y1[f] + 2) continue;
+                if (X < face_x0[f] - 5 || X > face_x1[f] + 4) continue;
                 if (face_y0[f] >= 14 && Y < 13) continue; /* keep file select top title banner separate */
             }
             owner[Y][X] = (u8)(f + 1);
@@ -1394,12 +1401,109 @@ static int target_dx(Rect t) {
     }
     return best;
 }
+/* the soft shadow under File Select's cards and buttons (their outline is a dark brown, 49,41,0) */
+static int fs_shadow(u32 c) {
+    int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+    return r <= 36 && g <= 56 && b <= 40 && g > r + 8 && g > b + 8;
+}
+/* a File Select button's own body: the rows and columns it fills, without the icon that sticks out of it
+ * (Story's sword, Battle's gun) or its shadow */
+static Rect fs_body(const u32 *img, Rect q) {
+#define FS_ON(x, y) ((img[(y) * 256 + (x)] >> 24) && !fs_shadow(img[(y) * 256 + (x)]))
+    Rect r = q;
+    if (r.x0 < 0) r.x0 = 0;
+    if (r.y0 < 0) r.y0 = 0;
+    if (r.x1 > 256) r.x1 = 256;
+    if (r.y1 > 192) r.y1 = 192;
+    Rect all = r;
+    for (int side = 0; side < 2; side++)
+        while (r.y1 - r.y0 > 12) {
+            int y = side ? r.y1 - 1 : r.y0, n = 0;
+            for (int x = r.x0; x < r.x1; x++) n += FS_ON(x, y);
+            if (n * 2 >= r.x1 - r.x0) break;
+            if (side) r.y1--; else r.y0++;
+        }
+    for (int side = 0; side < 2; side++)
+        while (r.x1 - r.x0 > 24) {
+            int x = side ? r.x1 - 1 : r.x0, n = 0;
+            for (int y = r.y0; y < r.y1; y++) n += FS_ON(x, y);
+            if (n * 2 >= r.y1 - r.y0) break;
+            if (side) r.x1--; else r.x0++;
+        }
+    return r.y1 - r.y0 > 12 && r.x1 - r.x0 > 24 ? r : all;
+}
+/* ... and outwards, while the next row or column is still mostly button (inside `in`) */
+static Rect fs_grow(const u32 *img, Rect r, Rect in) {
+    if (in.x0 < 0) in.x0 = 0;
+    if (in.y0 < 0) in.y0 = 0;
+    if (in.x1 > 256) in.x1 = 256;
+    if (in.y1 > 192) in.y1 = 192;
+    for (int side = 0; side < 4; side++)
+        for (int k = 0; k < (side < 2 ? 14 : 32); k++) {
+            int n = 0;
+            if (side < 2) {
+                int x = side ? r.x1 : r.x0 - 1;
+                if (x < in.x0 || x >= in.x1) break;
+                for (int y = r.y0; y < r.y1; y++) n += y >= 0 && y < 192 && FS_ON(x, y);
+                if (n * 2 < r.y1 - r.y0) break;
+                if (side) r.x1++; else r.x0--;
+            } else {
+                int y = side == 3 ? r.y1 : r.y0 - 1;
+                if (y < in.y0 || y >= in.y1) break;
+                for (int x = r.x0; x < r.x1; x++) n += x >= 0 && x < 256 && FS_ON(x, y);
+                if (n * 2 < r.x1 - r.x0) break;
+                if (side == 3) r.y1++; else r.y0--;
+            }
+        }
+    return r;
+}
+#undef FS_ON
+/* File Select: the ring drawn on the button's own edge. Only the ring: the targets stay as they were found, the
+ * keys go from one to the next by them. */
+static Rect fs_ring(Rect r) {
+    const u32 *img = gs_mode() == GS_FILESELECT ? single_obj_layer() : NULL;
+    if (!img) return r;
+    Rect in = {0, 0, 256, 192};
+    for (int g = 0; g < g_ntg; g++) {   /* (not over the button beside it) */
+        Rect o = g_tg[g];
+        if (o.y1 <= r.y0 + 4 || o.y0 >= r.y1 - 4) continue;
+        if (o.x0 >= r.x1 - 4 && o.x0 < in.x1) in.x1 = o.x0;
+        if (o.x1 <= r.x0 + 4 && o.x1 > in.x0) in.x0 = o.x1;
+    }
+    int q = (r.y1 - r.y0) / 4;   /* (from its middle: Battle's gun reaches up to Story's edge, and so did its target) */
+    r.y0 = (s16)(r.y0 + q);
+    r.y1 = (s16)(r.y1 - q);
+    return fs_body(img, fs_grow(img, r, in));
+}
+/* The pen (or the mouse) and the ring: once it is lifted the ring comes back on what was touched, not on the screen's
+ * first button ("No" touched, and the ring went to "Yes"), and after a moment: most touches change the screen, and it
+ * flashed on the old one for two frames (2026-12-29) */
+static struct { int x, y, ui, mode; u64 at, answered; } g_pen;
+void st_ui_pen(int x, int y, int mode, int ui) {
+    g_pen.x = x; g_pen.y = y; g_pen.ui = ui; g_pen.mode = mode; g_pen.at = g_frames;
+    /* (an answer given with the pen: it lights up and the question goes; no ring on the other one meanwhile) */
+    for (int i = 0; i < g_nchoice; i++)
+        if (x >= g_choice[i].x0 && x < g_choice[i].x1 && y >= g_choice[i].y0 && y < g_choice[i].y1) g_pen.answered = g_frames;
+}
+void st_ui_answered(void) { if (g_nchoice) g_pen.answered = g_frames; }   /* (the same by the action or the roll button) */
+/* something is still drawn where that answer was, by either 2D engine */
+static int answer_drawn(const Rect *r) {
+    for (int i = 0; i < 256; i++) {
+        u16 a0, a1; memcpy(&a0, &g_oam[i * 8], 2); memcpy(&a1, &g_oam[i * 8 + 2], 2);
+        int y = a0 & 255, x = a1 & 511; if (y >= 192) y -= 256; if (x >= 256) x -= 512;
+        if ((a0 >> 8 & 3) != 2 && x >= r->x0 - 8 && x < r->x1 && y >= r->y0 - 8 && y < r->y1) return 1;
+    }
+    return 0;
+}
+static int pen_lately(u64 n) { return g_pen.at && g_frames >= g_pen.at && g_frames - g_pen.at < n; }
 int assist_st_focus(int *x0, int *y0, int *x1, int *y1, int *dx) {
-    if (!g_nav || !g_focus_ok) return 0;
-    *x0 = g_focus_rect.x0;
-    *y0 = g_focus_rect.y0;
-    *x1 = g_focus_rect.x1;
-    *y1 = g_focus_rect.y1;
+    if (!g_nav || !g_focus_ok || pen_lately(16)) return 0;
+    if (g_nchoice && g_pen.answered && g_frames >= g_pen.answered && g_frames - g_pen.answered < 90) return 0;
+    Rect r = fs_ring(g_focus_rect);
+    *x0 = r.x0;
+    *y0 = r.y0;
+    *x1 = r.x1;
+    *y1 = r.y1;
     *dx = target_dx(g_focus_rect);
     return 1;
 }
@@ -1530,6 +1634,9 @@ void st_ui_prepare(int mode, int ui) {
                         break;
                     }
                 }
+            if (pen_lately(40) && ui == g_pen.ui && mode == g_pen.mode)
+                for (int i = 0; i < g_ntg; i++)
+                    if (g_pen.x >= g_tg[i].x0 && g_pen.x < g_tg[i].x1 && g_pen.y >= g_tg[i].y0 && g_pen.y < g_tg[i].y1) g_focus = i;
             lost = 0;
         } else if (newbtn >= 0 && (g_frames_nav - popped >
                                        40 || /* (once per pop-up; its buttons come in a frame apart: the first in reading order) */
@@ -1572,6 +1679,7 @@ void st_ui_keys(AssistInput *in, AssistInput *prev, u16 dn, u16 *keys, u16 *ext,
     }
     if (in->roll && !prev->roll && g_nscript == 0 && g_nchoice) {
         const Rect *t = &g_tg[g_nchoice - 1];
+        st_ui_answered();
         st_tap((t->x0 + t->x1) * 0.5f, (t->y0 + t->y1) * 0.5f);
     } else if (in->roll && !prev->roll && g_nscript == 0) {
         int b = st_back_target();
@@ -1622,12 +1730,13 @@ void st_ui_choices(int mode, int ui, const int *touch) {
             memcpy(keep, g_choice, sizeof keep);
             nkeep = g_nchoice;
             kept_at = g_frames;
-        } else if (nkeep && g_frames - kept_at <= 2 && mode == GS_ADVENTURE && !gs_ui_changing() && ui != 3 && ui != 8 && !*touch) {
+        } else if (nkeep && g_frames - kept_at <= 2 && mode == GS_ADVENTURE && !gs_ui_changing() && ui != 3 && ui != 8 && !*touch && answer_drawn(&keep[0])) {
             memcpy(g_choice, keep, sizeof keep);
             g_nchoice = nkeep;
         } else
             nkeep = 0;
     }
+    if (!g_nchoice) g_pen.answered = 0;
 }
 
 void st_ui_move(int dx, int dy) {

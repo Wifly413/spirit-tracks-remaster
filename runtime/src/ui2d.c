@@ -200,7 +200,7 @@ static int obj_source(int e, int i, u16 *out, int *w, int *h, int *x, int *y, in
 static void see_note(void) {
     g_seen = 0; Fx2d f; gpu2d_fx(0, &f);
     int any = 0; for (int i = 0; i < 128 && !any; i++) any = semi(i);
-    if (!any || !f.eva || f.eva + f.evb != 16 || !(f.t2 & 0x21)) return;
+    if (!any || f.eva + f.evb != 16 || !(f.t2 & 0x21)) return;   /* (eva 0 too: a message box's first two pictures, not seen at all yet, came out as a black slab) */
     static s16 xs[1024]; static u16 q[64 * 64]; int W = gpu2d_wide_cols(0, xs), n = 0; if (W > WIDE_WMAX) return;
     memset(g_see_right, 0, sizeof g_see_right);
     g_seen = 1;
@@ -908,7 +908,20 @@ float in = (rr - 4.2f) * 0.7f;   /* (the sheet's middle: skipped to the other si
                     continue;
                 }
                 float a = d * k + 0.5f, b = (d - 1) * k + 0.5f; a = a < 0 ? 0 : a > 1 ? 1 : a; b = b < 0 ? 0 : b > 1 ? 1 : b;
-                *o = (u32)(a * 255 + 0.5f) << 24 | blend2(c0, c1, b);
+                u32 rgb = blend2(c0, c1, b);
+                if (d <= 0.5f / k && (s >> 24) && !grey_line(s)) {
+                    if (a <= 0.0f) continue;
+                    if (a < 1.0f) {
+                        u32 bg = *o, ba = bg >> 24;
+                        if (ba) {
+                            float oa = a + (ba / 255.0f) * (1.0f - a);
+                            float t = a / (oa > 1e-6f ? oa : 1.0f);
+                            *o = (u32)(oa * 255.0f + 0.5f) << 24 | blend2(bg, rgb, t);
+                            continue;
+                        }
+                    }
+                }
+                *o = (u32)(a * 255 + 0.5f) << 24 | rgb;
             }
     }
 }

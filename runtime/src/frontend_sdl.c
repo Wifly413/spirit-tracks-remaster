@@ -220,6 +220,26 @@ static void settings_apply(void);
 
 static int g_audio_rate = 48000;
 static int g_audio_fade_in;
+static s16 g_audio_prev[2];
+static double g_audio_phase;
+static float g_audio_gain = 1.0f;
+static void audio_fade_clear(void) {
+    if (!g_audio) return;
+    u32 queued = SDL_GetQueuedAudioSize(g_audio);
+    SDL_ClearQueuedAudio(g_audio);
+    if (queued > 0 && (g_audio_prev[0] || g_audio_prev[1])) {
+        s16 tail[128 * 2];
+        for (int i = 0; i < 128; i++) {
+            float k = (1.0f - (float)i / 128.0f) * g_audio_gain;
+            tail[i * 2] = (s16)(g_audio_prev[0] * k);
+            tail[i * 2 + 1] = (s16)(g_audio_prev[1] * k);
+        }
+        SDL_QueueAudio(g_audio, tail, sizeof tail);
+    }
+    g_audio_prev[0] = g_audio_prev[1] = 0;
+    g_audio_phase = 0.0;
+    g_audio_fade_in = 192;
+}
 static void audio_init(void) {
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) { LOG(0, "audio: %s\n", SDL_GetError()); return; }
     SDL_AudioSpec want = {0}, have;
@@ -241,9 +261,6 @@ static void audio_init(void) {
 static void audio_pump(void) {
     static s16 buf[8192 * 2];
     static s16 out[16384 * 2];
-    static s16 prev[2];
-    static double phase;
-    static float gain = 1.0f;
     static int was_silent = 1;
     int n = spu_take(buf, 8192);
     { void clips_audio(const s16 *, int); clips_audio(buf, n); }   /* (a clip's export keeps the sound) */
@@ -253,12 +270,13 @@ static void audio_pump(void) {
             /* brief fade-out tail to avoid a click when muting / entering fast-forward */
             s16 tail[128 * 2];
             for (int i = 0; i < 128; i++) {
-                float k = (1.0f - (float)i / 128.0f) * gain;
-                tail[i * 2] = (s16)(prev[0] * k);
-                tail[i * 2 + 1] = (s16)(prev[1] * k);
+                float k = (1.0f - (float)i / 128.0f) * g_audio_gain;
+                tail[i * 2] = (s16)(g_audio_prev[0] * k);
+                tail[i * 2 + 1] = (s16)(g_audio_prev[1] * k);
             }
             SDL_QueueAudio(g_audio, tail, sizeof tail);
-            prev[0] = prev[1] = 0;
+            g_audio_prev[0] = g_audio_prev[1] = 0;
+            g_audio_phase = 0.0;
             g_audio_fade_in = 192;
         }
         was_silent = silent ? 1 : was_silent;
@@ -269,18 +287,19 @@ static void audio_pump(void) {
     const u32 target = (u32)(g_audio_rate / 25);        /* ~40 ms target buffer (~2.4 frames) */
     const u32 max_q  = (u32)(g_audio_rate / 6);         /* ~166 ms emergency ceiling (after OS pause) */
     if (queued > max_q) {
-        SDL_ClearQueuedAudio(g_audio);
+        audio_fade_clear();
         queued = 0;
-        g_audio_fade_in = 192;
     }
-    if (queued < 256) {
-        /* prime ~30 ms of silence when starting from empty (boot / Esc menu / state load) so
-         * the hardware callback has comfortable headroom before the next frame arrives */
+    if (queued == 0) {
+        /* prime ~30 ms of silence only on a real empty queue (boot / Esc menu / state load / starvation)
+         * so a near-underrun lets DRC recover cleanly without a mid-wave click or 30 ms gap */
         static s16 zbuf[2048 * 2];
         u32 pad = (u32)(g_audio_rate * 3 / 100);
         if (pad > 2048) pad = 2048;
         SDL_QueueAudio(g_audio, zbuf, pad * 4);
         queued += pad;
+        g_audio_prev[0] = g_audio_prev[1] = 0;
+        g_audio_phase = 0.0;
         g_audio_fade_in = 192;
     }
     /* DRC: gently steer queue depth toward target (<= +-0.5% pitch adjustment, inaudible) */
@@ -290,18 +309,18 @@ static void audio_pump(void) {
     double step = (ds_rate / (double)g_audio_rate) * (1.0 - 0.005 * err);
     float want_gain = g_volume >= 100 ? 1.0f : (g_volume / 100.0f) * (g_volume / 100.0f);
     int out_n = 0;
-    double pos = phase;
+    double pos = g_audio_phase;
     while (pos < (double)n && out_n < 16384) {
         int idx = (int)pos;
         double frac = pos - (double)idx;
-        s32 l0 = idx == 0 ? prev[0] : buf[(idx - 1) * 2];
-        s32 r0 = idx == 0 ? prev[1] : buf[(idx - 1) * 2 + 1];
+        s32 l0 = idx == 0 ? g_audio_prev[0] : buf[(idx - 1) * 2];
+        s32 r0 = idx == 0 ? g_audio_prev[1] : buf[(idx - 1) * 2 + 1];
         s32 l1 = buf[idx * 2];
         s32 r1 = buf[idx * 2 + 1];
         double l = (double)l0 + ((double)l1 - (double)l0) * frac;
         double r = (double)r0 + ((double)r1 - (double)r0) * frac;
-        gain += (want_gain - gain) * 0.04f;
-        float k = gain;
+        g_audio_gain += (want_gain - g_audio_gain) * 0.04f;
+        float k = g_audio_gain;
         if (g_audio_fade_in > 0) {
             k *= (float)(192 - g_audio_fade_in) / 192.0f;
             g_audio_fade_in--;
@@ -314,9 +333,10 @@ static void audio_pump(void) {
         out_n++;
         pos += step;
     }
-    phase = pos - (double)n;
-    prev[0] = buf[(n - 1) * 2];
-    prev[1] = buf[(n - 1) * 2 + 1];
+    g_audio_phase = pos - (double)n;
+    if (g_audio_phase < 0.0) g_audio_phase = 0.0;
+    g_audio_prev[0] = buf[(n - 1) * 2];
+    g_audio_prev[1] = buf[(n - 1) * 2 + 1];
     if (out_n > 0) SDL_QueueAudio(g_audio, out, (u32)out_n * 4);
 }
 
@@ -613,6 +633,16 @@ static void esc_poll(void) {
 }
 
 static float pointer_maxx(void) { return g_layout == LAYOUT_SINGLE && g_canvas_h ? (float)g_canvas_w * 192 / g_canvas_h - 1 : g_w_bot - 1; }
+/* one screen melting into the next (single.c: veil_step), under the pointer */
+static void veil(int main) {
+    int single_veil(float r[4][5]); void glshow_keep(void); void glshow_kept(float x, float y, float w, float h, float k);
+    if (!g_gls || g_layout != LAYOUT_SINGLE || !g_canvas_w) return;
+    float r[4][5]; int n = single_veil(r);
+    if (n < 0) return;
+    if (!n) { if (main) glshow_keep(); return; }
+    float sx = (float)g_rect_canvas.w / g_canvas_w * g_ux, sy = (float)g_rect_canvas.h / g_canvas_h * g_uy;
+    for (int i = 0; i < n; i++) glshow_kept(g_rect_canvas.x * g_ux + r[i][0] * sx, g_rect_canvas.y * g_uy + r[i][1] * sy, r[i][2] * sx, r[i][3] * sy, r[i][4]);
+}
 static void draw_pointer(void) {
     SDL_Rect r = g_layout == LAYOUT_SINGLE ? g_rect_canvas : g_rect_bot;
     if (g_cur_visible && (u32)g_frames - g_cur_seen > 180) g_cur_visible = 0;
@@ -767,7 +797,7 @@ void frontend_state_loaded(int slot) {
     if (!g_headless) settings_apply();
     char msg[64]; snprintf(msg, sizeof msg, "State %d loaded", slot + 1);
     single_toast(msg);
-    if (g_audio) { SDL_ClearQueuedAudio(g_audio); g_audio_fade_in = 192; }
+    audio_fade_clear();
     g_next_tick = SDL_GetPerformanceCounter();
 }
 
@@ -1415,6 +1445,7 @@ void frontend_frame(void) {
         }
     }
 drawn:
+    veil(1);
     draw_pointer();
     {   /* debug: PH_SNAP=<frame> writes the composed window to build/snap.png */
         static long snap = -2;
@@ -1516,6 +1547,7 @@ drawn:
                 glshow_hd_draw(g_sub.dx, g_sub.dy, g_sub.dw, g_sub.dh, g_sub.smooth);
                 if (g_sub.mini_on) glshow_mini_draw(g_sub.mx, g_sub.my, g_sub.mdw, g_sub.mdh, g_sub.mr, g_sub.mb, g_sub.mshx, g_sub.mshy, g_sub.mini_a, g_sub.mini_sm);
                 tex_draw(T_CANVAS, 0, 0, (float)g_sub.cw, (float)g_sub.ch, (float)g_sub.rc.x, (float)g_sub.rc.y, (float)g_sub.rc.w, (float)g_sub.rc.h, g_sub.split ? 2 : 0, 255, 1);
+                veil(0);
                 draw_pointer();
                 subshot(k);
                 frame_show();

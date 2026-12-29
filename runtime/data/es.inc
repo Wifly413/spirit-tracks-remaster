@@ -352,6 +352,7 @@
     {"Train buttons", "Botones del tren"},
     {"Buttons of their own for driving the train. None chosen: the on-foot buttons drive it.", "Botones propios para conducir el tren. Si no eliges ninguno, valen los de ir a pie."},
     {"as on foot", "como a pie"},
+    {"as on foot:", "como a pie:"},
     {"Item button", "Botón de objeto"},
     {"Toggle: press the item button once to ready the item and aim, press it again to use it (twice quickly: used straight ahead).", "Alternar: pulsa una vez para preparar el objeto y apuntar, y otra para usarlo (dos veces seguidas: se usa hacia delante)."},
     {"Hold: hold the item button to aim and let go to use it; a quick press uses it straight ahead.", "Mantener: mantén pulsado para apuntar y suelta para usarlo; una pulsación rápida lo usa hacia delante."},

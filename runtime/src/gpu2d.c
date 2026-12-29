@@ -726,6 +726,9 @@ int g_screen_wide_w = 256, g_screen_wide_ext = 0;
 static int uf_find(int *par, int v) { while (par[v] != v) v = par[v] = par[par[v]]; return v; }
 
 static short g_anch[2][32][5]; static int g_nanch[2];   /* the edge-anchored HUD groups of the last layout, per engine */
+/* (Its code takes exactly the room it took in 1.0.0-beta.4: save states hold addresses into what comes after it. So
+ * the loops aren't split and the end is filled up; after a change here compare `objdump -t rt_gpu2d.o` with before.) */
+__attribute__((noinline, optimize("no-split-loops")))
 static void obj_layout(int e, int ext) {
     const u8 *oam = &g_oam[e ? 0x400 : 0];
     memset(g_objdx, 0, sizeof g_objdx);
@@ -754,7 +757,7 @@ static void obj_layout(int e, int ext) {
      * the same palette (one HUD element), then touching groups of different palettes
      * as long as the result stays HUD-sized: a dialogue box that overlaps the Menu
      * button doesn't swallow it. */
-    int pal[128], gy0[128], gy1[128], gx0[128], gx1[128];
+    int pal[128], gy0[128], gy1[128], gx0[128], gx1[128], apart = 0;
     for (int i = 0; i < 128; i++) pal[i] = rd16v((u8 *)&oam[i * 8 + 4]) >> 12;
     for (int pass = 0; pass < 2; pass++) {
         if (pass) for (int i = 0; i < 128; i++) if (vis[i]) {   /* group heights after pass 0 */
@@ -786,6 +789,14 @@ static void obj_layout(int e, int ext) {
                  * another palette; split, the lever slid out to the wide edge and left the box behind) */
                 int same_side = (gx1[a] >= 255 && gx1[b] >= 255 && gx0[a] >= 128 && gx0[b] >= 128) ||
                                 (gx0[a] <= 1 && gx0[b] <= 1 && gx1[a] <= 128 && gx1[b] <= 128);
+                /* ... and a tab at one side's edge never joins the bar that slides in or out below it (Spirit Tracks'
+                 * Menu tab, over the Menu bar: while little of the bar shows, both together are still HUD-sized, and as
+                 * one group reaching from edge to edge the tab went back to the DS's edge for those pictures). The bar
+                 * itself stays whole in the middle, as when it is all in */
+                /* (nor any piece of that bar alone, before the bar is whole: on the train the rails' button touches the
+                 * tab, and went to the edge with it over the arrow. They touch at the bar's top) */
+                int t = gy0[a] < gy0[b] ? a : b, w = t == a ? b : a;
+                if (!same_side && gy1[w] > 176 && ny1 - ny0 > 48 && gy1[t] - gy0[w] <= 6 && gx0[t] >= 128 && gx1[t] >= 255) { apart = 1; continue; }
                 if (ny1 - ny0 > 64 && (ea || eb) && !same_side) continue;
                 par[b] = a; gy0[a] = ny0; gy1[a] = ny1;
                 if (gx0[b] < gx0[a]) gx0[a] = gx0[b];
@@ -818,7 +829,7 @@ static void obj_layout(int e, int ext) {
         else if (cx0[r] < 0 && cx1[r] <= 128) kind = 1;
         else if (small && cx0[r] <= 8 && cx1[r] <= 128) kind = 1;
         else if (small && cx1[r] >= 248 && cx0[r] >= 128) kind = 2;
-        else if (cx0[r] <= 4 && cx1[r] >= 252 && cy1[r] - cy0[r] <= 48 && (cy1[r] >= 176 || cy0[r] <= 16)) kind = 3;
+        else if (cx0[r] <= 4 && cx1[r] >= 252 && cy1[r] - cy0[r] <= 48 && ((cy1[r] >= 176 && !apart) || cy0[r] <= 16)) kind = 3;
         /* a piece that swings or slides near an edge (Spirit Tracks' whistle cord) stays anchored to the
          * edge it was anchored to last frame while it is still on that side, or it jumps by the whole
          * extension each time it crosses the line */
@@ -1037,6 +1048,9 @@ static void obj_layout(int e, int ext) {
                                                              rd16v((u8 *)&oam[i * 8 + 4]), (s16)(x0[i] + k * P)};
                     }
                     (void)n0;
+#if defined(_WIN32) && defined(__x86_64__)
+                    __asm__ volatile("jmp 1f; .skip 464, 0x90; 1:");   /* (the filling: see above the function) */
+#endif
                 }
             }
         }

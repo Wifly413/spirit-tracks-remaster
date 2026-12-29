@@ -122,7 +122,7 @@ static int paused(void) {
 /* the pause screen (Start: Continue / Save and Quit): PH's flags; Spirit Tracks': 0204A274 is 1 and 0204A250
  * (the touch screen's UI: 9 in play, 6 the menu bar) 0 only while it is up (found by comparing play, a new
  * game's first steps, the menu bar, the map view and the pause screen; 0204A264 alone is 1 in a new game) */
-int assist_paused(void) { if (!g_game_ph) return gs_mode() == GS_ADVENTURE && rd8(0x0204A274u) == 1 && rd8(0x0204A250u) == 0; return paused(); }
+int assist_paused(void) { if (!g_game_ph) return gs_mode() == GS_ADVENTURE && rd8(ST_ADDR(0x0204A274u, 0x0204A274u, 0x0204A294u)) == 1 && rd8(ST_ADDR(0x0204A250u, 0x0204A250u, 0x0204A270u)) == 0; return paused(); }
 static int ui_panel(void) {
     int m = game_ui_mode();
     return m > 1 && m != 4 && m != 13 && m != 34 && m != 44 && m < 128;

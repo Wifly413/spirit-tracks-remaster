@@ -35,18 +35,18 @@ const char *tr(const char *s) {
     const char *t = find(s);
     if (t) return t;
     /* the same with its numbers as '#' */
-    char key[256]; const char *num[4]; int len[4], n = 0; size_t k = 0;
+    char key[256]; const char *num[4]; int len[4], n = 0, ok = 1; size_t k = 0;
     for (const char *p = s; *p; ) {
-        if (k + 2 > sizeof key) return s;
+        if (k + 2 > sizeof key) { ok = 0; break; }
         if (*p >= '0' && *p <= '9') {
-            if (n == 4) return s;
+            if (n == 4) { ok = 0; break; }
             num[n] = p; while (*p >= '0' && *p <= '9') p++;
             len[n] = (int)(p - num[n]); n++; key[k++] = '#';
         } else key[k++] = *p++;
     }
     key[k] = 0;
     static char out[8][320]; static int at;
-    if (!n || !(t = find(key))) {
+    if (!ok || !n || !(t = find(key))) {
         const char *c = strstr(s, ": "); char head[96];
         if (!c || (size_t)(c - s) + 2 > sizeof head) return s;
         memcpy(head, s, (size_t)(c - s) + 1); head[c - s + 1] = 0;

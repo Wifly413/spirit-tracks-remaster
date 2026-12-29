@@ -505,14 +505,32 @@ static int iris_fit_wide(const u32 *img, int w, int ext, float *cx, float *cy, f
     *cx = (float)X0; *cy = (float)Y0; *r = (float)rr;
     return 1;
 }
-static int g_iris_grow;   /* the iris's hole grew at its last fit (opening) */
+static int g_iris_grow, g_iris_shut;   /* the iris's hole grew at its last fit (opening); closing near r=0 */
 static u64 g_iris_trial, g_iris_rest;   /* an early start on trial (since), the early rule resting (since) */
 static float g_iris_trial_r;
+int single_iris_near_shut(void) { return g_iris_shut; }
 static void edge_cover(void) {
-    g_iris = 0;
+    int gl3d_iris_sides(float *x0, float *x1, int *near_shut);
+    g_iris = 0; g_iris_shut = 0;
     int w; const u32 *img = sc_touch_picture(0, &w);
     int ext = (w - 256) / 2;
     static int on, run_on, run_off;
+    static u64 gpu_iris_open = ~0ull;   /* when the GPU's iris was last seen with its hole open */
+    {
+        float ix0, ix1; int shut = 0;
+        if (!g_game_ph && ext >= 6 && !single_env.noedgecover && gl3d_iris_sides(&ix0, &ix1, &shut)) {
+            g_iris = 1; g_iris_shut = shut;
+            /* (the rules below, for the picture read back, let go: held since the iris shut, they closed the
+             * sides to a 4:3 frame for a dozen frames once it had opened) */
+            on = run_on = 0; g_iris_trial = 0; gpu_iris_open = shut ? ~0ull : g_frames;
+            float s = (float)g_ch / 192.0f, dw = w * s, dx = (g_cw - dw) * 0.5f;
+            float lx = dx + ix0 * s, rx = dx + ix1 * s;
+            if (lx > 0.5f) sc_fill(0, 0, lx + 1.5f, (float)g_ch, 0xFF000000u, 256, 0);
+            if (rx < (float)g_cw - 0.5f) sc_fill(rx - 1.5f, 0, (float)g_cw - rx + 2.0f, (float)g_ch, 0xFF000000u, 256, 0);
+            return;
+        }
+        if (gpu_iris_open != ~0ull && g_frames - gpu_iris_open < 24) { on = run_on = 0; return; }   /* (it has just opened wide) */
+    }
     u32 dc; memcpy(&dc, &g_io9[0], 4);
     u16 wv; memcpy(&wv, &g_io9[0x44], 2);
     int y0 = wv >> 8, y1 = wv & 0xFF;
@@ -530,24 +548,41 @@ static void edge_cover(void) {
     int brk = cine ? (kl >= 0 && kr >= 0 && abs(kl - kr) <= 4) : 0;
     static int lastk;
     if (brk) lastk = kl > kr ? kl : kr;
-    if (!cine) {   /* black just inside the DS screen's edges, a lit picture just outside */
-        /* (where a side shows something, the DS screen's edge next to it is black) */
-        int lit[2] = {0, 0}, hit[2] = {0, 0};
-        for (int y = 0; y < 192; y += 2) {
-            u32 li = px_avg(img, w, y, ext + 1, ext + 5), lo = px_avg(img, w, y, ext - 5, ext - 1);
-            u32 ri = px_avg(img, w, y, ext + 251, ext + 255), ro = px_avg(img, w, y, ext + 257, ext + 261);
-            if (px_lum(lo) > 90) { lit[0]++; hit[0] += px_lum(li) < 24; }
-            if (px_lum(ro) > 90) { lit[1]++; hit[1] += px_lum(ri) < 24; }
+    if (!cine) {   /* black just inside the iris model's outer vertical edge, lit picture just outside */
+        /* The iris model scales down as it closes: on its first frames its outer black boundary sits at
+         * column k in [4 .. ext] (outside the 4:3 DS edge) and moves inward toward ext as it shrinks.
+         * Scanning symmetric columns k on both sides catches both outdoor and dark-indoor transitions
+         * from the very first frame without waiting for the model to reach ext. */
+        int best_full = 0, best_corner = 0;
+        for (int k = 4; k <= ext + 2; k++) {
+            int lit[2] = {0, 0}, hit[2] = {0, 0}, chit[2] = {0, 0};
+            for (int y = 0; y < 192; y += 2) {
+                u32 lo = px_avg(img, w, y, k - 4, k), li = px_avg(img, w, y, k + 1, k + 5);
+                u32 ro = px_avg(img, w, y, w - k, w - k + 4), ri = px_avg(img, w, y, w - k - 5, w - k - 1);
+                int llo = px_lum(lo), lli = px_lum(li), lro = px_lum(ro), lri = px_lum(ri);
+                if (llo > 28) {
+                    lit[0]++;
+                    int h = lli < 18 && llo - lli >= 20;
+                    hit[0] += h;
+                    if (h && (y < 52 || y >= 140)) chit[0]++;
+                }
+                if (lro > 28) {
+                    lit[1]++;
+                    int h = lri < 18 && lro - lri >= 20;
+                    hit[1] += h;
+                    if (h && (y < 52 || y >= 140)) chit[1]++;
+                }
+            }
+            if (lit[0] >= 12 && lit[1] >= 12 && hit[0] * 10 >= lit[0] * 8 && hit[1] * 10 >= lit[1] * 8) {
+                best_full = 1;
+                break;
+            }
+            if (chit[0] >= 6 && chit[1] >= 6) best_corner = 1;
         }
-        brk = lit[0] >= 20 && lit[1] >= 20 && hit[0] * 10 >= lit[0] * 8 && hit[1] * 10 >= lit[1] * 8;
-        /* The iris's first frames, while its hole is still wider than the DS screen: the model's own edge shows as a
-         * break in one column of a widened side (kl / kr) and its hole as a big circle over the whole wide picture
-         * (`iris_fit_wide`, black only 40% round it yet: past the model's edge the scene shows). A circle alone isn't
-         * enough (a house's dark void round its lit floor gives them), so this start is on trial: the hole must shrink
-         * within 8 frames or the cover goes and this rule rests for 2 seconds. */
-        if (!brk && (kl >= 0 || kr >= 0) && g_frames - g_iris_rest > 120) {
+        brk = best_full;
+        if (!brk && ((kl >= 0 || kr >= 0) || best_corner) && g_frames - g_iris_rest > 120) {
             float fx, fy, fr;
-            if (iris_fit_wide(img, w, ext, &fx, &fy, &fr, 0.4f) && fr > 90 && fabsf(fx - (ext + 128)) < 48 && fabsf(fy - 96) < 48) {
+            if (iris_fit_wide(img, w, ext, &fx, &fy, &fr, 0.28f) && fr > 68 && fabsf(fx - (ext + 128)) < 56 && fabsf(fy - 96) < 56) {
                 brk = 1;
                 if (!g_iris_trial) { g_iris_trial = g_frames; g_iris_trial_r = fr; }
             }
@@ -587,9 +622,10 @@ static void edge_cover(void) {
           if (lg) fprintf(stderr, "[iris] f%llu brk %d iok %d c %.1f,%.1f r %.1f now %.1f rate %.2f grow %d\n", (unsigned long long)g_frames, brk, iok, icx, icy, ir, ir_now, irate, g_iris_grow); }
         if (iok > 0 && g_iris_grow) {
             float fx = icx > w * 0.5f ? icx : w - icx, fy = icy > 96 ? icy : 192 - icy;
-            if (ir_now * ir_now > fx * fx + fy * fy) { on = 0; iok = 0; g_iris_grow = 0; return; }   /* the whole picture is in the hole */
+            if (ir_now * ir_now > fx * fx + fy * fy) { on = 0; iok = 0; g_iris_grow = 0; g_iris_shut = 0; return; }   /* the whole picture is in the hole */
         }
         g_iris = 1;
+        g_iris_shut = !g_iris_grow && (iok <= 0 || ir < 38.0f);
         if (iok > 0) {
             float band = s * 0.5f;   /* half a DS row */
             for (float Y = 0; Y < g_ch; Y += band) {
@@ -636,57 +672,95 @@ static int bar_wood(u32 c) {   /* the frame's wood, its highlight and its outlin
     if (r < 40 && g < 40 && b < 40) return 2;   /* outline */
     return r >= 90 && r <= 200 && g < r - 30 && g >= 30 && b < g + 10 && b < 70;
 }
+static int g_bar_top = 192;   /* the row the menu bar starts at this frame (192: no bar) */
 static void st_bar_sides(void) {
+    g_bar_top = 192;
     int linger = g_bar_linger;
+    static u64 last; if (g_frames - last > 3) linger = 0; last = g_frames;   /* (back from the inventory, a screen of its own: the bar went with the field, and its two ends came back alone) */
     if (g_game_ph || !g_touch_ok || !g_touch_place.wide || g_screen_wide_ext <= 0) { g_bar_linger = 0; return; }
     int gs_ui_mode(void);
-    if (gs_ui_mode() == 6) linger = 24; else if (linger > 0) linger--;   /* (and while it slides away) */
+    u16 mb; memcpy(&mb, &g_io9[0x6C], 2);
+    int mm = (mb >> 14) & 3, mf = (mm == 1 || mm == 2) ? ((mb & 31) > 16 ? 16 : (mb & 31)) : 0;
+    /* (and while it slides in, from the moment the field gives way to it: its layer takes a frame to come, and asked for
+     * only once the bar stood, the bar rose as narrow as the DS's and its ends jumped to the window's edges; and while it
+     * slides away, or as long as the picture takes to go black over it) */
+    static int last_ui; int ui = gs_ui_mode(), opens = ui == -1 && last_ui == 1; last_ui = ui;
+    if (ui == 6 || opens) linger = 24; else if (linger > 0 && !(mm == 2 && mf > 0 && mf < 16)) linger--;
+    if (mm == 2 && mf >= 16 && ui != 6) linger = 0;   /* (gone black: what comes up again has no bar) */
     g_bar_linger = linger;
     if (!linger || job_width(g_job_a2d) != 256) return;
+    if (mm == 2 && mf >= 16) return;   /* fully faded to black */
     const u32 *a = g_job_a2d;
+    static int s_y0 = 192;
+    static u32 s_wood[192][2];
+    static int s_n[192][2];
+    static int s_in[2];
+    int fading = mm == 2 && mf > 0;
     int y0 = 192;
-    while (y0 > 100 && bar_wood(a[(y0 - 1) * 256]) && bar_wood(a[(y0 - 1) * 256 + 255])) y0--;
-    /* (while the bar slides in or out the layers rendered for this frame can be a frame behind the picture:
-     * it is carried on once it stands still) */
-    static int last_y0 = -1; int moving = y0 != last_y0; last_y0 = y0;
-    if (192 - y0 < 8 || moving) return;
+    if (!fading) {
+        while (y0 > 100 && bar_wood(a[(y0 - 1) * 256]) && bar_wood(a[(y0 - 1) * 256 + 255])) y0--;
+        /* (its top goes all the way across; on the train the corner buttons are pieces of wood for some frames) */
+        if (y0 < 192) { const u32 *q = a + (y0 < 191 ? y0 + 1 : y0) * 256; if (!(bar_wood(q[64]) && bar_wood(q[128]) && bar_wood(q[176]))) y0 = 192; }
+        s_y0 = y0;
+    } else {
+        y0 = s_y0;
+    }
+    g_bar_top = y0;
+    if (y0 > 191) return;
     const Placed *p = &g_touch_place;
     float s = p->s, L = p->x + g_screen_wide_ext * s, Rx = p->x + (g_screen_wide_ext + 256) * s;
     if (L <= 0.5f && Rx >= g_cw - 0.5f) return;
     int round = g_hd2d && !g_compare_ds, in[2] = {0};   /* (the 2D filter: the bottom corners are drawn round) */
+    int fade_k = fading ? (16 - mf) : 16;
     for (int y = y0; y < 192; y++) {
         const u32 *row = a + y * 256;
         float Y = p->y + y * s, H = s + 0.5f;
         for (int side = 0; side < 2; side++) {
-            /* the outer run: wood or outline from the DS screen's edge inward */
-            int n = 0; while (n < 8 && bar_wood(row[side ? 255 - n : n])) n++;
-            /* this row's wood: the commonest wood colour of the run (the outline where there is none) */
-            u32 c[8]; int cnt[8], nc = 0, best = -1;
-            for (int k = 0; k < n; k++) {
-                u32 v = row[side ? 255 - k : k];
-                if (bar_wood(v) != 1) continue;
-                int f = 0; while (f < nc && c[f] != v) f++;
-                if (f == nc) { c[nc] = v; cnt[nc++] = 0; }
-                cnt[f]++;
+            u32 wood; int n;
+            if (!fading) {
+                /* the outer run: wood or outline from the DS screen's edge inward */
+                n = 0; while (n < 8 && bar_wood(row[side ? 255 - n : n])) n++;
+                /* this row's wood: the commonest wood colour of the run (the outline where there is none) */
+                u32 c[8]; int cnt[8], nc = 0, best = -1;
+                for (int k = 0; k < n; k++) {
+                    u32 v = row[side ? 255 - k : k];
+                    if (bar_wood(v) != 1) continue;
+                    int f = 0; while (f < nc && c[f] != v) f++;
+                    if (f == nc) { c[nc] = v; cnt[nc++] = 0; }
+                    cnt[f]++;
+                }
+                for (int f = 0; f < nc; f++) if (best < 0 || cnt[f] > cnt[best]) best = f;
+                static u32 last_wood[2] = {0xFF733118u, 0xFF733118u};
+                wood = best >= 0 ? c[best] : 0xFF000000u;
+                if (best < 0 && bar_wood(row[128]) != 2) wood = last_wood[side];   /* (black only where the outline runs across) */
+                if (best >= 0) last_wood[side] = wood;
+                s_wood[y][side] = wood;
+                s_n[y][side] = n;
+            } else {
+                wood = s_wood[y][side];
+                n = s_n[y][side];
+                int rr = (((wood >> 16) & 255) * fade_k) >> 4;
+                int gg = (((wood >> 8) & 255) * fade_k) >> 4;
+                int bb = ((wood & 255) * fade_k) >> 4;
+                wood = 0xFF000000u | ((u32)rr << 16) | ((u32)gg << 8) | (u32)bb;
             }
-            for (int f = 0; f < nc; f++) if (best < 0 || cnt[f] > cnt[best]) best = f;
-            static u32 last_wood[2] = {0xFF733118u, 0xFF733118u};
-            u32 wood = best >= 0 ? c[best] : 0xFF000000u;
-            if (best < 0 && bar_wood(row[128]) != 2) wood = last_wood[side];   /* (black only where the outline runs across) */
-            if (best >= 0) last_wood[side] = wood;
             /* the window's edge to the run's inner end: the corner piece at the edge, wood after */
             int m = round && y < 184 ? n > 0 : n;   /* (enlarged smooth, the picture's own wood stays: the run's end would cut what is beside it in steps) */
             float x0 = side ? Rx - m * s : 0, x1 = side ? (float)g_cw : L + m * s;
             sc_fill(x0, Y, x1 - x0, H, wood | 0xFF000000u, 256, 0);
-            for (int k = 0; k < n && y >= 184; k++) {   /* (the rounded bottom corners: their outline) */
-                u32 v = row[side ? 255 - k : k];
-                if (v == wood || bar_wood(v) != 2) continue;
-                if (round) { in[side]++; continue; }
-                float X = side ? g_cw - (k + 1) * s : k * s;
-                sc_fill(X, Y, s + 0.5f, H, v | 0xFF000000u, 256, 0);
+            if (!fading) {
+                for (int k = 0; k < n && y >= 184; k++) {   /* (the rounded bottom corners: their outline) */
+                    u32 v = row[side ? 255 - k : k];
+                    if (v == wood || bar_wood(v) != 2) continue;
+                    if (round) { in[side]++; continue; }
+                    float X = side ? g_cw - (k + 1) * s : k * s;
+                    sc_fill(X, Y, s + 0.5f, H, v | 0xFF000000u, 256, 0);
+                }
             }
         }
     }
+    if (!fading) { s_in[0] = in[0]; s_in[1] = in[1]; }
+    else { in[0] = s_in[0]; in[1] = s_in[1]; }
     for (int side = 0; side < 2 && round; side++) {
         if (!in[side]) continue;
         float rad = 8 * s, y0f = p->y + 191 * s - rad;   /* (a quarter of a circle down to the lowest row, which is outline) */
@@ -873,11 +947,145 @@ static int pov_card(int k, int pov, float ox, float oy, float dw, float dh) {
     (void)g_3d_hd_w; (void)g_3d_hd_s;
     static u8 mk[448 * 192 * 4], bl[448 * 192 * 4]; static int made;
     if (!made) { for (int i = 0; i < 448 * 192; i++) mk[i * 4] = 1; made = 1; }
-    int pw, ph, ps;
-    if (!glshow_hd_compose(hb, NULL, w, (w - 256) / 2, mk, bl, &pw, &ph, &ps)) return 0;
+    int pw, ph, ps, slot = hb;
+    {   /* the seam camera draws this screen's list alone: its pictures are smoothed as the field's are (interp3d.c) */
+        extern int g_frame_rate, g_3d_skip_parity; int interp3d_show(double frac); double frontend_present_frac(void);
+        if (g_frame_rate && !live && latest && g_seam_cam && !g_game_ph && g_3d_skip_parity >= 0 && g_frames - g_s3d_frame[other] > 8) {
+            int i = interp3d_show(frontend_present_frac());
+            if (i == 2) slot = 2; else if (i == 1 && g_3d_hd_card[g_hd_back]) slot = g_hd_back;
+        }
+    }
+    if (!glshow_hd_compose(slot, NULL, w, (w - 256) / 2, mk, bl, &pw, &ph, &ps) &&
+        (slot == hb || !glshow_hd_compose(hb, NULL, w, (w - 256) / 2, mk, bl, &pw, &ph, &ps))) return 0;
     g_mainl.px = NULL; g_mainl.w = pw; g_mainl.h = ph; g_mainl.x = ox; g_mainl.y = oy; g_mainl.dw = dw; g_mainl.dh = dh;
     g_mainl.on = 1; g_mainl.gl = 1; g_mainl.soft = 0;
     return 1;
+}
+/* ONE SCREEN AFTER ANOTHER (Spirit Tracks). On the DS the map slides over the touch screen while the other one goes on
+ * showing the field; on one screen it came down over black, after a cut to black, and went the same way. While it slides,
+ * the field stays behind it: on its way in, the last picture of the field as it was (the frontend keeps it); on its way
+ * out, the field itself, live. The column beside it comes and goes with it. The other screens the game swaps at once
+ * melt into each other in a few frames (those it fades itself are left alone: there is only black to melt). */
+extern float g_mini_cut;   /* (how much of the map is drawn: gl3d_show.c) */
+static u64 g_map_gone, g_bar_gone;
+static int g_map_bare, g_map_out;   /* the map's rows still to come, of 192; it is going away */
+static struct { int kind, phase, t, seen, dark; float side; u64 at; int n; float r[4][5]; } g_veil = {.n = -1};
+enum { V_NONE, V_OPEN, V_MELT, V_CLOSE };
+static void map_slide(void) {
+    int gs_ui_mode(void);
+    static int whole; static u64 last;
+    if (g_frames - last > 3) whole = 0;
+    last = g_frames;
+    u16 v; memcpy(&v, &g_io9[0x412], 2);   /* (the touch screen's backgrounds go down with it; the map of the rails too, over a
+                                            * band of nothing and its own places wrapped round) */
+    int moving = gs_ui_mode() == -1;
+    g_map_bare = moving && v <= 192 ? v : 0;
+    if (moving && g_map_gone && g_frames - g_map_gone < 16) { g_map_bare = 192; g_map_out = 1; return; }   /* (the rails' map: the
+                            * field has its screen back already, and the two take turns for some frames) */
+    if (!g_map_bare) whole = 1;
+    g_map_out = whole && g_map_bare;
+}
+static void veil_rect(float x, float y, float w, float h, float k) {
+    if (w <= 0 || h <= 0 || k <= 0) return;
+    float *r = g_veil.r[g_veil.n++]; r[0] = x; r[1] = y; r[2] = w; r[3] = h; r[4] = k > 1 ? 1 : k;
+}
+u64 g_menu_at;   /* the last frame the menu's bar or a map was up */
+/* THE CORNER BUTTONS AS THE MENU OPENS. The game loads the bar's pictures over the buttons' own while it still shows them
+ * (from the card that took longer than they last; here it is done at once): on the train "Menu" and "Ruta" were pieces of
+ * wood for ten frames. The world stands still by then, so the last picture stays over those corners until the buttons'
+ * pieces give way to the bar's. */
+static void veil_corners(int ui) {
+    static u8 was[128 * 8]; static u64 at, since; static int last;
+    u16 pw; memcpy(&pw, &g_io9[0x304], 2);
+    const u8 *oam = &g_oam[pw & 0x8000 ? 0x400 : 0];
+    if (ui == 1) { memcpy(was, oam, sizeof was); at = g_frames; }
+    if (ui == -1 && last == 1) since = g_frames;
+    last = ui;
+    if (ui != -1 || g_frames - since > 16 || since - at > 2 || !g_touch_ok || !g_touch_place.wide) return;
+    static const u8 W[3][4] = {{8, 16, 32, 64}, {16, 32, 32, 64}, {8, 8, 16, 32}}, HH[3][4] = {{8, 16, 32, 64}, {8, 8, 16, 32}, {16, 32, 32, 64}};
+    int box[2][3] = {{0, 192, 0}, {0, 192, 0}};   /* how far in from its side, its top, how many pieces */
+    for (int i = 0; i < 128; i++) {
+        u16 a[3]; memcpy(a, oam + i * 8, 6);
+        if ((a[0] & 0x300) == 0x200 || (a[0] >> 14) == 3) continue;
+        int y = a[0] & 255, x = a[1] & 511, sh = a[0] >> 14, sz = a[1] >> 14, w = W[sh][sz];
+        if (x >= 256) x -= 512;
+        if (y < 160 || y >= 192 || y + HH[sh][sz] < 184) continue;
+        int side = x >= 192 ? 1 : x + w <= 64 ? 0 : -1;
+        if (side < 0) continue;
+        int old = 0;
+        for (int j = 0; j < 128 && !old; j++) {
+            u16 b[3]; memcpy(b, was + j * 8, 6);
+            old = a[1] == b[1] && (a[2] & 0x3FF) == (b[2] & 0x3FF) && abs(y - (b[0] & 255)) <= 4;
+        }
+        if (!old) continue;   /* (the bar's: its own pieces) */
+        int in = side ? 256 - x : x + w;
+        if (in > box[side][0]) box[side][0] = in;
+        if (y < box[side][1]) box[side][1] = y;
+        box[side][2]++;
+    }
+    float s = g_touch_place.s;
+    for (int k = 0; k < 2; k++) if (box[k][2]) {
+        float w = box[k][0] * s, y = (box[k][1] - 1) * s;
+        veil_rect(k ? g_cw - w : 0, y, w, g_ch - y, 1);
+    }
+}
+static u64 g_bar_gone;   /* when the bar went at once (Save: it doesn't slide) */
+static void veil_step(const u32 *top) {
+    { static u64 clock; if (g_frames < clock) g_menu_at = g_map_gone = g_bar_gone = 0; clock = g_frames; }   /* (a save state) */
+    { int ui = game_ui_mode(); if (ui == 2 || ui == 6 || ui == 8) g_menu_at = g_frames; }
+    const char *c = g_ctx_name ? g_ctx_name : "";
+    int kind = g_game_ph || g_compare_ds || game_mode() != 2 ? 0 : !strncmp(c, "field", 5) || !strcmp(c, "panel") ? 1 : !strcmp(c, "map") ? 2 : !strcmp(c, "menu") ? 3 : 0;
+    u16 ma, mb; memcpy(&ma, &g_io9[0x6C], 2); memcpy(&mb, &g_io9[0x46C], 2);
+    int fade = ((ma >> 14) == 2 && (ma & 31) > 13) && ((mb >> 14) == 2 && (mb & 31) > 13);
+    int dark = fade || (kind > 1 && sc_black_share(top) >= 99 && sc_black_share(g_job_touch) >= 99);
+    float H = (float)g_ch, W = (float)g_cw, mw = 256 * H / 192.0f;
+    int cont = g_frames - g_veil.at <= 2;
+    g_veil.at = g_frames; g_veil.n = 0;
+    if (!kind) { g_veil.phase = V_NONE; g_veil.kind = 0; g_veil.dark = 1; g_veil.n = -1; return; }
+    if (!cont || !g_veil.kind) g_veil.phase = V_NONE;
+    else if (kind != g_veil.kind && g_map_gone && g_frames - g_map_gone < 16) {}
+    else if (kind != g_veil.kind && g_veil.phase != V_OPEN) {
+        if (kind == 1 && g_veil.kind == 2 && g_map_out) g_map_gone = g_frames;
+        g_veil.phase = g_veil.dark ? V_NONE : g_veil.kind == 1 ? V_OPEN : V_MELT; g_veil.t = g_veil.seen = 0;
+    } else if (kind == 1 && g_veil.phase == V_OPEN) { g_veil.phase = V_MELT; g_veil.t = 0; }
+    if (kind == 2 && g_map_out && g_veil.phase == V_NONE && g_veil.kind == 2 && g_veil.side <= 0) { g_veil.phase = V_CLOSE; g_veil.t = 0; }
+    g_veil.kind = kind;
+    if (!g_map_out) g_veil.side = 0;
+    int t = g_veil.t++;
+    if (g_veil.phase == V_OPEN) {
+        if (kind == 2 && g_map_bare && g_map_bare < 192) g_veil.seen = 1;
+        if (!g_veil.seen && (kind == 2 ? g_map_bare >= 192 : dark) && t < 20) veil_rect(0, 0, W, H, 1);   /* (nothing there yet) */
+        else if (!g_veil.seen) { g_veil.phase = V_MELT; t = 0; g_veil.t = 1; }
+        else if (kind != 2 || !g_map_bare) g_veil.phase = V_NONE;
+        else {
+            float k = g_map_bare / 192.0f, y = (192 - g_map_bare) * H / 192.0f;
+            veil_rect(0, y, mw, H - y, 1);
+            veil_rect(mw, 0, W - mw, H, k * k * (3 - 2 * k));
+        }
+    }
+    if (g_veil.phase == V_CLOSE) {   /* (the column alone: the map is drawn over the field) */
+        float k = 1 - (t + 1) / 14.0f;
+        if (k > 0) veil_rect(mw, 0, W - mw, H, k * k * (3 - 2 * k)); else { g_veil.phase = V_NONE; g_veil.side = 1; }
+    }
+    if (g_veil.phase == V_MELT) {
+        float k = 1 - (t + 1) / 11.0f;
+        if (k > 0) veil_rect(0, 0, W, H, k * k * (3 - 2 * k)); else g_veil.phase = V_NONE;
+    }
+    {
+        static int bar = 192;
+        if (kind == 1 && cont && bar <= 176 && g_bar_top >= 190 && !dark && g_veil.phase == V_NONE && !g_veil.dark) {
+            g_bar_gone = g_frames; g_veil.phase = V_MELT; g_veil.t = 1; veil_rect(0, 0, W, H, 0.97f);
+        }
+        bar = kind == 1 ? g_bar_top : 192;
+    }
+    if (kind == 1 && g_veil.phase == V_NONE) veil_corners(game_ui_mode());
+    if (g_veil.phase == V_NONE) g_veil.dark = dark;   /* (of the picture kept) */
+}
+/* what of the picture kept goes over this one: n parts (x, y, w, h, strength), 0: keep this picture; -1: neither */
+int single_veil(float r[4][5]) {
+    if (g_frames - g_veil.at > 2) return -1;
+    if (g_veil.n > 0) memcpy(r, g_veil.r, sizeof g_veil.r);
+    return g_veil.n;
 }
 /* The map pauses movement but the game still submits the upper camera.
  * Centre its HD image behind the rounded aperture of the side panel. */
@@ -887,7 +1095,11 @@ static void map_panel(const u32 *top, float mw) {
     float x = mw + (col - pw) * 0.5f, y = g_ch * 0.04f;
     int panel = col > g_ch * 0.2f;
     int hd = 0;
-    if (panel && !g_game_ph && !g_compare_ds && game_ui_mode() == 2) {
+    if (!g_game_ph && g_map_out) {   /* (going away: the field behind it) */
+        float s = g_ch / 192.0f, w = (256 + 2 * g_3d_wide_ext) * s;
+        if (pov_card(POV_LIVE, 1, (g_cw - w) * 0.5f, 0, w, (float)g_ch)) { g_mini_cut = (192 - g_map_bare) / 192.0f; return; }
+    }
+    if (panel && !g_game_ph && !g_compare_ds && (game_ui_mode() == 2 || game_ui_mode() == 8 || game_ui_mode() == -1)) {
         float s = fmaxf(pw / 212.0f, ph / 160.0f);
         float w = (256 + 2 * g_3d_wide_ext) * s;
         hd = pov_card(POV_LIVE, 1, x + (pw - w) * 0.5f, y + ph * 0.5f - 96 * s, w, 192 * s);
@@ -1280,6 +1492,10 @@ static u32 g_cap[256 * 80];
 static u64 g_sts_plate;   /* the last frame the storybook's framed plate showed */
 static int st_story(int a_top) {
     if (g_game_ph || game_mode() != 2) { g_sts_plate = 0; return 0; }
+    {   /* (a small room with black round it, the menu's bar or a map just gone: the view shrank for a few frames) */
+        extern u64 g_menu_at;
+        if (g_menu_at && g_frames - g_menu_at < 120) { g_sts_plate = 0; return 0; }
+    }
     /* no HUD on the touch screen (in play there is always the Menu button) */
     int e = a_top ? 1 : 0, vis = 0;
     u32 dc; memcpy(&dc, &g_io9[e ? 0x400 : 0], 4);
@@ -1355,7 +1571,7 @@ static void place_story(const u32 *top2d) {
          * the glass beside the page while the camera pans to the next one (ST) */
         int w; sc_touch_picture(0, &w);
         float s = ph / 192.0f, ext = (w - 256) * 0.5f * s, dx = g_cw * 0.5f - w * 0.5f * s;
-        if (ext > 0.5f) { sc_fill(dx - 1, m - 1, ext + 1, ph + 2, 0xFF000000u, 256, 0); sc_fill(dx + w * s - ext, m - 1, ext + 1, ph + 2, 0xFF000000u, 256, 0); }
+        if (ext > 0.5f) { sc_fill(dx - 2, m - 1, ext + 3, ph + 2, 0xFF000000u, 256, 0); sc_fill(dx + w * s - ext - 1, m - 1, ext + 3, ph + 2, 0xFF000000u, 256, 0); }
     }
     if (!top2d) return;
     for (int y = 0; y < 80; y++) for (int x = 0; x < 256; x++) {   /* the words alone: the black stays the canvas's */
@@ -1572,7 +1788,7 @@ void single_compose(void) {
     double cpt0 = sc_cp_on() ? host_seconds() : 0;
     g_caption_bottom = 0;
     g_mainl.on = 0;
-    sc_mini_reset();
+    sc_mini_reset(); g_mini_cut = 1;
     { static int env = -1; if (env < 0) { env = getenv("PH_SPLIT") != NULL; if (env) g_split_ok = 1; } }   /* (harness: test the layered path) */
     /* this frame's 2D layers belong to the screens the engines are on now */
     if ((g_need & NEED_A2D) || capture) memcpy(g_s2d[0][a_top ? 0 : 1], g_job_a2d, sizeof g_s2d[0][0]);
@@ -1966,9 +2182,22 @@ void single_compose(void) {
             int assist_paused(void);
             int play = game_ui_mode() == 1 && !assist_paused();   /* (the pause screen is no play: no corner map, no HUD) */
             if (!play) g_ctx_name = "panel";
-            g_hud_alpha = !halted && !cine && !g_peek && !g_iris && play ? alpha : 0;
+            int shown = !halted && !cine && !g_iris && play ? alpha : 0, sea = g_game_ph && sc_course_is("sea");
+            if (!g_game_ph) {   /* it comes and goes in a few frames, not at once; after a black screen it waits a little (the
+                                 * door's circle starts a frame or two later: the map flashed alone on the black) */
+                static float v; static u64 last, black;
+                float d = g_frames - last > 3 || g_peek ? 1e9f : (float)(g_frames - last);
+                last = g_frames;
+                if (d > 1e8f) { v = 0; black = g_frames; }
+                if (!alpha) black = g_frames;
+                if (v > shown) v = fmaxf((float)shown, v - 40 * (d > 3 ? 3 : d));
+                else if (g_frames - black > 4) v = fminf((float)shown, v + 26 * (d > 3 ? 3 : d));
+                if (v > alpha) v = (float)alpha;
+                shown = (int)v;
+            }
+            g_hud_alpha = !g_peek ? shown : 0;
             if (g_peek) sc_minimap(top, 1, alpha);
-            else if ((sc_course_is("sea") || (!halted && !cine && !g_iris)) && alpha > 0 && !g_mini_hidden && play) sc_minimap(top, 0, (int)(alpha * g_mini_fade));
+            else if (sea ? alpha > 0 && !g_mini_hidden && play : shown > 0 && !g_mini_hidden) sc_minimap(top, 0, (int)((sea ? alpha : shown) * g_mini_fade));
             if (!g_peek) top_remark(top);
             if (!g_game_ph && !g_peek) sc_top_look(top, alpha, cine);
             /* (at sea the DS keeps the chart up through talk and the spyglass view:
@@ -1981,6 +2210,19 @@ void single_compose(void) {
          * was shown as the shipyard's board; on land too where the field's 3D stays on under it. Customize's upper
          * screen is mostly the ship (2D over 15% of it), the Collection's is its panel (all of it)) */
         sc_place_shipyard(top);
+    } else if (!capture && (touch == 1 || coll_sw) &&
+               sc_black_share(top) >= 99 && sc_black_share(g_job_touch) >= 99) {
+        /* FADE-TO-BLACK BETWEEN FIELD AND MENU: keep the canvas pure black instead of
+         * drawing a ghostly empty map frame or flashing a 2-pane blur layout for 1-2 frames. */
+        g_ctx_name = "menu";
+        sc_fill(0, 0, (float)g_cw, (float)g_ch, 0xFF000000u, 256, 0);
+    } else if (!capture && (touch == 1 || coll_sw) && (a_2d_coverage() > 70 || coll_sw) &&
+               (!g_want_menu || !job_width(g_job_mb[0]) || !job_width(g_job_mb[1])) &&
+               sc_black_share(top) >= 75 && sc_black_share(g_job_touch) >= 75) {
+        /* First frame entering a two-screen menu while still fading up from black: wait
+         * one frame for g_job_mb to populate so the 2-pane fallback never flashes. */
+        g_ctx_name = "menu";
+        sc_fill(0, 0, (float)g_cw, (float)g_ch, 0xFF000000u, 256, 0);
     } else if (!capture && (touch == 1 || coll_sw) && (a_2d_coverage() > 70 || coll_sw) && g_want_menu &&
                job_width(g_job_mb[0]) && job_width(g_job_mb[1]) &&
                sc_coverage(g_job_mb[0]) >= 95 && sc_coverage(g_job_mb[1]) >= 95) {
@@ -2104,6 +2346,7 @@ void single_compose(void) {
             g_ctx_name = "flute";
             place_flute(touch);
         } else {
+            if (!g_game_ph) map_slide();
             map_panel(top, mw);
             int mrole = !g_game_ph && game_ui_mode() == 2 ? R2D_MAP : R2D_UI;
             if (!sc_map_gpu(g_job_touch, mw, (float)g_ch, mrole))
@@ -2294,8 +2537,8 @@ void single_compose(void) {
         float s = (float)g_ch / 384.0f;
         /* at high resolution when the card has both halves (gl3d.c glshow_hd_stack): this frame's picture goes over its
          * own half, the other keeps the one before */
-        extern u64 g_hd_used; extern int g_stack_rows, g_hd_front; int glshow_hd_stack(int half, int slot, int ds_w, int *w, int *h);
-        g_hd_used = g_frames; g_stack_rows = g_ch / 2;
+        extern u64 g_hd_used; extern int g_stack_rows, g_stitched_3d, g_hd_front; int glshow_hd_stack(int half, int slot, int ds_w, int *w, int *h);
+        g_hd_used = g_frames; g_stack_rows = g_ch / 2; g_stitched_3d = 1;
         int nk = g_s3d_frame[0] > g_s3d_frame[1] ? 0 : 1, hw, hh, hd = 0;
         if (g_split_ok && !g_mainl.on && g_s3d_w[0] == g_s3d_w[1] && glshow_hd_stack(g_s3d_frame[nk] == g_frames ? nk : -1, g_hd_front, g_s3d_w[nk], &hw, &hh)) {
             hd = 1; float dw = g_s3d_w[nk] * s;
@@ -2342,7 +2585,18 @@ void single_compose(void) {
     }
     {   /* menu focus (assist.c): a ring around the focused button / item */
         int x0, y0, x1, y1, dx;
-        if ((g_touch_ok || g_hud_ok) && assist_focus(&x0, &y0, &x1, &y1, &dx)) {
+        /* the pause screen's buttons slide in and out, and the ring ran after them: it waits until they stand still */
+        static u32 sum; static u64 moved, paused_at; int assist_paused(void);
+        if (!g_game_ph) {
+            u16 pw; memcpy(&pw, &g_io9[0x304], 2);
+            const u8 *o = &g_oam[pw & 0x8000 ? 0x400 : 0]; u32 h = 0;
+            for (int i = 0; i < 128; i++) { u32 v; memcpy(&v, o + i * 8, 4); h = h * 31 + v; }
+            if (h != sum) { sum = h; moved = g_frames; }
+            if (assist_paused()) paused_at = g_frames;
+        }
+        if (g_bar_gone && g_frames - g_bar_gone < 12) {}   /* (the bar just went: the ring stood alone on the black) */
+        else if (paused_at && g_frames - paused_at < 20 && (g_frames - moved < 8 || g_frames != paused_at)) {}
+        else if ((g_touch_ok || g_hud_ok) && assist_focus(&x0, &y0, &x1, &y1, &dx)) {
             /* (scenes through one camera draw the touch screen's sprites full size over the view (draw_hud): the ring
              * goes where they are, not on the view's own mapping of the touch screen. Spirit Tracks' Tower lobby, "Do you
              * want to go back to the entrance?": the ring sat on the message's words) */
@@ -2376,7 +2630,7 @@ void single_compose(void) {
                     s = m->s; w = (rx1 - rx0) * s; h = (ry1 - ry0) * s;
                 }
             }
-            float t = g_ch * 0.008f, pad = g_ch * 0.006f;
+            float t = g_ch * 0.0050f, pad = g_ch * 0.0012f;
             float x = X0 - pad, y = Y0 - pad; w += 2 * pad; h += 2 * pad;
             sc_focus_ring(x, y, w, h, t);
         }
@@ -2394,7 +2648,7 @@ void single_compose(void) {
     g_want_fs = !capture && game_mode() == 3;
     if (!g_want_fs && g_fs_board) { free(g_fs_board); g_fs_board = NULL; }
     int in_map_view = !capture && touch == 1 && !coll_sw && a_has_3d && !g_game_ph && (game_ui_mode() == 2 || game_ui_mode() == 3) && a_2d_coverage() <= 70;
-    g_want_menu = !capture && (touch == 1 || coll_sw) && game_mode() == 2 && !in_map_view;
+    g_want_menu = !capture && (touch == 1 || coll_sw || (!g_game_ph && (g_bar_linger > 0 || game_ui_mode() == 6))) && game_mode() == 2 && !in_map_view;
     {   /* the next frame's needs, from what this one showed */
         g_need = 0;
         if (capture) {
@@ -2413,12 +2667,14 @@ void single_compose(void) {
             if (!a_has_3d) g_need |= NEED_TOUCH;                         /* 2D-only screens */
             if (kind == TOP_TEXT) g_need |= a_top ? NEED_A2D : NEED_B2D; /* the message box */
             if (!strcmp(g_ctx_name, "storybook")) g_need |= a_top ? NEED_A2D : NEED_B2D;   /* (the narration, however short) */
-            if (g_bar_linger && !a_top) g_need |= NEED_A2D;              /* Spirit Tracks' menu bar, carried to the edges */
+            if ((g_bar_linger || (!g_game_ph && game_ui_mode() == 6)) && !a_top) g_need |= NEED_A2D;              /* Spirit Tracks' menu bar, carried to the edges */
             if (!strcmp(g_ctx_name, "flute")) g_need |= NEED_FLUTE | NEED_A2D | NEED_B2D;   /* the flute's pipes over its own 3D; each screen's 2D (the touch screen's text box) */
             g_wide_touch_off = 0;
         }
     }
     note_bg_layers();
+    veil_step(top);
+    if (!g_game_ph && !strcmp(g_ctx_name, "menu")) { extern u64 g_hd_used; g_hd_used = g_frames; }   /* (the first picture back was the DS's own, coarse) */
     request_jobs(other);   /* for the next frame */
     if (sc_cp_on()) {
         static double tot; static int n; tot += host_seconds() - cpt0;
@@ -2431,10 +2687,14 @@ void single_compose(void) {
     sc_canvas_end();
     /* stitched scenes want a wider 3D picture than the field view */
     {
+        extern int g_stack_rows, g_stitched_3d;
         int last_view = !strncmp(g_ctx_name ? g_ctx_name : "", "last fight", 10);   /* (Malladus's last fight: one screen's view, as Crayk's) */
+        int stitched_next = !ledger && capture && !(one_view || one_cam || title_view) && !sc_course_is("boss_pluck") && !last_view;
         int want = one_view || one_cam || title_view ? (int)(g_cw * 192.0f / g_ch + 0.5f) + 2
-                 : capture && !sc_course_is("boss_pluck") && !last_view ? (int)(g_cw * 384.0f / g_ch + 0.5f) : -1;
+                 : stitched_next ? (int)(g_cw * 384.0f / g_ch + 0.5f) : -1;
         g_3d_ext_override = ledger ? 0 : want < 0 ? -1 : ((want - 256) / 2 > 256 ? 256 : (want - 256) / 2);
+        g_stitched_3d = stitched_next;
+        g_stack_rows = stitched_next ? g_ch / 2 : 0;
     }
 }
 

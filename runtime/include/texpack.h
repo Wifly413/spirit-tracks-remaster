@@ -16,6 +16,7 @@ void texpack_select(int mode);   /* 0 disabled, 1 base, 2 with terrain */
 const TexRepl *texpack_find(u64 hash);               /* NULL: none, or still being read (in the background) */
 const TexRepl *texpack_builtin(u64 old_hash);        /* the pictures the port draws itself */
 void texpack_reload(void);                           /* read the folder again (new and changed pictures) */
+u32 texpack_generation(void);                        /* incremented on every reload */
 int texpack_count(void); int texpack_waiting(void);  /* pictures in the folder / not read yet */
 int texpack_has(u64 hash);                           /* there is a picture for it, read or not */
 int texpack_tints(const u64 **h, const u64 **shape);  /* the pictures whose colours the game animates (textures/fx/tintes.txt, formas.txt) */

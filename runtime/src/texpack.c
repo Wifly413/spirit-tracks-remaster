@@ -57,6 +57,8 @@ typedef struct {
 } Slot;   /* early: read ahead, not asked for yet */
 static Slot g_slot[NSLOT];
 static int g_scanned, g_count;
+static u32 g_reload_gen;
+u32 texpack_generation(void) { return g_reload_gen; }
 static u64 g_dumped[NSLOT]; static int g_ndumped;   /* (a table like g_slot's: 0 empty) */
 
 static Slot *slot(u64 h, int make) {
@@ -363,6 +365,7 @@ void texpack_reload(void) {
     g_ntints = 0;
     memset(g_shapes, 0, sizeof g_shapes);
     memset(g_slot, 0, sizeof g_slot); g_bytes = 0; g_count = 0; g_scanned = 0;
+    g_reload_gen++;
     pthread_mutex_unlock(&g_mx);
 }
 void texpack_select(int mode) {

@@ -173,7 +173,7 @@ static const char *k_poly_fs =
     "  if (any(lessThan(l, vec3(0.0))) || any(greaterThan(l, vec3(1.0)))) return 1.0;\n"
     "  float s = 0.0, lz = l.z - u_sbias;\n"
     "  for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) s += texture(u_smap, vec3(l.xy + vec2(i, j) * u_stex, lz));\n"
-    "  float fade = u_sun == 2 ? smoothstep(0.62 * u_sreach, u_sreach, v_pp.z) : 0.0;\n"
+    "  float fade = u_sun == 2 ? smoothstep(0.75 * u_sreach, u_sreach, v_pp.z) : 0.0;\n"
     "  vec2 edgeDist = min(l.xy, 1.0 - l.xy);\n"
     "  if (u_sun == 2) fade = max(fade, 1.0 - smoothstep(2.5*u_stex, 0.025, min(edgeDist.x, edgeDist.y)));\n"
     "  return mix(s / 25.0, 1.0, fade);\n"
@@ -246,12 +246,6 @@ static const char *k_poly_fs =
     "  return min(col, vec3(1.0));\n"
     "}\n"
     /* the sea under the rails keeps the game's own picture (its cells are some seven units wide there, a dozen times the net used on foot): only the swell, the glints and the sky's reflection are added */
-    /* Integrate moving water lines over a small screen-space footprint.
-     * Sample both the deep tile and its projection beneath the surf alike. */
-    "vec4 sea_sample(sampler2D tex, vec2 uv, vec2 dx, vec2 dy) {\n"
-    "  vec2 a = 2.0 * dx + 0.85 * dy, b = 2.0 * dy - 0.85 * dx;\n"
-    "  return 0.2 * (textureGrad(tex, uv, dx, dy) + textureGrad(tex, uv+a, dx, dy) + textureGrad(tex, uv-a, dx, dy) + textureGrad(tex, uv+b, dx, dy) + textureGrad(tex, uv-b, dx, dy));\n"
-    "}\n"
     "vec3 mar_tren(vec3 c, vec3 w, float dist, vec2 gx, vec2 gy) {\n"
     "  float k = esc() / 3.4, t = u_time; w *= k; gx *= k; gy *= k; dist *= k; vec2 f = w.xz * 1.06, fx = gx * 1.06, fy = gy * 1.06; float cerca = 1.0 - smoothstep(6.0, 30.0, dist), linea = u_out == 2 ? smoothstep(0.30, 0.65, c.r) : smoothstep(0.55, 0.72, c.r);\n"
     "  vec2 n = textureGrad(u_agua, f * 0.6 + vec2(0.021, 0.013) * t, fx * 0.6, fy * 0.6).ba + textureGrad(u_agua, f.yx * 1.3 - vec2(0.031, 0.017) * t, fx.yx * 1.3, fy.yx * 1.3).ba - 1.0;\n"
@@ -325,7 +319,7 @@ static const char *k_poly_fs =
     "        float footprint = max(length(dx * vec2(R)), length(dy * vec2(R)));\n"
     "        float bias = 1.0 + 0.65 * smoothstep(2.0, 12.0, footprint); dx *= bias; dy *= bias;\n"
     "      }\n"
-    "      tx = u_mat == 2 && rx && ry && u_out != 2 && (u_fx & 1) != 0 ? sea_sample(u_tex, uv, dx, dy) : textureGrad(u_tex, uv, dx, dy);\n"
+    "      tx = textureGrad(u_tex, uv, dx, dy);\n"
     "      if (need_col && u_mat == 1 && (u_fx & 1) != 0 && rx && ry) {\n"   /* (a meadow's tile: patches of it moved aside, so its repeating isn't seen) */
     "        wp = world(); has_wp = true;\n"
     "        vec2 w = wp.xz * esc(); float q = smoothstep(0.38, 0.62, vn(w * 0.83 + 3.0) * 0.75 + vn(w * 2.7) * 0.25);\n"
@@ -398,12 +392,14 @@ static const char *k_poly_fs =
     /* The foam and the shallow gradient sit above the sea. Project the
      * view ray to the actual water plane before sampling the moving net.
      * Composite once per surface instead of clipping the net at the sand. */
-    "        if (u_marc.a > 0.0 && u_out != 2 && u_alpha == 31 && abs(wn.y) > 0.6) {\n"
+    "        if (u_marc.a > 0.0 && u_out != 2 && (u_alpha == 31 || u_mat == 7) && abs(wn.y) > 0.6) {\n"
     "          mat2 m = mat2(u_maru.x, u_marv.x, u_maru.y, u_marv.y);\n"
     "          vec3 ray = wp - u_eye; float h = min(ray.y, -0.001), k = (u_sealevel - u_eye.y) / h;\n"
     "          vec2 uv = m * (u_eye.xz + ray.xz * k) + vec2(u_maru.z, u_marv.z);\n"
     "          vec2 dx = m * (gx.xz - ray.xz * (gx.y / h)) * k, dy = m * (gy.xz - ray.xz * (gy.y / h)) * k;\n"
-    "          vec3 r = sea_sample(u_mar, uv, dx, dy).rgb * u_marc.rgb;\n"
+    "          vec2 msz = vec2(textureSize(u_mar, 0));\n"
+    "          float mfp = max(length(dx * msz), length(dy * msz)), mb = 1.0 + 0.65 * smoothstep(2.0, 12.0, mfp);\n"
+    "          vec3 r = textureGrad(u_mar, uv, dx * mb, dy * mb).rgb * u_marc.rgb;\n"
     "          float foam = u_mat == 7 ? smoothstep(0.45, 0.80, col.r) : 0.0;\n"
     "          col = mix(col, r, u_marc.a * (1.0 + 0.4 * smoothstep(0.30, 0.70, r.r)) * (1.0 - foam)); }\n"
     "        else if (u_mat == 2 && u_out != 2 && u_alpha < 31) fa *= 1.0 + 0.4 * smoothstep(0.30, 0.70, col.r);\n"
@@ -417,9 +413,9 @@ static const char *k_poly_fs =
     "  if (u_mat == 2 && (u_wrap & 3) == 3 && u_alpha < 31 && u_zbias != 0 && (u_fx & 1) != 0 && u_out != 2 && u_marc.a > 0.0) discard;\n"
     /* The shallow strip slopes through the sand. Keep a continuous blue
      * body beneath the foam while preserving the dry and deep ends. */
-    "  if (u_mat == 7 && u_alpha == 31 && u_marc.a > 0.0 && (u_fx & 1) != 0 && u_out != 2) {\n"
-    "    float blue = smoothstep(0.10, 0.38, v_st.y / (16.0 * float(u_tsize.y)));\n"
-    "    fa = mix(fa, 30.0, blue * smoothstep(3.0, 23.0, fa)); }\n"
+    "  if (u_mat == 7 && u_marc.a > 0.0 && (u_fx & 1) != 0 && u_out != 2) {\n"
+    "    float af = float(u_alpha) / 31.0, blue = smoothstep(0.10, 0.38, v_st.y / (16.0 * float(u_tsize.y)));\n"
+    "    fa = mix(fa, 30.0 * af, blue * smoothstep(3.0 * af, 23.0 * af, fa)); }\n"
     "  if (ca == 0) discard;\n"
     "  if ((u_disp & 4) != 0 && ca <= u_aref) discard;\n"
     "  if (u_pass == 0 || u_pass == 8 ? ca < 31 : ca == 31) discard;\n"
@@ -882,7 +878,7 @@ static void samplers_make(void) {
     while (qGetError() != GL_NO_ERROR) {}
     GLfloat an = 0; qGetFloatv(0x84FF /* GL_MAX_TEXTURE_MAX_ANISOTROPY */, &an);
     if (qGetError() != GL_NO_ERROR || an < 1) an = 1;
-    if (an > 8) an = 8;
+    if (an > 16) an = 16;
     qGenSamplers(9, &g_samp[0][0]);
     for (int x = 0; x < 3; x++) for (int y = 0; y < 3; y++) {
         GLuint s = g_samp[x][y];
@@ -1013,10 +1009,12 @@ static void tinted(const Poly *const *order, int n, const GlFrame *f) {
     const TexRepl *base[64]; for (int i = 0; i < nl; i++) base[i] = NULL;
     static struct { u32 tex, pltt; const TexRepl *r; } memo[32]; int nm = 0;
     static int last_tp = -1, last_thd = -1;
+    static u32 last_gen = ~0u;
     int cur_tp = texpack_count();
-    if (cur_tp != last_tp || g_terrain_hd != last_thd) {
+    u32 cur_gen = texpack_generation();
+    if (cur_tp != last_tp || g_terrain_hd != last_thd || cur_gen != last_gen) {
         memset(g_tinted, 0, sizeof g_tinted);
-        last_tp = cur_tp; last_thd = g_terrain_hd;
+        last_tp = cur_tp; last_thd = g_terrain_hd; last_gen = cur_gen;
     }
     for (int i = 0; i < n; i++) {
         Poly *p = (Poly *)order[i];
@@ -1066,12 +1064,6 @@ static void story_pictures(const Poly *const *order, int n, const GlFrame *f) {
     if (g_compare_ds || !g_tex_packs || !(f->disp3d & 1)) return;
     static struct { u64 h; u64 z; } known[8]; static int nk;
     u32 key = 0, pltt = 0; const TexRepl *r = NULL;
-    static int last_tp = -1, last_thd = -1;
-    int cur_tp = texpack_count();
-    if (cur_tp != last_tp || g_terrain_hd != last_thd) {
-        memset(g_tinted, 0, sizeof g_tinted);
-        last_tp = cur_tp; last_thd = g_terrain_hd;
-    }
     for (int i = 0; i < n; i++) {
         Poly *p = (Poly *)order[i];
         if (p->repl || (p->tex >> 20 & 0x3FF & ~0x200) != (4 << 6 | 5 << 3 | 5)) continue;   /* (256 colours, 256 x 256) */
@@ -1152,7 +1144,7 @@ static CTex *texture(const Poly *p, const GlFrame *f) {
     }
     if (!c->id) {
         int w = 8 << ((p->tex >> 20) & 7), hh = 8 << ((p->tex >> 23) & 7);
-        if (repl) { w = repl->w; hh = repl->h; }
+        if (repl) { const TexRepl *src = repl->base ? repl->base : repl; w = src->w; hh = src->h; }
         size_t need = (size_t)w * hh * 4;
         if (need > g_decsz) { free(g_dec); g_dec = malloc(need); g_decsz = g_dec ? need : 0; if (!g_dec) return NULL; }
         u8 *d = g_dec;
@@ -1735,13 +1727,72 @@ static void seam_draw(const Poly *const *order, int i, CTex *own, const GlFrame 
     }
     if (bound) { qBindVertexArray(g_vao); s_cmask(15, 15); s_blend(0); }
 }
+static u64 g_gl3d_iris_frame = ~0ull;
+static float g_gl3d_iris_x0, g_gl3d_iris_x1;
+static int g_gl3d_iris_shut;
+int gl3d_iris_sides(float *x0, float *x1, int *near_shut) {
+    if (g_gl3d_iris_frame != ~0ull && g_frames < g_gl3d_iris_frame) g_gl3d_iris_frame = ~0ull;   /* (a save state turned the clock back:
+                                    * when it came to that frame again the sides closed to 4:3 for three frames) */
+    if (g_gl3d_iris_frame == ~0ull || g_frames - g_gl3d_iris_frame > 2) return 0;
+    if (x0) *x0 = g_gl3d_iris_x0;
+    if (x1) *x1 = g_gl3d_iris_x1;
+    if (near_shut) *near_shut = g_gl3d_iris_shut;
+    return 1;
+}
+
 typedef struct {
     const Poly *const *order;
     const GlFrame *f;
     const float *lens;
     const u32 *vbase;
-    int n, need_edge;
+    int n, need_edge, iris_on;
+    s32 iris_w;
+    float iris_x0, iris_x1, iris_cx, iris_cy, iris_k;
 } PackBatch;
+static int poly_is_black_plane(const Poly *p, s32 *out_w) {
+    if (((p->tex >> 26) & 7) || ((p->attr >> 16) & 31) != 31 || p->nv < 3 || p->nv > 10) return 0;
+    s32 w0 = p->v[0].w;
+    if (w0 <= 0 || w0 > 256) return 0;
+    for (int k = 0; k < p->nv; k++) {
+        if (p->v[k].r || p->v[k].g || p->v[k].b) return 0;
+        if (abs(p->v[k].w - w0) > 2) return 0;
+    }
+    if (out_w) *out_w = w0;
+    return 1;
+}
+static int poly_is_st_iris_hole(const Poly *p, s32 *out_w) {
+    if (((p->tex >> 26) & 7) != 6 || ((p->tex >> 20) & 63) != (3 | (3 << 3))) return 0; /* fmt 6, 64x64 */
+    if (((p->attr >> 16) & 31) != 31 || p->nv < 3 || p->nv > 10) return 0;
+    s32 w0 = p->v[0].w;
+    if (w0 <= 0 || w0 > 256) return 0;
+    for (int k = 0; k < p->nv; k++) {
+        if (p->v[k].r != 31 || p->v[k].g != 31 || p->v[k].b != 31) return 0;
+        if (abs(p->v[k].w - w0) > 2) return 0;
+    }
+    if (out_w) *out_w = w0;
+    return 1;
+}
+/* The game opens the hole only until it clears a 4:3 screen's corners (160 px from its middle), then stops
+ * drawing it: in a wide picture its rim still showed and the corners popped in. The circle's middle is at texel
+ * (64, 64) of the mirrored 128 x 128 picture; past half way it is enlarged about it, a little more the wider it
+ * is, so that fully open it is just outside this picture's own corners. */
+static void iris_open_scale(const Poly *p, float Wf, float *cx, float *cy, float *k) {
+    const Vtx *a = &p->v[0], *b = a, *c = a;
+    for (int i = 1; i < p->nv; i++) {
+        if (abs(p->v[i].s - a->s) > abs(b->s - a->s)) b = &p->v[i];
+        if (abs(p->v[i].t - a->t) > abs(c->t - a->t)) c = &p->v[i];
+    }
+    *cx = Wf * 0.5f; *cy = 96.0f; *k = 1.0f;
+    if (b->s == a->s || c->t == a->t) return;
+    float mx = (b->sx - a->sx) / (float)(b->s - a->s), my = (c->sy - a->sy) / (float)(c->t - a->t);   /* (px per 1/16 texel) */
+    *cx = a->sx + (1024.0f - (float)a->s) * mx; *cy = a->sy + (1024.0f - (float)a->t) * my;
+    float half = fabsf(mx) * 1024.0f, u = (half - 64.0f) / 96.0f;
+    if (u <= 0.0f) return;
+    if (u > 1.0f) u = 1.0f;
+    float fx = *cx > Wf * 0.5f ? *cx : Wf - *cx, fy = *cy > 96.0f ? *cy : 192.0f - *cy;
+    float full = sqrtf(fx * fx + fy * fy) * 1.04f / 160.0f;
+    if (full > 1.0f) *k = 1.0f + (full - 1.0f) * u;
+}
 static void pack_worker(void *ctx, int k, int nw) {
     const PackBatch *B = ctx;
     int oi0 = B->n * k / nw, oi1 = B->n * (k + 1) / nw;
@@ -1749,6 +1800,7 @@ static void pack_worker(void *ctx, int k, int nw) {
     const GlFrame *f = B->f;
     const float *lens = B->lens;
     int need_edge = B->need_edge;
+    float Wf = 256.0f + 2.0f * (float)f->ext;
     for (int oi = oi0; oi < oi1; oi++) {
         int i = g_draw_ord[oi];
         const Poly *p = order[i];
@@ -1768,9 +1820,22 @@ static void pack_worker(void *ctx, int k, int nw) {
             }
             continue;
         }
-        Vtx vl[4]; const Vtx *vs = p->v;
+        Vtx vl[10]; const Vtx *vs = p->v;
         int alpha = (p->attr >> 16) & 31;
         if (f->ext > 0 && p->nv == 4 && alpha != 31 && alpha != 0 && velo(p, f->ext, vl)) vs = vl;
+        else if (B->iris_on) {
+            s32 pw; int black = poly_is_black_plane(p, &pw);
+            if ((black || poly_is_st_iris_hole(p, &pw)) && abs(pw - B->iris_w) <= 2) {
+                memcpy(vl, p->v, (size_t)p->nv * sizeof(Vtx));
+                for (int v = 0; v < p->nv; v++) {
+                    if (black && vl[v].sx <= B->iris_x0 + 1.5f) vl[v].sx = 0.0f;
+                    else if (black && vl[v].sx >= B->iris_x1 - 1.5f) vl[v].sx = Wf;
+                    else vl[v].sx = B->iris_cx + (vl[v].sx - B->iris_cx) * B->iris_k;
+                    vl[v].sy = B->iris_cy + (vl[v].sy - B->iris_cy) * B->iris_k;
+                }
+                vs = vl;
+            }
+        }
         int cnt = p->nv;
         u32 *idx = g_indices + g_first[i];
         for (int v = 0; v < cnt; v++) {
@@ -2058,7 +2123,71 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
     int need_edge = (disp & 0x30) != 0;
     if (nvtx * 12 > g_evtxcap) { free(g_evtx); g_evtxcap = nvtx * 12 + 12 * 1024; g_evtx = malloc((size_t)g_evtxcap * 4); if (!g_evtx) { g_evtxcap = 0; goto out_fail; } }
     {
-        PackBatch pb = { order, f, g_scene_cam[f->slot].p, g_vbase, n, need_edge };
+        /* Detect Spirit Tracks' screen-space door-iris (a 64x64 fmt-6 circle-hole quad at w<=256
+         * surrounded by 0..4 flat black border quads at the same w, or a full-height black screen
+         * quad when shut) and widen its outer edges to the full widescreen canvas on the GPU. */
+        int iris_on = 0; s32 iris_w = 0; float iris_x0 = 0, iris_x1 = 0, iris_cx = 0, iris_cy = 0, iris_k = 1.0f;
+        if (!g_game_ph && !g_compare_ds && !g_stitched_3d && f->ext > 0) {
+            float Wf = (float)W;
+            s32 hw = 0; int has_hole = 0;
+            float hx0 = 1e9f, hx1 = -1e9f, hy0 = 1e9f, hy1 = -1e9f;
+            for (int i = 0; i < n; i++) {
+                const Poly *p = order[i]; s32 pw;
+                if (!poly_is_st_iris_hole(p, &pw)) continue;
+                has_hole = 1; hw = pw;
+                iris_open_scale(p, Wf, &iris_cx, &iris_cy, &iris_k);
+                for (int k = 0; k < p->nv; k++) {
+                    if (p->v[k].sx < hx0) hx0 = p->v[k].sx;
+                    if (p->v[k].sx > hx1) hx1 = p->v[k].sx;
+                    if (p->v[k].sy < hy0) hy0 = p->v[k].sy;
+                    if (p->v[k].sy > hy1) hy1 = p->v[k].sy;
+                }
+                break;
+            }
+            if (has_hole) {
+                float bx0 = hx0, bx1 = hx1;
+                for (int i = 0; i < n; i++) {
+                    const Poly *p = order[i]; s32 pw;
+                    if (!poly_is_black_plane(p, &pw) || abs(pw - hw) > 2) continue;
+                    for (int k = 0; k < p->nv; k++) {
+                        if (p->v[k].sx < bx0) bx0 = p->v[k].sx;
+                        if (p->v[k].sx > bx1) bx1 = p->v[k].sx;
+                    }
+                }
+                if (bx0 < 0.0f) bx0 = 0.0f;
+                if (bx1 > Wf) bx1 = Wf;
+                iris_on = 1; iris_w = hw; iris_x0 = bx0; iris_x1 = bx1;
+                g_gl3d_iris_frame = g_frames;
+                g_gl3d_iris_x0 = iris_cx + (bx0 - iris_cx) * iris_k; g_gl3d_iris_x1 = iris_cx + (bx1 - iris_cx) * iris_k;
+                g_gl3d_iris_shut = (hx1 - hx0) < 80.0f || (hy1 - hy0) < 80.0f;
+            } else {
+                /* Shut iris / solid 4:3 black screen-plane quad at w <= 256 */
+                float bx0 = 1e9f, bx1 = -1e9f, by0 = 1e9f, by1 = -1e9f;
+                s32 bw = 0; int nb = 0;
+                for (int i = 0; i < n; i++) {
+                    const Poly *p = order[i]; s32 pw;
+                    if (!poly_is_black_plane(p, &pw)) continue;
+                    if (!nb) bw = pw; else if (abs(pw - bw) > 2) continue;
+                    nb++;
+                    for (int k = 0; k < p->nv; k++) {
+                        if (p->v[k].sx < bx0) bx0 = p->v[k].sx;
+                        if (p->v[k].sx > bx1) bx1 = p->v[k].sx;
+                        if (p->v[k].sy < by0) by0 = p->v[k].sy;
+                        if (p->v[k].sy > by1) by1 = p->v[k].sy;
+                    }
+                }
+                if (nb >= 1 && by0 < 2.0f && by1 > 190.0f &&
+                    bx0 > 0.5f && bx0 < (float)f->ext + 8.0f &&
+                    bx1 < Wf - 0.5f && bx1 > (float)f->ext + 248.0f &&
+                    fabsf(bx0 - (Wf - bx1)) < 8.0f) {
+                    iris_on = 1; iris_w = bw; iris_x0 = bx0; iris_x1 = bx1;
+                    g_gl3d_iris_frame = g_frames;
+                    g_gl3d_iris_x0 = bx0; g_gl3d_iris_x1 = bx1;
+                    g_gl3d_iris_shut = 1;
+                }
+            }
+        }
+        PackBatch pb = { order, f, g_scene_cam[f->slot].p, g_vbase, n, need_edge, iris_on, iris_w, iris_x0, iris_x1, iris_cx, iris_cy, iris_k };
         if (n >= 128) pool_run_n(pack_worker, &pb, n >= 512 ? 8 : 4);
         else pack_worker(&pb, 0, 1);
     }
@@ -2069,7 +2198,7 @@ static int gl3d_draw(const Poly *const *order, int n, const GlFrame *f) {
     qBindBuffer(GL_ARRAY_BUFFER, g_vbo);
     int dark = !g_game_ph && !g_compare_ds && dark_room(order, n, f);
     int sun = !dark && !g_compare_ds && g_sun_shadows &&
-              (f->ext <= 96 || (!g_game_ph && g_scene_cam[f->slot].ok)) && gl3d_sun(order, n, f, nvtx);
+              (!g_stitched_3d || (!g_game_ph && g_scene_cam[f->slot].ok)) && gl3d_sun(order, n, f, nvtx);
     /* A successful shadow pass already uploaded the shared vertices. */
     if (!sun) qBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nvtx * VTXF * 4, g_vtx, GL_STREAM_DRAW);
     qBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_ibo);
@@ -2638,13 +2767,16 @@ void gl3d_ensure_slot(int slot) {
     if (!interp3d_draw_slot(slot)) g_opic[slot].S = 0;
 }
 
-int g_stack_rows;
+int g_stack_rows, g_stitched_3d;
 int gl3d_render_now(const Poly *const *order, int n, const GlFrame *f) {
     if (f->slot < 2) g_deferred[f->slot & 1] = 0;
-    if (f->ext <= 96) return gl3d_draw(order, n, f);
-    GlFrame w = *f; int S = (g_stack_rows + 191) / 192 + 1;
-    if (S < 2) S = 2;
-    if (w.S > S) w.S = S;
+    if (!g_stitched_3d && f->ext <= 96) return gl3d_draw(order, n, f);
+    GlFrame w = *f;
+    if (g_stitched_3d && g_stack_rows > 0) {
+        int S = (g_stack_rows + 191) / 192 + 1;
+        if (S < 2) S = 2;
+        if (w.S > S) w.S = S;
+    }
     w.readback = 0;
     if (!gl3d_draw(order, n, &w)) g_opic[f->slot == 2 ? 2 : f->slot & 1].S = 0;
     return 2;
@@ -2656,9 +2788,9 @@ int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
      * every frame; eagerly drawing slot 0/1 to GPU wastes ~33% of all 3D work.
      * Defer slot 0/1 until an actual consumer (scene cut, pause, readback) asks
      * for it via gl3d_ensure_slot(), reusing the polygon list kept in interp3d. */
-    extern int g_frame_rate, g_3d_union, g_3d_skip_parity;
+    extern int g_frame_rate, g_3d_union, g_3d_skip_parity, g_seam_cam, g_game_ph;
     if (f->slot < 2 && !f->readback && g_frame_rate && !g_compare_ds && glshow_active() &&
-        g_state == 1 && !g_3d_union && g_3d_skip_parity < 0 && f->ext <= 96 && n > 0) {
+        g_state == 1 && !g_3d_union && (g_3d_skip_parity < 0 || (g_seam_cam && !g_game_ph)) && !g_stitched_3d && n > 0) {
         int slot = f->slot & 1;
         int S = f->S, W = 256 + 2 * f->ext;
         g_opic[slot] = (GlPicture){ W * S, 192 * S, S, f->ext, g_frames };

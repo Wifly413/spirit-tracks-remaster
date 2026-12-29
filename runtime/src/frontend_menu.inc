@@ -523,7 +523,7 @@ static void menu_rows(MenuView *v) {
                 char val[64];
                 if (pads ? g_pcapture == a : g_capture == a) snprintf(val, sizeof val, pads ? "press a button..." : "press a key...");
                 else if (set) snprintf(val, sizeof val, "%s", pads ? padbind_name(a, ps) : keybind_names(a));
-                else snprintf(val, sizeof val, "as on foot: %s%s", pads ? padbind_name(k_train_onfoot_pads[i], ps) : keybind_names(k_train_onfoot_keys[i]),
+                else snprintf(val, sizeof val, "as on foot: %s%s", tr(pads ? padbind_name(k_train_onfoot_pads[i], ps) : keybind_names(k_train_onfoot_keys[i])),
                               pads && i < 4 ? " / stick" : "");
                 ROW(R_BIND, pads ? padbind_label(a) : keybind_label(a), pads ? "A (or click), then press the button; Guide or Esc cancels. It takes nothing from the on-foot buttons." :
                     "Enter (or click), then press the key; Esc cancels. It takes nothing from the on-foot keys.", 0, "%s", val);
@@ -945,7 +945,7 @@ static void menu_run(void) {
     u32 preview_start = opened;
     float preview_from = 0;
     memset(tabs, 0, sizeof tabs); memset(rows, 0, sizeof rows); memset(&closeb, 0, sizeof closeb);
-    if (g_audio) SDL_ClearQueuedAudio(g_audio);
+    audio_fade_clear();
     while (!done) {
         menu_rows(&v);
         int move = 0, change = 0, select = 0, back = 0, tabd = 0;

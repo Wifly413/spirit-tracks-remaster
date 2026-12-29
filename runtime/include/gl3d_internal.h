@@ -14,7 +14,7 @@
 #define GLFUNCS \
     X(const GLubyte *, GetString, (GLenum)) X(void, GetIntegerv, (GLenum, GLint *)) X(GLenum, GetError, (void)) \
     X(void, Viewport, (GLint, GLint, GLsizei, GLsizei)) X(void, Clear, (GLbitfield)) X(void, ClearStencil, (GLint)) \
-    X(void, Enable, (GLenum)) X(void, Disable, (GLenum)) X(void, DepthFunc, (GLenum)) X(void, DepthMask, (GLboolean)) \
+    X(void, Enable, (GLenum)) X(void, Disable, (GLenum)) X(void, DepthFunc, (GLenum)) X(void, DepthMask, (GLboolean)) X(void, Scissor, (GLint, GLint, GLsizei, GLsizei)) \
     X(void, ColorMask, (GLboolean, GLboolean, GLboolean, GLboolean)) \
     X(void, ColorMaski, (GLuint, GLboolean, GLboolean, GLboolean, GLboolean)) \
     X(void, StencilFunc, (GLenum, GLint, GLuint)) X(void, StencilOp, (GLenum, GLenum, GLenum)) X(void, StencilMask, (GLuint)) \
@@ -118,7 +118,7 @@ typedef struct {
 extern PolyUniforms g_poly_uniforms;
 
 /* Effects in drawing order. */
-extern int g_sun_shadows, g_sun_game, g_glow, g_dof, g_cine_now;
+extern int g_sun_shadows, g_sun_game, g_glow, g_dof, g_cine_now, g_stitched_3d;
 float *gl3d_reserve_vertices(int count);
 int gl3d_sun(const Poly *const *order, int n, const GlFrame *f, int nvtx);
 void gl3d_cam_world(const SceneCam *k, float m[12], float eye[3]);

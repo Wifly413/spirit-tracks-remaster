@@ -67,7 +67,33 @@ static int st_cam_chain(float *c) {
     } /* (a rotation) */
     return !(fabsf(c[0] - 1) < 0.01f && fabsf(c[4] - 1) < 0.01f && fabsf(c[8] - 1) < 0.01f);
 }
+/* A room the DS spreads over both screens draws them in turn: each frame the projection is the other screen's (the same
+ * but for its vertical shift: measured 0 / 2.48 in the boss rooms). Everything here is about the touch screen, so while
+ * the two alternate the lower screen's shift (the smaller) is the one used. (With the other one, every second frame Link
+ * and his targets were 240 px too low: the action's label jumped between two places, and the aim missed.) */
+static void st_lower_half(float *p) {
+    static float last, lo, hi;
+    static u64 at, two;
+    static int have;
+    float s = p[9];
+    if (have && g_frames - at <= 2 && fabsf(s - last) > 1.0f) {
+        lo = fminf(s, last);
+        hi = fmaxf(s, last);
+        two = g_frames;
+    }
+    int on = have && g_frames - two <= 4;
+    last = s;
+    at = g_frames;
+    have = 1;
+    if (on && two && fabsf(s - hi) < 0.02f) p[9] = lo;
+}
+static int st_camera_raw(float *c, float *p);
 int st_camera(float *c, float *p) {
+    if (!st_camera_raw(c, p)) return 0;
+    st_lower_half(p);
+    return 1;
+}
+static int st_camera_raw(float *c, float *p) {
     if (st_cam_read(c, p)) {
         memcpy(g_cam_c, c, sizeof g_cam_c);
         memcpy(g_cam_p, p, sizeof g_cam_p);
@@ -159,18 +185,19 @@ static void locate_link(void) {
 }
 
 static float st_shadow_distance(const float *c) {
-    float reach;
-    /* A train scene also contains the horizon and sky. Keep the shadow
-     * map local to the tracks. On foot the lens can zoom in for dialogue. */
-    reach = 44.0f;
-    if (!gs_is_train()) {
-        float x, y, z;
-        if (link_world(&x, &y, &z, NULL)) {
-            float depth = -(x * c[2] + y * c[5] + z * c[8] + c[11]);
-            if (depth > 1 && depth < 200) reach = fmaxf(22.0f, depth * 1.95f);
-        }
+    /* A train scene also contains the horizon and sky (MAT_SKY is excluded).
+     * Cover trackside scenery well ahead of the train so shadows don't pop in.
+     * On foot, cover the whole visible ground from bottom edge to top edge
+     * while keeping shadow-map depth precision tight and flicker-free. */
+    if (gs_is_train()) return 76.0f;
+    float x, y, z;
+    if (link_world(&x, &y, &z, NULL)) {
+        float depth = -(x * c[2] + y * c[5] + z * c[8] + c[11]);
+        if (depth > 1 && depth < 200) return fmaxf(38.0f, depth * 2.5f);
     }
-    return reach;
+    /* Link behind the camera or absent (boss intros, wide arena pans):
+     * keep enough reach for the arena instead of fading out at 27 units. */
+    return 62.0f;
 }
 
 /* A fixed light in world space. Apply the camera rotation and the lens, but
@@ -2082,17 +2109,50 @@ static void st_camera_planes(void) {
     int wide3d_ext(void);
     int e = wide3d_ext();
     if (e < 0) e = 0;
-    /* (with sun shadows on, things up to a fifth of the picture's width past each side are drawn too: off the picture
-     * the 3D drops them, but their shadows fall into it, and they came and went at the sides as the camera moved,
-     * playtest 2026-12-19 in Castle Town; gl3d.c keeps their polygons for the shadow map) */
+    /* With sun shadows on, keep casters well past the screen edges so long shadows
+     * (trees, houses, pillars) stay continuous after their caster leaves the frame. */
     extern int g_sun_shadows;
-    if (g_sun_shadows) e += (256 + 2 * e) / 5;
+    if (g_sun_shadows) e += (256 + 2 * e) * 9 / 20;
     u32 w = 256u + 2u * (u32)e, k = (4096u * 192u + w / 2) / w;
+    if (k < 0x0380u) k = 0x0380u;
     if (rd32(table + 4) != k || !(rd32(guards + 12) & 1) || !(rd32(guards + 8) & 1)) {
         wr32(table + 4, k);
         wr32(table, (k * k + 0x800u) >> 12);
         wr32(guards + 12, rd32(guards + 12) | 1u);
         wr32(guards + 8, rd32(guards + 8) | 1u);
+    }
+    /* Also keep the live camera objects' side and bottom frustum planes in sync once
+     * the FOV is steady (never fighting f_ov000_020764f4 mid-zoom, and keeping the top
+     * plane untouched so ground AABB rays stay exact). */
+    static u16 last_hfov[8];
+    static u8 stable_hfov[8];
+    u32 mgr = rd32(0x027E09BCu);
+    if (!in_ram(mgr)) return;
+    for (int i = 0; i < 8; i++) {
+        u32 cam = rd32(mgr + 4 + 4u * (u32)i);
+        if (!in_ram(cam)) { last_hfov[i] = 0; stable_hfov[i] = 0; continue; }
+        if (rd32(cam + 0xAC) != 0) continue; /* offset/stitched projection uses its own planes */
+        if (rd32(cam + 0x04) || rd32(cam + 0x10) || rd32(cam + 0x1C) || rd32(cam + 0x28)) continue;
+        if (rd16(cam + 0x08) || rd16(cam + 0x14) || rd16(cam + 0x22) || rd16(cam + 0x2E)) continue;
+        if ((s16)rd16(cam + 0x0C) >= 0 || (s16)rd16(cam + 0x18) >= 0 ||
+            (s16)rd16(cam + 0x24) >= 0 || (s16)rd16(cam + 0x30) >= 0) continue;
+        u16 hfov = rd16(cam + 0xCA);
+        if (hfov < 0x0080u || hfov > 0x3800u) continue;
+        if (hfov == last_hfov[i]) { if (stable_hfov[i] < 4) stable_hfov[i]++; }
+        else { last_hfov[i] = hfov; stable_hfov[i] = 0; continue; }
+        if (stable_hfov[i] < 2) continue;
+        float tanY = tanf((float)hfov * (3.14159265f / 32768.0f));
+        float tanX = fminf(tanY * (4096.0f / (float)k), 1.65f);
+        int train = gs_is_train() || hfov > 0x0B00u;
+        float tanB = g_sun_shadows ? fminf(tanY * (train ? 1.25f : 1.50f), 1.20f) : tanY;
+        float cX = 4096.0f / sqrtf(1.0f + tanX * tanX), sX = tanX * cX;
+        float cB = 4096.0f / sqrtf(1.0f + tanB * tanB), sB = tanB * cB;
+        wr16(cam + 0x16, (u16)(s16)lroundf(cB));
+        wr16(cam + 0x18, (u16)(s16)-lroundf(sB));
+        wr16(cam + 0x20, (u16)(s16)lroundf(cX));
+        wr16(cam + 0x24, (u16)(s16)-lroundf(sX));
+        wr16(cam + 0x2C, (u16)(s16)-lroundf(cX));
+        wr16(cam + 0x30, (u16)(s16)-lroundf(sX));
     }
 }
 
@@ -2246,6 +2306,8 @@ static void assist_st_apply_live(u16 *keys, u16 *ext, int *touch, int *tx, int *
         g_st_ntears = g_st_nkeys = 0;
     g_walk_m = 0;
     if (*touch) {
+        void st_ui_pen(int x, int y, int mode, int ui);
+        st_ui_pen(*tx, *ty, mode, ui);
         st_script_clear();
         g_focus = -1;
         g_focus_ok = 0;
@@ -2537,7 +2599,11 @@ static void assist_st_apply_live(u16 *keys, u16 *ext, int *touch, int *tx, int *
                              st_rail_train(&trx, &try_) && (fabsf(cx - trx) > 12 || fabsf(cy - try_) > 12) && t->y1 - t->y0 <= 36 &&
                              t->x1 - t->x0 <= 36 &&
                              st_rail_route(trx, try_, cx, cy); /* (stations are icons; GO! and CANCEL are wider) */
-                if (!routed) press_at(cx, cy);
+                if (!routed) {
+                    void st_ui_answered(void);
+                    st_ui_answered();
+                    press_at(cx, cy);
+                }
             }
         }
         if (mode == GS_ADVENTURE && ui == 3 && g_nscript == 0 && in.spin && !prev.spin &&

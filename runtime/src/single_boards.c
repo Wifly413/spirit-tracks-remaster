@@ -601,9 +601,15 @@ static int skin_draw(int w, int h_full, const u32 *backdrop, int bw, int bh, con
             sc_text_in(UX(tx2), UY(hy + 5), maxw, 16 * u, np, row->label, st->help_title, 0, 0, A);
             if (row->help) {
                 char ln[4][200]; int nl = 0;
-                for (int pass = 0; pass < 6; pass++) { nl = sc_wrap_lines(tr(row->help), hp, maxw, ln, 2); if (nl > 0) break; hp *= 0.9f; }
+                for (int pass = 0; pass < 6; pass++) {
+                    int maxl = pass < 2 ? 2 : 3;
+                    nl = sc_wrap_lines(tr(row->help), hp, maxw, ln, maxl);
+                    if (nl > 0) break;
+                    hp *= 0.9f;
+                }
                 if (nl < 0) nl = -nl;
-                for (int q = 0; q < nl; q++) sc_draw_text(UX(tx2), UY(hy + 22) + q * hp * 14 * 1.35f, hp, ln[q], st->help, A);
+                float step = nl > 2 ? 1.15f : 1.35f;
+                for (int q = 0; q < nl; q++) sc_draw_text(UX(tx2), UY(hy + 21) + q * hp * 14 * step, hp, ln[q], st->help, A);
             }
         }
     }

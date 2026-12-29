@@ -235,28 +235,43 @@ static const RoundTex *round_worn(u64 h, u32 model) {   /* the first at or after
     while (a < b) { int c = (a + b) / 2; if (g_rtex[c].tex < h || (g_rtex[c].tex == h && g_rtex[c].model < model)) a = c + 1; else b = c; }
     return a < g_nrtex && g_rtex[a].tex == h ? &g_rtex[a] : NULL;
 }
+/* A polygon the picture's edge cuts is rounded whole, from its own corners, and the card cuts it. Cut first, its shape was
+ * no triangle of the model: it went flat as it touched the edge, and the tent it belonged to and the shadow on it changed
+ * shape in one picture (2026-12-29, Forest Sanctuary village). Not what passes behind the eye or the far plane, nor in a
+ * viewport smaller than the screen, which only the cut keeps in. */
+static int round_whole(const Poly *p) {
+    if (!p->clipped || (p->nin != 3 && p->nin != 4) || p->vw < 256 || p->vh < 192) return 0;
+    for (int k = 0; k < p->nin; k++) {
+        const Vtx *v = &p->in[k]; s64 w = v->w;
+        if (w < 256 || v->z < -w || v->z > w || llabs((s64)v->x) > 16 * w || llabs((s64)v->y) > 16 * w) return 0;
+    }
+    return 1;
+}
 static void round_pieces(const Poly *const *order, int n, const GlFrame *f) {
     g_npiece = 0;
     for (int i = 0; i < n; i++) {
         const Poly *p = order[i];
-        if (p->nin != p->nv || (p->nv != 3 && p->nv != 4) || !(p->tex >> 26 & 7) || ((p->attr >> 4) & 3) == 3) continue;
+        if (!(p->tex >> 26 & 7) || ((p->attr >> 4) & 3) == 3) continue;
+        const Vtx *pv = p->v; int nv = p->nv;
+        if (round_whole(p)) { pv = p->in; nv = p->nin; }
+        else if (p->nin != nv || (nv != 3 && nv != 4)) continue;
         if (g_npiece + 2 > g_piececap) { int c = g_piececap ? g_piececap * 2 : 2048; Piece *q = realloc(g_piece, (size_t)c * sizeof *q); if (!q) return; g_piece = q; g_piececap = c; }
         int any = 0;
-        for (int t = 0; t < p->nv - 2; t++) {
-            Piece *q = &g_piece[g_npiece + t]; q->host = i; q->done = 0; q->half = (u8)(p->nv == 4 ? t + 1 : 0);
-            q->v[0] = p->v[0]; q->v[1] = p->v[t + 1]; q->v[2] = p->v[t + 2];   /* (v, not in: in a picture made in between, in is the newer one's) */
+        for (int t = 0; t < nv - 2; t++) {
+            Piece *q = &g_piece[g_npiece + t]; q->host = i; q->done = 0; q->half = (u8)(nv == 4 ? t + 1 : 0);
+            q->v[0] = pv[0]; q->v[1] = pv[t + 1]; q->v[2] = pv[t + 2];
             for (int k = 0; k < 3; k++) { q->uv[2 * k] = (s16)q->v[k].s; q->uv[2 * k + 1] = (s16)q->v[k].t; }
             q->first[0] = round_first(q->uv, 0);
             q->first[1] = round_first(q->uv, 1);
             q->first[2] = round_first(q->uv, 2);
             any |= (q->first[0] >= 0 || q->first[1] >= 0 || q->first[2] >= 0);
         }
-        if (any || p->nv == 4) {
+        if (any || nv == 4) {
             int wh = 0;
             const u64 *wm = tex_mask_of(gl3d_picture_hash(p, f), &wh);
-            if (any || (p->nv == 4 && wh)) {
-                for (int t = 0; t < p->nv - 2; t++) { g_piece[g_npiece + t].wmask = wm; g_piece[g_npiece + t].wheel = (u8)wh; }
-                g_npiece += p->nv - 2;
+            if (any || (nv == 4 && wh)) {
+                for (int t = 0; t < nv - 2; t++) { g_piece[g_npiece + t].wmask = wm; g_piece[g_npiece + t].wheel = (u8)wh; }
+                g_npiece += nv - 2;
             }
         }
     }
@@ -606,8 +621,9 @@ static void round_find(const Poly *const *order, int n, const GlFrame *f) {
     for (int i = 0; i < n; i++) {
         if (g_bendof[i] >= 0) continue;
         const Poly *p = order[i];
-        for (int s = 0; s < p->nv; s++) {
-            const Vtx *A = &p->v[s], *B = &p->v[(s + 1) % p->nv];
+        for (int own = 0; own < 1 + (p->clipped && p->nin >= 3); own++)   /* (and its sides before the cut: the rounded one beside it has them) */
+        for (int s = 0, nv = own ? p->nin : p->nv; s < nv; s++) {
+            const Vtx *pv = own ? p->in : p->v, *A = &pv[s], *B = &pv[(s + 1) % nv];
             for (u32 h = side_key(A, B); g_side[h & (cap - 1)].gen == sgen; h++) {
                 Side *e = &g_side[h & (cap - 1)];
                 if (e->a[0] != B->x || e->a[1] != B->y || e->a[2] != B->w || e->b[0] != A->x || e->b[1] != A->y || e->b[2] != A->w) continue;
@@ -801,7 +817,7 @@ int (*g_sun_anchor)(float clip[3]);
 /* and a game layer may give the sun's way in clip space this frame, from a way kept in the world (Spirit Tracks:
  * assist_st.c), so shadows stay put when the camera turns; else the fixed way below, across the picture */
 int (*g_sun_dir)(float clip[3]);
-enum { SMAP = 2048 };
+enum { SMAP = 4096 };
 SceneCam g_scene_cam[3];
 int g_new_light = 1, g_living = 1;   /* settings: New lighting; Living water and meadows */
 static GLuint g_sfbo, g_stex;
@@ -812,7 +828,7 @@ static float g_lm[12];
  * shadow on the ground in view changed shape near the picture's edges (playtest 2026-12-19, walking in Castle Town).
  * Kept per polygon list (the game builds one while the other is drawn), only while sun shadows are on, and drawn into
  * the shadow map only; the picture, the DS's counts and everything else never see them. */
-#define OFFMAX 6144
+#define OFFMAX 16384
 static Poly *g_off[2]; static int g_noff[2], g_off_use = -1;
 /* (and the sun's way and the world's origin for each list, taken from the game's camera when the list is finished (the
  * swap), not when it is drawn: by then the game may have moved its camera on for the next picture, and a shadow map
@@ -883,11 +899,12 @@ void gl3d_offview(const Vtx *in, int n, u32 attr, u32 tex, u32 pltt, int list) {
      * Keep the near-plane exclusion: geometry behind the eye can cover
      * the entire room. Use wide products even for extreme clip values. */
     unsigned outside = 31;
+    s64 mul = g_game_ph ? 3 : 5;
     for (int k = 0; k < n; k++) {
         s64 w = in[k].w;
         if (w <= 0 || in[k].z < -w) return;
-        unsigned mask = (in[k].x > 3*w) | ((in[k].x < -3*w) << 1) |
-                        ((in[k].y > 3*w) << 2) | ((in[k].y < -3*w) << 3) |
+        unsigned mask = (in[k].x > mul*w) | ((in[k].x < -mul*w) << 1) |
+                        ((in[k].y > mul*w) << 2) | ((in[k].y < -mul*w) << 3) |
                         ((in[k].z > w) << 4);
         if (g_game_ph && mask) return;
         outside &= mask;
@@ -944,6 +961,7 @@ static void caster_delta(const SceneCam *from, const SceneCam *to, float d[3][4]
         }
     }
 }
+void gl3d_cam_delta(const SceneCam *from, const SceneCam *to, float d[3][4]) { caster_delta(from, to, d); }   /* (interp3d.c) */
 static inline void move_caster(float *p, const float d[3][4]) {
     float x = p[0], y = p[1], w = p[2];
     for (int j = 0; j < 3; j++)
@@ -1105,7 +1123,7 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f, int nvtx)
     /* Indoor maps intentionally exclude the offscreen architecture.
      * Do not let it enlarge the depth range or displace contact shadows. */
     /* A tall boss view can have a caster in the opposite half. */
-    if (st && !cam->outdoors && f->ext <= 96) noff = 0;
+    if (st && !cam->outdoors && !g_stitched_3d) noff = 0;
     /* Offscreen faces bypass attach_replacements. Resolve their materials
      * from this frame's texture pages before fitting and drawing shadows. */
     for (int i = 0; i < noff; i++) {
@@ -1145,8 +1163,8 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f, int nvtx)
     }
     float A[3], an[3] = {0, 0, 0}, texel[2];
     for (int j = 0; j < 2; j++) {
-        /* (Spirit Tracks: room for the receiver's fade at the map's border, 5% of the half, outside what is seen) */
-        float ex = (hi[j] - lo[j]) * 0.5f * (st ? 1.06f : 1.02f) + 1e-3f; exd[j] = ex;
+        /* (Spirit Tracks: room for the receiver's fade at the map's border outside what is seen) */
+        float ex = (hi[j] - lo[j]) * 0.5f * (st ? 1.10f : 1.02f) + 1e-3f; exd[j] = ex;
         /* Leave room for a train camera turn before quantizing the extent.
          * Otherwise the sea and snow routes change texel pitch mid-turn.
          * Keep the tighter fit on foot, especially during dialogue. */
@@ -1178,10 +1196,13 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f, int nvtx)
             else if (!s_dsmall) s_dsmall = g_frames + 1;
             if (s_dh <= 0 || h > s_dh || (s_dsmall && g_frames + 1 - s_dsmall > 240)) {
                 s_dsmall = 0;
-                float q = 1.0f; while (q < h * 1.1f) q *= 1.15f; while (q / 1.15f >= h * 1.1f) q /= 1.15f;
+                float q = 1.0f; while (q < h * 1.2f) q *= 1.15f; while (q / 1.15f >= h * 1.2f) q /= 1.15f;
                 s_dh = q; s_dc = c;
             }
-            if (c - h < s_dc - s_dh || c + h > s_dc + s_dh) { s_dc = c; }   /* (what is drawn left the range: centred again) */
+            if (c - h < s_dc - s_dh || c + h > s_dc + s_dh) {
+                float step = s_dh * (1.0f / 32.0f);
+                s_dc = step > 1e-4f ? (float)lrintf(c / step) * step : c;
+            }   /* (what is drawn left the range: centred on a coarse step) */
             h = s_dh; c = s_dc;
         }
         g_lm[j * 4] = ax[j][0] / h; g_lm[j * 4 + 1] = ax[j][1] / h; g_lm[j * 4 + 2] = ax[j][2] / h; g_lm[j * 4 + 3] = -c / h;
@@ -1212,7 +1233,7 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f, int nvtx)
     /* A caster's far corner may lie before the depth range: flatten it there
      * instead of cutting a hole in its shadow. */
     if (st) qEnable(0x864F /* GL_DEPTH_CLAMP */);
-    if (qPolygonOffset) { qEnable(0x8037 /* GL_POLYGON_OFFSET_FILL */); qPolygonOffset(2.0f, 4.0f); }
+    if (qPolygonOffset) { qEnable(0x8037 /* GL_POLYGON_OFFSET_FILL */); qPolygonOffset(st ? 3.5f : 2.0f, st ? 6.0f : 4.0f); }
     gl3d_shadow_begin(g_lm);
     u32 disp = f->disp3d;
     /* Batch shadow casters as GL_TRIANGLES grouped by texture state (order-independent GL_LESS depth). */
@@ -1239,7 +1260,7 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f, int nvtx)
         const Poly *p = i < n ? order[i] : &off[i - n];
         int alpha = (p->attr >> 16) & 31, mode = (p->attr >> 4) & 3;
         if (alpha != 31 || mode == 3 || (i < n && !persp(p))) continue;
-        if (i >= n && !cam->outdoors && !(st && f->ext > 96)) continue;
+        if (i >= n && !cam->outdoors && !g_stitched_3d) continue;
         if (p->repl && p->repl->mat == MAT_INSIDE && !g_scene_cam[f->slot].outdoors) continue;
         if (st && (sun_background(p) || !caster_near(p, reach_i))) continue;
         if (!st && reach > 0) {
@@ -1355,8 +1376,9 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f, int nvtx)
     if (qPolygonOffset) qDisable(0x8037);
     if (st) qDisable(0x864F);
     qEnable(GL_MULTISAMPLE);
-    { static int dbg = -1; if (dbg < 0) { const char *e = getenv("PH_SUNDBG"); dbg = e ? (atoi(e) > 1 ? 2 : 1) : 0; }
-      if (dbg && (dbg > 1 || g_frames % 60 == 0)) {
+    { static int dbg = -1; static u64 last_log = ~0ull; if (dbg < 0) { const char *e = getenv("PH_SUNDBG"); dbg = e ? (atoi(e) > 1 ? 2 : 1) : 0; }
+      if (dbg && (dbg > 1 || last_log == ~0ull || g_frames - last_log >= 60)) {
+          last_log = g_frames;
           int na = 0, nm = 0, no = 0, nc = 0;
           for (int i = 0; i < n; i++) { const Poly *p = order[i]; int alpha = (p->attr >> 16) & 31, mode = (p->attr >> 4) & 3;
               if (alpha != 31) na++; else if (mode == 3) nm++; else if (!persp(p)) no++; else nc++;
@@ -1470,7 +1492,10 @@ static int fx_ready(void) {
         qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
         qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, i == 1 ? 5 : 8);
-        if (i != 1) qTexParameteri(GL_TEXTURE_2D, 0x84FE /* anisotropy */, 8);
+        if (i != 1) {
+            GLfloat an = 0; qGetFloatv(0x84FF /* GL_MAX_TEXTURE_MAX_ANISOTROPY */, &an);
+            if (qGetError() == GL_NO_ERROR && an > 1) qTexParameteri(GL_TEXTURE_2D, 0x84FE /* anisotropy */, (GLint)(an > 16 ? 16 : an));
+        }
         qGenerateMipmap(GL_TEXTURE_2D); stbi_image_free(px);
         while (qGetError() != GL_NO_ERROR) {}
     }
@@ -1489,7 +1514,7 @@ void gl3d_cam_world(const SceneCam *k, float m[12], float eye[3]) {
 int gl3d_world(const Poly *const *order, int n, const GlFrame *f, int sun, int *lighting, float rim[2]) {
     int lit = 0, fx = 0;
     if (!g_compare_ds && !g_game_ph && g_scene_cam[f->slot].ok) {
-        lit = g_new_light != 0 && f->ext <= 96;   /* (a half of a tall view: each would be lit by itself, with a step where they meet) */
+        lit = g_new_light != 0 && !g_stitched_3d;   /* (a half of a tall view: each would be lit by itself, with a step where they meet) */
         fx = (g_living && fx_ready() ? 1 : 0) | (lit && sun ? 2 : 0); if ((fx & 1) && g_fxtex[2]) fx |= 4;
         float m[12], eye[3], L[3] = {-0.66f, 1.0f, 0.38f}, l = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
         for (int i = 0; i < 3; i++) L[i] /= l;
@@ -1507,8 +1532,8 @@ int gl3d_world(const Poly *const *order, int n, const GlFrame *f, int sun, int *
     if (g_stex) { qActiveTexture(GL_TEXTURE5); qBindTexture(GL_TEXTURE_2D, g_stex); }
     if (sun) {   /* the shadow map, and how dark a shadow is */
         static float dark = -1, bias = -1;
-        if (dark < 0) { const char *e = getenv("PH_SUNDARK"); dark = e ? (float)atof(e) : g_game_ph ? 0.55f : 0.64f; e = getenv("PH_SUNBIAS"); bias = e ? (float)atof(e) : g_game_ph ? 0.002f : 0.00025f; }
-        qUniform4fv(g_poly_uniforms.lm, 3, g_lm); qUniform1f(g_poly_uniforms.sdark, dark); qUniform1f(g_poly_uniforms.stex, 1.0f / SMAP); qUniform1f(g_poly_uniforms.sbias, bias);
+        if (dark < 0) { const char *e = getenv("PH_SUNDARK"); dark = e ? (float)atof(e) : g_game_ph ? 0.55f : 0.64f; e = getenv("PH_SUNBIAS"); bias = e ? (float)atof(e) : g_game_ph ? 0.002f : 0.00045f; }
+        qUniform4fv(g_poly_uniforms.lm, 3, g_lm); qUniform1f(g_poly_uniforms.sdark, dark); qUniform1f(g_poly_uniforms.stex, (g_game_ph ? 1.0f : 1.5f) / SMAP); qUniform1f(g_poly_uniforms.sbias, bias);
         qUniform1f(g_poly_uniforms.sreach, shadow_distance(&g_scene_cam[f->slot]));
     }
     *lighting = lit;

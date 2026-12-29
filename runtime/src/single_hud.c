@@ -233,11 +233,17 @@ static struct { float x, y, w, h; u64 at; } g_minihint;   /* the corner map's Ma
 /* "[A] Speak" above the target, pointing down at it */
 void sc_draw_rail_marks(void);
 void sc_draw_prompt(void) {
-    static const char *last; static int age;
+    static const char *last; static int age; static float lx, ly;
     float ax, ay; const char *verb;
-    if (!g_touch_ok || g_peek || !assist_prompt(&ax, &ay, &verb)) { last = NULL; age = 0; return; }
-    if (verb != last) { last = verb; age = 0; }
-    if (age < 8) age++;
+    if (!g_touch_ok || g_peek) { last = NULL; age = 0; return; }
+    if (assist_prompt(&ax, &ay, &verb)) {
+        if (verb != last && (!last || fabsf(ax - lx) + fabsf(ay - ly) > 24)) age = 0;   /* (the same thing's other verb: no new fade) */
+        last = verb; lx = ax; ly = ay;
+        if (age < 8) age++;
+    } else {   /* gone: it fades where it was */
+        if (!last || (age -= 2) <= 0) { last = NULL; age = 0; return; }
+        verb = last; ax = lx; ay = ly;
+    }
     int alpha = 256 * age / 8;
     const Placed *p = &g_touch_place;
     float X = p->x + (ax + (p->wide ? g_screen_wide_ext : 0)) * p->s, Y = p->y + ay * p->s;
@@ -789,20 +795,26 @@ void single_draw_flute(void) {
     if (g_game_ph || !assist_st_flute(&sel, &blow)) return;
     static const u32 col[6] = {0xFF7CC838u, 0xFFE8E8E0u, 0xFF2FA89Cu, 0xFFEE7A22u, 0xFFF2CC2Cu, 0xFFA87CD8u};
     static const int g[6] = {G_LB, G_SLASH, G_SPIN, G_ACTION, G_ROLL, G_ITEM};
-    float h = g_ch * 0.075f, gap = h * 0.45f, sw = h * 0.55f, gh = h * 0.72f, inner = h * 0.18f;
-    float cw[6], w = 0;
-    for (int i = 0; i < 6; i++) { cw[i] = sw + inner + glyph_w(gh, g[i]); w += cw[i] + (i ? gap : 0); }
-    float x = (g_cw - w) * 0.5f, y = g_ch * 0.045f;   /* (at the top: the game's own pipe row is at the bottom) */
-    /* (the Lokomo duets: the song's staff runs along the top of the upper screen, its notes above and on the lines, and
-     * the row covered them (nightly 7): the row goes under the staff. Its lines: dark rows across most of the screen) */
-    {   const u32 *im = g_s2d[0][0]; int last = -1, rows = 0;
+    int staff_last = -1, staff_rows = 0;
+    {   const u32 *im = g_s2d[0][0];
         for (int yy = 0; yy < 96; yy++) {
             int n = 0;
             for (int xx = 40; xx < 216; xx++) { u32 c = im[yy * 256 + xx]; if ((c >> 24) && ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255) < 120) n++; }
-            if (n > 140) { rows++; last = yy; }
+            if (n > 140) { staff_rows++; staff_last = yy; }
         }
-        if (rows >= 2 && last >= 0) y = (last + 7) * (float)g_ch / 192.0f;
     }
+    int r[4], has_box = 0;
+    { int assist_st_touch_msgbox(int r[4]); has_box = assist_st_touch_msgbox(r); }
+    /* During Lokomo / Zelda duets the staff sits at the top and Link & Zelda's faces sit right below it:
+     * place the key bar along the bottom over the lower pipe stems when no lesson text box is up. */
+    int bottom = staff_rows >= 2 && !has_box;
+    float h = g_ch * (bottom ? 0.058f : 0.075f), gap = h * 0.45f, sw = h * 0.55f, gh = h * 0.72f, inner = h * 0.18f;
+    float cw[6], w = 0;
+    for (int i = 0; i < 6; i++) { cw[i] = sw + inner + glyph_w(gh, g[i]); w += cw[i] + (i ? gap : 0); }
+    float x = (g_cw - w) * 0.5f;
+    float y = bottom ? g_ch - h - g_ch * 0.025f
+            : (staff_rows >= 2 && staff_last >= 0) ? (staff_last + 7) * (float)g_ch / 192.0f
+            : g_ch * 0.045f;
     sc_fill(x - gap, y - gap * 0.5f, w + 2 * gap, h + gap, 0xFF1B1D24u, 205, h * 0.45f);
     for (int i = 0; i < 6; i++) {
         int on = i == sel;

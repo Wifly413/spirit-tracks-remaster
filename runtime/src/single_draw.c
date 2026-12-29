@@ -483,11 +483,11 @@ static int hd2d_get_v(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *
                     if (J.n < 256) { int *r = J.r[J.n++]; r[0] = tx; r[1] = ty; r[2] = tx + T2 > *cw ? *cw - tx : T2; r[3] = ty + T2 > *ch ? *ch - ty : T2; }
         }
     }
-    int changed = J.n != 0;
+    int changed = J.n != 0, bumped = 0;
     J.style = style;
     int dy0 = *ch * k, dy1 = 0;
     if (J.n) {
-        e->ver = ++g_hd2d_version;
+        e->ver = ++g_hd2d_version; bumped = 1;
         for (int i = 0; i < J.n; i++) {
             int y0 = J.r[i][1] * k, y1 = (J.r[i][1] + J.r[i][3]) * k;
             if (y0 < dy0) dy0 = y0;
@@ -589,7 +589,8 @@ static int hd2d_get_v(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *
             if (un) ui2d_draw(e->out, k, mn ? e->copy : NULL); else if (mn) frame_draw(e->out, k, e->copy, *cw, *ch);
             if (share) share_put(e->out, k, *cw, *ch);
             if (tn) tf_draw(e->out, *cw * k, *ch * k, *cw * k, (float)k, tp, tn);
-            e->tfsig = sig; e->ver = ++g_hd2d_version;
+            e->tfsig = sig;
+            if (!bumped) e->ver = ++g_hd2d_version;
         }
         if (e->out) pic = e->out;
     }
@@ -891,15 +892,15 @@ static void rr_band(float x, float y, float w, float h, float r, float d0, float
         }
     }
 }
-/* The selection highlight: a rounded gold border with a dark edge and a soft warm glow,
- * a faint warm tint inside, and gold corner brackets that breathe outward. */
+/* The selection highlight: a clean, tightly fitted rounded gold border with a dark
+ * edge, a subtle warm glow, and a gentle breathing sheen inside. */
 int g_ring_a = 256;   /* the ring fades with the screen it marks (the game's fades darken its own cursor too) */
 #define RA(a) ((int)(a) * g_ring_a >> 8)
 void sc_focus_ring(float x, float y, float w, float h, float t) {
     if (g_ring_a <= 0) return;
-    float ph = (float)host_seconds() * 3.2f, br = 0.5f + 0.5f * sinf(ph);   /* 0..1, ~2 s a breath */
+    float ph = (float)host_seconds() * 3.0f, br = 0.5f + 0.5f * sinf(ph);   /* 0..1, ~2 s a breath */
     float T = fmaxf(t, 1.5f);
-    /* Keep the border and corner brackets cleanly inside the canvas edges. */
+    /* Keep the border cleanly inside the canvas edges without distorting its shape. */
     float x0 = x, y0 = y, x1 = x + w, y1 = y + h;
     float pad_edge = T * 1.4f;
     if (x0 < pad_edge) x0 = pad_edge;
@@ -908,27 +909,12 @@ void sc_focus_ring(float x, float y, float w, float h, float t) {
     if (y1 > (float)g_ch - pad_edge) y1 = (float)g_ch - pad_edge;
     if (x1 - x0 < T * 2.0f || y1 - y0 < T * 2.0f) return;
     x = x0; y = y0; w = x1 - x0; h = y1 - y0;
-    float r = fminf(fminf(w, h) * 0.22f, T * 6.0f);
-    rr_band(x, y, w, h, r, -9999, -T * 0.2f, 0, 0xFFFFF2C8u, RA((int)(22 + 18 * br)));          /* the warm tint */
-    rr_band(x, y, w, h, r, T * 0.9f, T * 0.9f, T * (3.0f + 2.0f * br), 0xFFFFD25Au, RA((int)(70 + 50 * br)));   /* the glow */
-    rr_band(x, y, w, h, r, -T * 0.15f, T * 1.25f, 0, 0xFF3A2410u, RA(210));                      /* the dark edge */
-    rr_band(x, y, w, h, r, T * 0.1f, T * 0.95f, 0, 0xFFFFDF78u, RA(256));                        /* the gold line */
-    rr_band(x, y, w, h, r, T * 0.1f, T * 0.4f, 0, 0xFFFFF6D8u, RA(150));                         /* its highlight */
-    /* corner brackets, just outside, breathing out and in */
-    float o = T * (2.2f + 1.6f * br), L = fminf(fminf(w, h) * 0.32f, T * 9.0f), bt = T * 1.15f;
-    for (int k = 0; k < 4; k++) {
-        float sxn = (k & 1) ? 1.0f : -1.0f, syn = (k & 2) ? 1.0f : -1.0f;
-        float cx = (k & 1) ? fminf(x + w + o, (float)g_cw - 2.0f) : fmaxf(x - o, 2.0f);
-        float cy = (k & 2) ? fminf(y + h + o, (float)g_ch - 2.0f) : fmaxf(y - o, 2.0f);
-        /* (cx, cy) is the bracket's outer corner: an arm along x and one along y, inward */
-        float hx0 = sxn > 0 ? cx - L : cx, hy0 = syn > 0 ? cy - bt : cy;
-        float vx0 = sxn > 0 ? cx - bt : cx, vy0 = syn > 0 ? cy - L : cy;
-        float sh = T * 0.35f;   /* shadow, then gold */
-        sc_fill(hx0 + sh, hy0 + sh, L, bt, 0xFF2A1A0Cu, RA(150), bt * 0.5f);
-        sc_fill(vx0 + sh, vy0 + sh, bt, L, 0xFF2A1A0Cu, RA(150), bt * 0.5f);
-        sc_fill(hx0, hy0, L, bt, 0xFFFFE08Au, RA(256), bt * 0.5f);
-        sc_fill(vx0, vy0, bt, L, 0xFFFFE08Au, RA(256), bt * 0.5f);
-    }
+    float r = fminf(fminf(w, h) * 0.20f, T * 3.8f);
+    rr_band(x, y, w, h, r, -9999, -T * 0.1f, 0, 0xFFFFF4D2u, RA((int)(12 + 10 * br)));          /* subtle warm sheen */
+    rr_band(x, y, w, h, r, T * 0.9f, T * 0.9f, T * (1.8f + 0.8f * br), 0xFFFFD460u, RA((int)(42 + 24 * br)));   /* soft glow */
+    rr_band(x, y, w, h, r, -T * 0.25f, T * 1.20f, 0, 0xFF3A2410u, RA(195));                     /* crisp dark rim */
+    rr_band(x, y, w, h, r, 0.0f, T * 0.90f, 0, 0xFFFFE17Du, RA(256));                           /* warm gold line */
+    rr_band(x, y, w, h, r, T * 0.05f, T * 0.35f, 0, 0xFFFFF8DCu, RA(155));                      /* inner highlight */
 }
 
 /* ------------------------------------------------------------- text and prompts */
